@@ -16,6 +16,7 @@ import {
   type StudioCatalog,
   type StudioCatalogShelf,
   type StremioMetaPreview,
+  type TmdbCollectionInfo,
   type TmdbEpisodeInfo,
   type TmdbSeasonDetails,
   type TmdbSeasonSummary,
@@ -438,7 +439,10 @@ async function resolveTmdbId(
   rawId: string,
   overrideKey?: string,
 ): Promise<number> {
-  const baseId = rawId.split(':')[0]?.trim() || rawId.trim();
+  const trimmed = rawId.trim();
+  const baseId = trimmed.startsWith('tmdb:')
+    ? `tmdb:${trimmed.slice(5).split(':')[0]?.trim() || ''}`
+    : trimmed.split(':')[0]?.trim() || trimmed;
   const stripped = baseId.startsWith('tmdb:') ? baseId.slice(5) : baseId;
   const numeric = Number(stripped);
   if (Number.isFinite(numeric) && numeric > 0) {
@@ -517,7 +521,11 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     return c.json({ details: null, configured: false });
   }
 
-  const cacheKey = `tmdb_details:${mediaType}:${rawId.split(':')[0]}`;
+  const trimmedId = rawId.trim();
+  const cacheId = trimmedId.startsWith('tmdb:')
+    ? `tmdb:${trimmedId.slice(5).split(':')[0]?.trim() || ''}`
+    : trimmedId.split(':')[0]?.trim() || trimmedId;
+  const cacheKey = `tmdb_details:v2:${mediaType}:${cacheId}`;
   const cached = await getCachedJson<TmdbTitleDetails>(c.env, cacheKey);
   if (cached) {
     return c.json({ details: cached, configured: true, source: 'kv-cache' });
@@ -590,6 +598,16 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
       results?: Array<{ site?: string; type?: string; official?: boolean; key?: string }>;
     };
     external_ids?: { imdb_id?: string };
+    belongs_to_collection?: {
+      id: number;
+      name: string;
+      poster_path?: string;
+      backdrop_path?: string;
+    } | null;
+    keywords?: {
+      keywords?: Array<{ id: number; name: string }>;
+      results?: Array<{ id: number; name: string }>;
+    };
     recommendations?: {
       results?: Array<{
         id: number;
@@ -602,13 +620,31 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
         release_date?: string;
         first_air_date?: string;
         vote_average?: number;
+        vote_count?: number;
+        popularity?: number;
+      }>;
+    };
+    similar?: {
+      results?: Array<{
+        id: number;
+        media_type?: 'movie' | 'tv';
+        title?: string;
+        name?: string;
+        poster_path?: string;
+        backdrop_path?: string;
+        overview?: string;
+        release_date?: string;
+        first_air_date?: string;
+        vote_average?: number;
+        vote_count?: number;
+        popularity?: number;
       }>;
     };
   }
 
   const raw = await tmdbFetch<TmdbDetailPayload>(
     c.env,
-    `/${mediaType}/${tmdbId}?append_to_response=credits,release_dates,content_ratings,videos,external_ids,recommendations`,
+    `/${mediaType}/${tmdbId}?append_to_response=credits,release_dates,content_ratings,videos,external_ids,recommendations,similar,keywords`,
     overrideKey,
   );
   if (!raw) {
@@ -679,33 +715,217 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
           }))
       : undefined;
 
-  const recommendations: StremioMetaPreview[] = (raw.recommendations?.results ?? [])
-    .slice(0, 12)
-    .map((r) => {
-      const recType: 'movie' | 'series' =
-        (r.media_type ?? mediaType) === 'tv' ? 'series' : 'movie';
-      const dateStr = r.release_date || r.first_air_date || '';
-      return {
-        id: `tmdb:${r.id}`,
-        tmdbId: r.id,
-        type: recType,
-        name: r.title || r.name || 'Untitled',
-        poster: tmdbImage(r.poster_path, 'w342'),
-        background: tmdbImage(r.backdrop_path, 'w1280'),
-        description: r.overview || undefined,
-        releaseInfo: dateStr ? dateStr.slice(0, 4) : undefined,
-        imdbRating: r.vote_average ? r.vote_average.toFixed(1) : undefined,
-      };
+  const currentMediaType: 'movie' | 'series' = mediaType === 'tv' ? 'series' : 'movie';
+  const currentTitleText = raw.title || raw.name || 'Untitled';
+
+  type RelatedRow = {
+    id: number;
+    media_type?: 'movie' | 'tv' | 'person';
+    title?: string;
+    name?: string;
+    poster_path?: string;
+    backdrop_path?: string;
+    overview?: string;
+    release_date?: string;
+    first_air_date?: string;
+    vote_average?: number;
+    vote_count?: number;
+    popularity?: number;
+  };
+
+  const toPreviewRow = (r: RelatedRow, fallbackType: 'movie' | 'tv'): StremioMetaPreview => {
+    const recType: 'movie' | 'series' =
+      (r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : fallbackType) === 'tv'
+        ? 'series'
+        : 'movie';
+    const dateStr = r.release_date || r.first_air_date || '';
+    return {
+      id: `tmdb:${r.id}`,
+      tmdbId: r.id,
+      type: recType,
+      name: r.title || r.name || 'Untitled',
+      poster: tmdbImage(r.poster_path, 'w342'),
+      background: tmdbImage(r.backdrop_path, 'w1280'),
+      description: r.overview || undefined,
+      releaseInfo: dateStr ? dateStr.slice(0, 4) : undefined,
+      imdbRating: r.vote_average ? r.vote_average.toFixed(1) : undefined,
+    };
+  };
+
+  const GENERIC_FRANCHISE_ROOTS = new Set([
+    'hello',
+    'world',
+    'house',
+    'power',
+    'night',
+    'black',
+    'white',
+    'other',
+    'after',
+    'under',
+    'never',
+    'still',
+    'first',
+    'great',
+    'young',
+    'super',
+    'american',
+    'little',
+    'secret',
+    'love',
+    'life',
+    'story',
+    'family',
+    'dark',
+  ]);
+
+  const extractFranchiseRoot = (title: string): string | null => {
+    const stripped = title
+      .replace(/\s*\(\d{4}\)\s*$/g, '')
+      .split(':')[0]
+      .split(' - ')[0]
+      .replace(/\s+(?:part|chapter|vol\.?|volume)\s+(?:\d+|[ivx]+)$/i, '')
+      .replace(/\s+(?:\d+|[ivx]{1,4})$/i, '')
+      .trim();
+    if (stripped.length < 5) return null;
+    const normalized = stripped.toLowerCase().replace(/^the\s+/, '').trim();
+    if (normalized.length < 5) return null;
+    if (GENERIC_FRANCHISE_ROOTS.has(normalized)) return null;
+    return stripped;
+  };
+
+  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const franchiseRoot = extractFranchiseRoot(currentTitleText);
+  const franchiseRegex = franchiseRoot
+    ? new RegExp(`\\b${escapeRegex(franchiseRoot)}\\b`, 'i')
+    : null;
+  const titlePrefix = currentTitleText.includes(':')
+    ? currentTitleText.split(':')[0].trim().toLowerCase()
+    : null;
+
+  const matchesFranchise = (candidateName: string): boolean => {
+    if (!candidateName) return false;
+    if (franchiseRegex && franchiseRegex.test(candidateName)) return true;
+    if (
+      titlePrefix &&
+      titlePrefix.length >= 5 &&
+      !GENERIC_FRANCHISE_ROOTS.has(titlePrefix) &&
+      candidateName.toLowerCase().startsWith(`${titlePrefix}:`)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  // Fetch official TMDB movie collection & franchise/spin-off search in parallel
+  const [collectionRaw, franchiseSearchRaw] = await Promise.all([
+    mediaType === 'movie' && raw.belongs_to_collection?.id
+      ? tmdbFetch<{
+          id: number;
+          name: string;
+          poster_path?: string;
+          backdrop_path?: string;
+          parts?: RelatedRow[];
+        }>(c.env, `/collection/${raw.belongs_to_collection.id}`, overrideKey)
+      : Promise.resolve(null),
+    franchiseRoot
+      ? tmdbFetch<{ results?: RelatedRow[] }>(
+          c.env,
+          `/search/multi?${new URLSearchParams({
+            query: franchiseRoot,
+            include_adult: 'false',
+            language: 'en-US',
+          }).toString()}`,
+          overrideKey,
+        )
+      : Promise.resolve(null),
+  ]);
+
+  let collection: TmdbCollectionInfo | undefined;
+  const collectionMovieIds = new Set<number>();
+  if (collectionRaw && Array.isArray(collectionRaw.parts) && collectionRaw.parts.length > 0) {
+    const sortedParts = [...collectionRaw.parts].sort((a, b) => {
+      const da = a.release_date || '9999-12-31';
+      const db = b.release_date || '9999-12-31';
+      return da.localeCompare(db);
     });
+    const parts = sortedParts.map((p) => {
+      collectionMovieIds.add(p.id);
+      return toPreviewRow(p, 'movie');
+    });
+    collection = {
+      id: collectionRaw.id,
+      name: collectionRaw.name || raw.belongs_to_collection?.name || 'Collection',
+      poster: tmdbImage(collectionRaw.poster_path || raw.belongs_to_collection?.poster_path, 'w342'),
+      backdrop: tmdbImage(collectionRaw.backdrop_path || raw.belongs_to_collection?.backdrop_path, 'w1280'),
+      parts,
+    };
+  }
+
+  // High-precision Spin-Offs & Related Franchise entries
+  const franchiseSeen = new Set<string>();
+  const franchiseCandidates: Array<{ item: StremioMetaPreview; date: string; pop: number }> = [];
+  const pushFranchiseRow = (r: RelatedRow, fallbackType: 'movie' | 'tv') => {
+    if (r.media_type && r.media_type !== 'movie' && r.media_type !== 'tv') return;
+    const item = toPreviewRow(r, fallbackType);
+    if (item.tmdbId === raw.id && item.type === currentMediaType) return;
+    if (item.type === 'movie' && item.tmdbId && collectionMovieIds.has(item.tmdbId)) return;
+    if (!r.poster_path) return;
+    if ((r.vote_count ?? 0) < 15) return;
+    if (!matchesFranchise(item.name)) return;
+    const key = `${item.type}:${item.tmdbId}`;
+    if (franchiseSeen.has(key)) return;
+    franchiseSeen.add(key);
+    franchiseCandidates.push({
+      item,
+      date: r.release_date || r.first_air_date || '9999-12-31',
+      pop: r.popularity ?? r.vote_count ?? 0,
+    });
+  };
+
+  for (const r of franchiseSearchRaw?.results ?? []) {
+    pushFranchiseRow(r, mediaType);
+  }
+  for (const r of (raw.recommendations?.results ?? []).slice(0, 8)) {
+    pushFranchiseRow(r, mediaType);
+  }
+
+  franchiseCandidates.sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
+    return b.pop - a.pop;
+  });
+  const relatedFranchise = franchiseCandidates.slice(0, 12).map((entry) => entry.item);
+
+  // Expanded Recommendations: merge TMDB recommendations first, then similar fallback, deduplicated
+  const recPool = [
+    ...(raw.recommendations?.results ?? []),
+    ...(raw.similar?.results ?? []),
+  ];
+  const recSeen = new Set<string>();
+  const withPosters: StremioMetaPreview[] = [];
+  const withoutPosters: StremioMetaPreview[] = [];
+  for (const r of recPool) {
+    const item = toPreviewRow(r, mediaType);
+    if (item.tmdbId === raw.id && item.type === currentMediaType) continue;
+    if (item.type === 'movie' && item.tmdbId && collectionMovieIds.has(item.tmdbId)) continue;
+    const key = `${item.type}:${item.tmdbId}`;
+    if (franchiseSeen.has(key) || recSeen.has(key)) continue;
+    recSeen.add(key);
+    if (item.poster) withPosters.push(item);
+    else withoutPosters.push(item);
+  }
+  const recommendations: StremioMetaPreview[] = (
+    withPosters.length >= 6 ? withPosters : [...withPosters, ...withoutPosters]
+  ).slice(0, 20);
 
   const primaryDate = raw.release_date || raw.first_air_date || '';
   const details: TmdbTitleDetails = {
     tmdbId: raw.id,
     imdbId: raw.external_ids?.imdb_id || raw.imdb_id || (rawId.startsWith('tt') ? rawId.split(':')[0] : undefined),
-    mediaType: mediaType === 'tv' ? 'series' : 'movie',
-    title: raw.title || raw.name || 'Untitled',
+    mediaType: currentMediaType,
+    title: currentTitleText,
     originalTitle:
-      (raw.original_title || raw.original_name) !== (raw.title || raw.name)
+      (raw.original_title || raw.original_name) !== currentTitleText
         ? raw.original_title || raw.original_name
         : undefined,
     tagline: raw.tagline || undefined,
@@ -739,6 +959,8 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     seasons,
     trailerUrl: trailer?.key ? `https://www.youtube.com/watch?v=${trailer.key}` : undefined,
     cast,
+    collection,
+    relatedFranchise: relatedFranchise.length > 0 ? relatedFranchise : undefined,
     recommendations,
   };
 

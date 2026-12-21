@@ -759,4 +759,208 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(requestedUrls.length).toBeGreaterThan(0);
     expect(requestedUrls.every((u) => u.includes('page=2'))).toBe(true);
   });
+
+  it('returns sorted movie collection and deduplicated similar recommendations', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/movie/1771?')) {
+          return new Response(
+            JSON.stringify({
+              id: 1771,
+              title: 'Captain America: The First Avenger',
+              release_date: '2011-07-22',
+              belongs_to_collection: {
+                id: 131295,
+                name: 'Captain America Collection',
+                poster_path: '/cap-col.jpg',
+              },
+              recommendations: {
+                results: [
+                  {
+                    id: 100402,
+                    media_type: 'movie',
+                    title: 'Captain America: The Winter Soldier',
+                    poster_path: '/ws.jpg',
+                    release_date: '2014-03-20',
+                    vote_count: 15000,
+                  },
+                  {
+                    id: 1726,
+                    media_type: 'movie',
+                    title: 'Iron Man',
+                    poster_path: '/im.jpg',
+                    release_date: '2008-05-02',
+                    vote_count: 20000,
+                  },
+                ],
+              },
+              similar: {
+                results: [
+                  {
+                    id: 1726,
+                    title: 'Iron Man',
+                    poster_path: '/im.jpg',
+                    release_date: '2008-05-02',
+                  },
+                  {
+                    id: 10195,
+                    title: 'Thor',
+                    poster_path: '/thor.jpg',
+                    release_date: '2011-04-21',
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/collection/131295')) {
+          return new Response(
+            JSON.stringify({
+              id: 131295,
+              name: 'Captain America Collection',
+              parts: [
+                {
+                  id: 271110,
+                  title: 'Captain America: Civil War',
+                  poster_path: '/cw.jpg',
+                  release_date: '2016-04-27',
+                  vote_average: 7.4,
+                },
+                {
+                  id: 1771,
+                  title: 'Captain America: The First Avenger',
+                  poster_path: '/fa.jpg',
+                  release_date: '2011-07-22',
+                  vote_average: 7.0,
+                },
+                {
+                  id: 100402,
+                  title: 'Captain America: The Winter Soldier',
+                  poster_path: '/ws.jpg',
+                  release_date: '2014-03-20',
+                  vote_average: 7.7,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/search/multi')) {
+          return new Response(JSON.stringify({ results: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/title/movie/tmdb:1771/details',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      details: {
+        collection?: { name: string; parts: Array<{ tmdbId: number; name: string }> };
+        recommendations: Array<{ tmdbId: number; name: string }>;
+      };
+    };
+    expect(data.details.collection?.name).toBe('Captain America Collection');
+    expect(data.details.collection?.parts.map((p) => p.tmdbId)).toEqual([1771, 100402, 271110]);
+    expect(data.details.recommendations.map((r) => r.tmdbId)).toEqual([1726, 10195]);
+  });
+
+  it('returns TV spin-offs and cross-media companions in relatedFranchise', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/tv/1396?')) {
+          return new Response(
+            JSON.stringify({
+              id: 1396,
+              name: 'Breaking Bad',
+              first_air_date: '2008-01-20',
+              recommendations: {
+                results: [
+                  {
+                    id: 60059,
+                    media_type: 'tv',
+                    name: 'Better Call Saul',
+                    poster_path: '/bcs.jpg',
+                    first_air_date: '2015-02-08',
+                    vote_count: 5000,
+                  },
+                ],
+              },
+              similar: {
+                results: [
+                  {
+                    id: 69740,
+                    name: 'Ozark',
+                    poster_path: '/ozark.jpg',
+                    first_air_date: '2017-07-21',
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/search/multi')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 1396,
+                  media_type: 'tv',
+                  name: 'Breaking Bad',
+                  poster_path: '/bb.jpg',
+                  vote_count: 10000,
+                },
+                {
+                  id: 559969,
+                  media_type: 'movie',
+                  title: 'El Camino: A Breaking Bad Movie',
+                  poster_path: '/ec.jpg',
+                  release_date: '2019-10-11',
+                  vote_count: 5000,
+                },
+                {
+                  id: 99999,
+                  media_type: 'movie',
+                  title: 'Breaking Bad Fan Clip',
+                  poster_path: '/fan.jpg',
+                  vote_count: 2,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/title/tv/tmdb:1396/details',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      details: {
+        relatedFranchise?: Array<{ tmdbId: number; type: string; name: string }>;
+        recommendations: Array<{ tmdbId: number; name: string }>;
+      };
+    };
+    expect(data.details.relatedFranchise?.map((f) => f.tmdbId)).toEqual([559969]);
+    expect(data.details.relatedFranchise?.[0]?.type).toBe('movie');
+    expect(data.details.recommendations.map((r) => r.tmdbId)).toEqual([60059, 69740]);
+  });
 });

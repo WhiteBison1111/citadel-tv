@@ -137,6 +137,9 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
   const [copiedStreamId, setCopiedStreamId] = useState<string | null>(null);
   const sourcesRef = useRef<HTMLElement | null>(null);
   const episodesRailRef = useRef<HTMLDivElement | null>(null);
+  const collectionRailRef = useRef<HTMLDivElement | null>(null);
+  const relatedRailRef = useRef<HTMLDivElement | null>(null);
+  const recsRailRef = useRef<HTMLDivElement | null>(null);
 
   const isSeries = selectedTitle.type === 'series';
 
@@ -1101,6 +1104,134 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
         </section>
       )}
 
+      {/* Collection / Franchise, Spin-Offs & Recommendations (above Available Sources) */}
+      {(() => {
+        const renderRecommendationRail = (
+          title: string,
+          badge: string,
+          items: StremioMetaPreview[],
+          railRef: React.RefObject<HTMLDivElement | null>,
+          options?: { highlightCurrent?: boolean },
+        ) => (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
+                  {title}
+                </h2>
+                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[10px] font-medium text-zinc-300">
+                  {badge}
+                </span>
+              </div>
+              <div className="hidden items-center gap-1 sm:flex">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  aria-label={`Scroll ${title} left`}
+                  onClick={() => railRef.current?.scrollBy({ left: -640, behavior: 'smooth' })}
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15 hover:text-white"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  aria-label={`Scroll ${title} right`}
+                  onClick={() => railRef.current?.scrollBy({ left: 640, behavior: 'smooth' })}
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15 hover:text-white"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div ref={railRef} className="flex gap-4 overflow-x-auto pb-2">
+              {items.map((rec) => {
+                const isCurrent = Boolean(
+                  options?.highlightCurrent &&
+                    tmdbDetails?.tmdbId &&
+                    rec.tmdbId === tmdbDetails.tmdbId &&
+                    rec.type === tmdbDetails.mediaType,
+                );
+                return (
+                  <button
+                    key={`${rec.type}-${rec.id}`}
+                    data-focusable="true"
+                    disabled={isCurrent}
+                    onClick={() => {
+                      if (!isCurrent) onOpenTitle(rec);
+                    }}
+                    className={`tv-panel group w-36 shrink-0 overflow-hidden rounded-2xl text-left transition sm:w-40 ${
+                      isCurrent
+                        ? 'cursor-default border-white/60 ring-2 ring-white/40'
+                        : 'hover:-translate-y-0.5 hover:border-white/40'
+                    }`}
+                  >
+                    <div className="relative aspect-[2/3] w-full overflow-hidden bg-zinc-900">
+                      {rec.poster ? (
+                        <img
+                          src={rec.poster}
+                          alt={rec.name}
+                          className={`h-full w-full object-cover transition duration-300 ${
+                            isCurrent ? '' : 'group-hover:scale-105'
+                          }`}
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-zinc-600">
+                          <Film className="h-7 w-7" />
+                        </div>
+                      )}
+                      {isCurrent && (
+                        <span className="absolute left-2 top-2 rounded-md accent-bg px-1.5 py-0.5 text-[10px] font-bold">
+                          Current
+                        </span>
+                      )}
+                      {rec.imdbRating && (
+                        <span className="absolute right-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold accent-text">
+                          ★ {rec.imdbRating}
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-2.5">
+                      <div className="truncate text-xs font-semibold text-white">{rec.name}</div>
+                      <div className="mt-0.5 text-[11px] text-zinc-400">
+                        {rec.releaseInfo ?? '—'} · {formatMediaTypeLabel(rec.type)}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        );
+
+        return (
+          <>
+            {tmdbDetails?.collection && tmdbDetails.collection.parts.length > 1 &&
+              renderRecommendationRail(
+                tmdbDetails.collection.name,
+                `${tmdbDetails.collection.parts.length} Movies`,
+                tmdbDetails.collection.parts,
+                collectionRailRef,
+                { highlightCurrent: true },
+              )}
+            {tmdbDetails?.relatedFranchise && tmdbDetails.relatedFranchise.length > 0 &&
+              renderRecommendationRail(
+                'Spin-Offs & Related',
+                `${tmdbDetails.relatedFranchise.length} titles`,
+                tmdbDetails.relatedFranchise,
+                relatedRailRef,
+              )}
+            {tmdbDetails?.recommendations && tmdbDetails.recommendations.length > 0 &&
+              renderRecommendationRail(
+                'Recommended & More Like This',
+                `${tmdbDetails.recommendations.length} titles`,
+                tmdbDetails.recommendations,
+                recsRailRef,
+              )}
+          </>
+        );
+      })()}
+
       {/* Available Sources */}
       <section ref={sourcesRef}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1286,50 +1417,6 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
           })}
         </div>
       </section>
-
-      {/* More Like This (TMDB Recommendations) */}
-      {tmdbDetails?.recommendations && tmdbDetails.recommendations.length > 0 && (
-        <section>
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">
-            More Like This
-          </h2>
-          <div className="flex gap-4 overflow-x-auto pb-2">
-            {tmdbDetails.recommendations.map((rec) => (
-              <button
-                key={`${rec.type}-${rec.id}`}
-                data-focusable="true"
-                onClick={() => onOpenTitle(rec)}
-                className="tv-panel group w-36 shrink-0 overflow-hidden rounded-2xl text-left transition hover:-translate-y-0.5 hover:border-white/40 sm:w-40"
-              >
-                <div className="relative aspect-[2/3] w-full overflow-hidden bg-zinc-900">
-                  {rec.poster ? (
-                    <img
-                      src={rec.poster}
-                      alt={rec.name}
-                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-zinc-600">
-                      <Film className="h-7 w-7" />
-                    </div>
-                  )}
-                  {rec.imdbRating && (
-                    <span className="absolute right-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold accent-text">
-                      ★ {rec.imdbRating}
-                    </span>
-                  )}
-                </div>
-                <div className="p-2.5">
-                  <div className="truncate text-xs font-semibold text-white">{rec.name}</div>
-                  <div className="mt-0.5 text-[11px] text-zinc-400">
-                    {rec.releaseInfo ?? '—'} · {formatMediaTypeLabel(rec.type)}
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
     </div>
   );
 };

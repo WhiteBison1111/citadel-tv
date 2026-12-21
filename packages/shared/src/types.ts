@@ -313,6 +313,14 @@ export interface TmdbSeasonDetails {
   episodes: TmdbEpisodeInfo[];
 }
 
+export interface TmdbCollectionInfo {
+  id: number;
+  name: string;
+  poster?: string;
+  backdrop?: string;
+  parts: StremioMetaPreview[];
+}
+
 export interface TmdbTitleDetails {
   tmdbId: number;
   imdbId?: string;
@@ -347,6 +355,8 @@ export interface TmdbTitleDetails {
   seasons?: TmdbSeasonSummary[];
   trailerUrl?: string;
   cast: CastMember[];
+  collection?: TmdbCollectionInfo;
+  relatedFranchise?: StremioMetaPreview[];
   recommendations?: StremioMetaPreview[];
 }
 
