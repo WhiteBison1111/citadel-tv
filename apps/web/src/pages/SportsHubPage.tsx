@@ -40,10 +40,10 @@ import {
 } from '../lib/sportsAddonPresets';
 import { mountSinglePlayer, stopActivePlayer, syncActivePlayerToLiveEdge } from '../lib/playerBridge';
 import { SportsPitchStats } from '../components/SportsPitchStats';
-import { SportsMatchModal } from '../components/SportsMatchModal';
+import { SportsMatchModal, type ModalTab } from '../components/SportsMatchModal';
 import { SportsMultiView } from '../components/SportsMultiView';
 
-type CenterPanelTab = 'stats' | 'lineups' | 'events' | 'table';
+type CenterPanelTab = 'stats' | 'boxscore' | 'lineups' | 'events' | 'table';
 type SportsViewMode = 'scoreboard' | 'addons' | 'replays';
 
 function fallbackLeaguesForSport(sport: SportKey): SportLeague[] {
@@ -188,6 +188,9 @@ export const SportsHubPage: React.FC = () => {
   const [activeMatchSummary, setActiveMatchSummary] = useState<SportMatchSummary | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
   const [standingsView, setStandingsView] = useState<'divisions' | 'overall'>('divisions');
+  const [inlinePlayFilter, setInlinePlayFilter] = useState<'all' | 'scoring'>('all');
+  const [inlineBoxSide, setInlineBoxSide] = useState<'away' | 'home'>('away');
+  const [modalInitialTab, setModalInitialTab] = useState<ModalTab>('stats');
   const [syncingLivePreview, setSyncingLivePreview] = useState(false);
   const [matchedStreams, setMatchedStreams] = useState<MatchedSportStream[]>(DEMO_SPORT_STREAMS);
   const [scannedAddons, setScannedAddons] = useState<ScannedSportsAddonSummary[]>([]);
@@ -1586,7 +1589,20 @@ export const SportsHubPage: React.FC = () => {
                   </div>
                   <button
                     data-focusable="true"
-                    onClick={() => setModalOpen(true)}
+                    onClick={() => {
+                      const mapped: ModalTab =
+                        centerTab === 'events'
+                          ? 'commentary'
+                          : centerTab === 'boxscore'
+                            ? 'boxscore'
+                            : centerTab === 'lineups'
+                              ? 'lineups'
+                              : centerTab === 'table'
+                                ? 'table'
+                                : 'stats';
+                      setModalInitialTab(mapped);
+                      setModalOpen(true);
+                    }}
                     className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white hover:text-black"
                   >
                     <Maximize2 className="h-3 w-3" />
@@ -1620,34 +1636,275 @@ export const SportsHubPage: React.FC = () => {
                     stats={activeMatch.stats}
                   />
                 )}
-                {centerTab === 'events' && (
-                  <div className="h-64 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950/70 p-3">
-                    {((activeMatchSummary?.events?.length ? activeMatchSummary.events : activeMatch.events) ?? []).length === 0 ? (
-                      <div className="flex h-full items-center justify-center text-xs text-zinc-500">
-                        No plays or events recorded yet.
-                      </div>
-                    ) : (
-                      ((activeMatchSummary?.events?.length ? activeMatchSummary.events : activeMatch.events) ?? []).map((ev) => (
-                        <div
-                          key={ev.id}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-white/5 px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <span className="font-semibold text-white">
-                              {ev.minute} · {ev.player}
-                            </span>
-                            {ev.detail && (
-                              <div className="truncate text-[11px] text-zinc-400">{ev.detail}</div>
-                            )}
-                          </div>
-                          <span className="shrink-0 text-[10px] uppercase text-zinc-500">
-                            {ev.type.replace('_', ' ')}
-                          </span>
+                {centerTab === 'boxscore' && (() => {
+                  const boxTeams = activeMatchSummary?.boxScore ?? [];
+                  const activeBoxTeam =
+                    boxTeams.find((t) => t.side === inlineBoxSide) ?? boxTeams[0] ?? null;
+                  return (
+                    <div className="h-64 space-y-2.5 overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950/70 p-3">
+                      {loadingSummary && boxTeams.length === 0 ? (
+                        <div className="flex h-full items-center justify-center text-xs text-zinc-500">
+                          Loading box score…
                         </div>
-                      ))
-                    )}
-                  </div>
-                )}
+                      ) : !activeBoxTeam ? (
+                        <div className="flex h-full items-center justify-center text-xs text-zinc-500">
+                          Box score unavailable for this game yet.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1">
+                              {(['away', 'home'] as const).map((side) => {
+                                const tb = boxTeams.find((t) => t.side === side);
+                                if (!tb) return null;
+                                const active = activeBoxTeam.side === side;
+                                return (
+                                  <button
+                                    key={side}
+                                    type="button"
+                                    data-focusable="true"
+                                    onClick={() => setInlineBoxSide(side)}
+                                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                                      active
+                                        ? 'bg-white text-black'
+                                        : 'bg-white/5 text-zinc-400 hover:text-white'
+                                    }`}
+                                  >
+                                    {tb.teamAbbr || tb.teamName}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <button
+                              type="button"
+                              data-focusable="true"
+                              onClick={() => {
+                                setModalInitialTab('boxscore');
+                                setModalOpen(true);
+                              }}
+                              className="text-[10px] font-semibold text-zinc-400 hover:text-white"
+                            >
+                              Full box score →
+                            </button>
+                          </div>
+
+                          <div className="space-y-3">
+                            {activeBoxTeam.categories.map((cat) => (
+                              <div key={cat.name} className="space-y-1">
+                                <div className="sticky top-0 z-10 rounded-md bg-zinc-900/95 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                                  {cat.label}
+                                </div>
+                                <div className="overflow-x-auto">
+                                  <table className="w-full min-w-[340px] text-left text-[11px]">
+                                    <thead className="border-b border-white/10 text-[9px] uppercase text-zinc-500">
+                                      <tr>
+                                        <th className="sticky left-0 z-10 min-w-[125px] bg-zinc-950/95 py-1 pr-2 font-semibold">
+                                          Player
+                                        </th>
+                                        {cat.columns.map((col, idx) => (
+                                          <th
+                                            key={`${cat.name}-h-${idx}`}
+                                            className="whitespace-nowrap px-1.5 py-1 text-right font-semibold"
+                                          >
+                                            {col}
+                                          </th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {cat.rows.map((row) => (
+                                        <tr
+                                          key={`${cat.name}-${row.id}`}
+                                          className="border-b border-white/5 text-zinc-200 last:border-b-0"
+                                        >
+                                          <td className="sticky left-0 z-10 bg-zinc-950/95 py-1 pr-2">
+                                            <div className="flex items-center gap-1">
+                                              <span className="max-w-[115px] truncate font-medium text-white">
+                                                {row.name}
+                                              </span>
+                                              {row.starter && (
+                                                <span className="h-1 w-1 shrink-0 rounded-full bg-emerald-400" />
+                                              )}
+                                            </div>
+                                          </td>
+                                          {row.note ? (
+                                            <td
+                                              colSpan={Math.max(1, cat.columns.length)}
+                                              className="px-1.5 py-1 text-right text-[10px] italic text-zinc-500"
+                                            >
+                                              {row.note}
+                                            </td>
+                                          ) : (
+                                            cat.columns.map((_, idx) => (
+                                              <td
+                                                key={`${row.id}-v-${idx}`}
+                                                className="whitespace-nowrap px-1.5 py-1 text-right tabular-nums"
+                                              >
+                                                {row.stats[idx] ?? '–'}
+                                              </td>
+                                            ))
+                                          )}
+                                        </tr>
+                                      ))}
+                                      {cat.totals && cat.totals.length > 0 && (
+                                        <tr className="border-t border-white/15 bg-white/[0.05] font-bold text-white">
+                                          <td className="sticky left-0 z-10 bg-zinc-900 py-1 pr-2 text-[10px] uppercase">
+                                            Totals
+                                          </td>
+                                          {cat.columns.map((_, idx) => (
+                                            <td
+                                              key={`${cat.name}-t-${idx}`}
+                                              className="whitespace-nowrap px-1.5 py-1 text-right tabular-nums"
+                                            >
+                                              {cat.totals?.[idx] ?? '–'}
+                                            </td>
+                                          ))}
+                                        </tr>
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+                {centerTab === 'events' && (() => {
+                  const allPlays = activeMatchSummary?.plays ?? [];
+                  const shownPlays =
+                    inlinePlayFilter === 'scoring'
+                      ? allPlays.filter((p) => p.isScoring)
+                      : allPlays;
+                  const fallbackEvents =
+                    (activeMatchSummary?.events?.length
+                      ? activeMatchSummary.events
+                      : activeMatch.events) ?? [];
+                  return (
+                    <div className="h-64 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950/70 p-3">
+                      {allPlays.length > 0 ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2 pb-0.5">
+                            <div className="flex items-center gap-1">
+                              {(
+                                [
+                                  { id: 'all', label: `All (${allPlays.length})` },
+                                  {
+                                    id: 'scoring',
+                                    label: `Scoring (${allPlays.filter((p) => p.isScoring).length})`,
+                                  },
+                                ] as const
+                              ).map((f) => (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  data-focusable="true"
+                                  onClick={() => setInlinePlayFilter(f.id)}
+                                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                                    inlinePlayFilter === f.id
+                                      ? 'bg-white text-black'
+                                      : 'bg-white/5 text-zinc-400 hover:text-white'
+                                  }`}
+                                >
+                                  {f.label}
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              data-focusable="true"
+                              onClick={() => {
+                                setModalInitialTab('commentary');
+                                setModalOpen(true);
+                              }}
+                              className="text-[10px] font-semibold text-zinc-400 hover:text-white"
+                            >
+                              {activeMatchSummary?.drives?.length
+                                ? 'Full drives →'
+                                : 'Expand plays →'}
+                            </button>
+                          </div>
+
+                          {shownPlays.length === 0 ? (
+                            <div className="py-6 text-center text-xs text-zinc-500">
+                              No scoring plays yet.
+                            </div>
+                          ) : (
+                            shownPlays.map((p) => {
+                              const stamp = [p.period, p.clock].filter(Boolean).join(' ');
+                              const hasScore =
+                                typeof p.awayScore === 'number' &&
+                                typeof p.homeScore === 'number';
+                              return (
+                                <div
+                                  key={p.id}
+                                  className={`rounded-xl border px-3 py-2 text-xs ${
+                                    p.isScoring
+                                      ? 'border-emerald-400/40 bg-emerald-500/10'
+                                      : 'border-white/5 bg-white/5'
+                                  }`}
+                                >
+                                  <div className="mb-0.5 flex flex-wrap items-center justify-between gap-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {stamp && (
+                                        <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-white">
+                                          {stamp}
+                                        </span>
+                                      )}
+                                      {p.teamAbbr && (
+                                        <span className="text-[10px] font-bold uppercase text-zinc-300">
+                                          {p.teamAbbr}
+                                        </span>
+                                      )}
+                                      {p.downDistance && (
+                                        <span className="text-[10px] text-zinc-400">
+                                          {p.downDistance}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {hasScore && (
+                                      <span className="text-[10px] font-bold tabular-nums text-zinc-300">
+                                        {p.awayScore}–{p.homeScore}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] leading-relaxed text-zinc-200">
+                                    {p.text}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </>
+                      ) : fallbackEvents.length === 0 ? (
+                        <div className="flex h-full items-center justify-center text-xs text-zinc-500">
+                          No plays or events recorded yet.
+                        </div>
+                      ) : (
+                        fallbackEvents.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-white/5 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className="font-semibold text-white">
+                                {ev.minute} · {ev.player}
+                              </span>
+                              {ev.detail && (
+                                <div className="text-[11px] text-zinc-400">{ev.detail}</div>
+                              )}
+                            </div>
+                            <span className="shrink-0 text-[10px] uppercase text-zinc-500">
+                              {ev.type.replace('_', ' ')}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  );
+                })()}
                 {centerTab === 'table' && (
                   <div className="h-64 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950/70 p-3">
                     {((activeMatchSummary?.table?.length ? activeMatchSummary.table : activeMatch.table) ?? []).length === 0 ? (
@@ -1733,10 +1990,11 @@ export const SportsHubPage: React.FC = () => {
                   </div>
                 )}
 
-                <div className="mt-3 flex items-center gap-1.5">
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
                   {(
                     [
                       { id: 'stats', label: 'Stats' },
+                      { id: 'boxscore', label: 'Box Score' },
                       {
                         id: 'events',
                         label: activeMatch.sport === 'soccer' ? 'Events' : 'Plays',
@@ -2012,6 +2270,7 @@ export const SportsHubPage: React.FC = () => {
           summary={activeMatchSummary}
           loadingSummary={loadingSummary}
           streams={matchedStreams}
+          initialTab={modalInitialTab}
           onWatchStream={(st) => launchFullscreenStream(st)}
           onClose={() => setModalOpen(false)}
         />

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Bell, Pin, Play, Star, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Bell, ChevronDown, ChevronRight, Pin, Play, Search, Star, X } from 'lucide-react';
 import {
   sportLeagueKey,
+  type MatchPlayItem,
   type MatchedSportStream,
   type SportMatch,
   type SportMatchSummary,
@@ -9,16 +10,25 @@ import {
 import { SportsPitchStats } from './SportsPitchStats';
 import { useAppStore } from '../store/useAppStore';
 
+export type ModalTab =
+  | 'channels'
+  | 'stats'
+  | 'boxscore'
+  | 'lineups'
+  | 'events'
+  | 'commentary'
+  | 'table'
+  | 'h2h';
+
 interface SportsMatchModalProps {
   match: SportMatch;
   summary?: SportMatchSummary | null;
   loadingSummary?: boolean;
   streams: MatchedSportStream[];
+  initialTab?: ModalTab;
   onWatchStream: (stream: MatchedSportStream) => void;
   onClose: () => void;
 }
-
-type ModalTab = 'channels' | 'stats' | 'lineups' | 'events' | 'commentary' | 'table' | 'h2h';
 
 function StatComparisonBar({
   label,
@@ -53,6 +63,7 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
   summary,
   loadingSummary,
   streams,
+  initialTab = 'stats',
   onWatchStream,
   onClose,
 }) => {
@@ -64,8 +75,15 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
     favoriteLeagues,
     toggleFavoriteLeague,
   } = useAppStore();
-  const [activeTab, setActiveTab] = useState<ModalTab>('stats');
+  const [activeTab, setActiveTab] = useState<ModalTab>(initialTab);
   const [standingsView, setStandingsView] = useState<'divisions' | 'overall'>('divisions');
+  const [playFilter, setPlayFilter] = useState<'all' | 'scoring' | 'drives'>('all');
+  const [playOrder, setPlayOrder] = useState<'newest' | 'oldest'>('newest');
+  const [playSearch, setPlaySearch] = useState('');
+  const [expandedDriveIds, setExpandedDriveIds] = useState<Set<string>>(() => new Set());
+  const [drivesInitialized, setDrivesInitialized] = useState(false);
+  const [boxTeamSide, setBoxTeamSide] = useState<'away' | 'home'>('away');
+  const [boxCategory, setBoxCategory] = useState<string>('all');
 
   const isPinned = pinnedMatch?.id === match.id;
   const isFollowingHome = followedTeams.includes(match.home.id);
@@ -76,9 +94,10 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
   const tabs: Array<{ id: ModalTab; label: string }> = [
     { id: 'channels', label: 'Channels' },
     { id: 'stats', label: 'Stats' },
+    { id: 'boxscore', label: 'Box Score' },
     { id: 'lineups', label: match.sport === 'soccer' ? 'Lineups' : 'Roster' },
     { id: 'events', label: match.sport === 'soccer' ? 'Events' : 'Scoring Plays' },
-    { id: 'commentary', label: match.sport === 'soccer' ? 'Commentary' : 'Drives / Log' },
+    { id: 'commentary', label: 'Plays' },
     { id: 'table', label: match.sport === 'soccer' ? 'Table' : 'Standings' },
     { id: 'h2h', label: 'Head to head' },
   ];
@@ -89,7 +108,118 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
   const commentaryList = summary?.commentary?.length
     ? summary.commentary
     : match.commentary ?? [];
+  const playsList = summary?.plays ?? [];
+  const drivesList = summary?.drives ?? [];
+  const boxScoreTeams = summary?.boxScore ?? [];
   const tableRows = summary?.table?.length ? summary.table : match.table ?? [];
+
+  const scoringPlaysCount = useMemo(
+    () => playsList.filter((p) => p.isScoring).length,
+    [playsList],
+  );
+
+  // drivesList is already newest-first from parseEspnMatchSummary
+  const orderedDrives = useMemo(
+    () => (playOrder === 'newest' ? drivesList : [...drivesList].reverse()),
+    [drivesList, playOrder],
+  );
+
+  const filteredPlays = useMemo(() => {
+    const q = playSearch.trim().toLowerCase();
+    const base = playFilter === 'scoring' ? playsList.filter((p) => p.isScoring) : playsList;
+    const searched = q
+      ? base.filter((p) => {
+          const hay = [p.text, p.teamAbbr, p.type, p.downDistance, p.period, p.clock]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : base;
+    return playOrder === 'newest' ? searched : [...searched].reverse();
+  }, [playsList, playFilter, playSearch, playOrder]);
+
+  const activeDriveIds = useMemo(() => {
+    if (drivesInitialized || drivesList.length === 0) return expandedDriveIds;
+    const newest = drivesList[0];
+    return newest ? new Set([newest.id]) : expandedDriveIds;
+  }, [drivesInitialized, drivesList, expandedDriveIds]);
+
+  const toggleDriveExpanded = (id: string) => {
+    const base = drivesInitialized
+      ? new Set(expandedDriveIds)
+      : new Set(activeDriveIds);
+    if (base.has(id)) base.delete(id);
+    else base.add(id);
+    setDrivesInitialized(true);
+    setExpandedDriveIds(base);
+  };
+
+  const activeBoxTeam =
+    boxScoreTeams.find((t) => t.side === boxTeamSide) ?? boxScoreTeams[0] ?? null;
+
+  const visibleBoxCategories = useMemo(() => {
+    if (!activeBoxTeam) return [];
+    if (boxCategory === 'all') return activeBoxTeam.categories;
+    const matched = activeBoxTeam.categories.filter((c) => c.name === boxCategory);
+    return matched.length > 0 ? matched : activeBoxTeam.categories;
+  }, [activeBoxTeam, boxCategory]);
+
+  const renderPlayRow = (p: MatchPlayItem, compact = false) => {
+    const clockLabel = [p.period, p.clock].filter(Boolean).join(' ');
+    const hasScore =
+      typeof p.awayScore === 'number' && typeof p.homeScore === 'number';
+    return (
+      <div
+        key={p.id}
+        className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+          p.isScoring
+            ? 'border-emerald-400/45 bg-emerald-500/10 text-white'
+            : p.isKeyPlay
+              ? 'border-amber-400/35 bg-amber-500/10 text-zinc-100'
+              : compact
+                ? 'border-white/5 bg-zinc-950/60 text-zinc-200'
+                : 'border-white/10 bg-zinc-900/70 text-zinc-200'
+        }`}
+      >
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {clockLabel && (
+              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-white">
+                {clockLabel}
+              </span>
+            )}
+            {p.teamAbbr && (
+              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-200">
+                {p.teamAbbr}
+              </span>
+            )}
+            {p.downDistance && (
+              <span className="text-[10px] font-medium text-zinc-400">
+                {p.downDistance}
+              </span>
+            )}
+            {p.isScoring && (
+              <span className="rounded bg-emerald-400/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-300">
+                Score
+              </span>
+            )}
+            {!p.isScoring && p.isKeyPlay && (
+              <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                Key Play
+              </span>
+            )}
+          </div>
+          {hasScore && (
+            <span className="shrink-0 rounded bg-black/40 px-2 py-0.5 text-[10px] font-bold tabular-nums text-zinc-200">
+              {match.away.shortName} {p.awayScore} – {p.homeScore} {match.home.shortName}
+            </span>
+          )}
+        </div>
+        <p className="leading-relaxed text-zinc-100">{p.text}</p>
+      </div>
+    );
+  };
   const periodTitle =
     match.sport === 'football' || match.sport === 'basketball'
       ? 'Score by quarter'
@@ -372,6 +502,199 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
               </>
             )}
 
+            {activeTab === 'boxscore' && (
+              <div className="space-y-4">
+                {loadingSummary && boxScoreTeams.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-6 text-center text-xs text-zinc-400">
+                    Loading box score…
+                  </div>
+                ) : boxScoreTeams.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-6 text-center text-xs text-zinc-400">
+                    Box score is not available yet for this game.
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {(['away', 'home'] as const).map((side) => {
+                          const teamBox = boxScoreTeams.find((t) => t.side === side);
+                          if (!teamBox) return null;
+                          const isSelected = activeBoxTeam?.side === side;
+                          return (
+                            <button
+                              key={side}
+                              type="button"
+                              data-focusable="true"
+                              onClick={() => {
+                                setBoxTeamSide(side);
+                                setBoxCategory('all');
+                              }}
+                              className={`flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                                isSelected
+                                  ? 'bg-white text-black'
+                                  : 'border border-white/10 bg-zinc-900/70 text-zinc-300 hover:bg-white/10 hover:text-white'
+                              }`}
+                            >
+                              {teamBox.teamLogo && (
+                                <img
+                                  src={teamBox.teamLogo}
+                                  alt={teamBox.teamAbbr || teamBox.teamName}
+                                  className="h-4 w-4 object-contain"
+                                />
+                              )}
+                              <span>{teamBox.teamName}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {activeBoxTeam && activeBoxTeam.categories.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => setBoxCategory('all')}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                              boxCategory === 'all'
+                                ? 'bg-white/20 text-white'
+                                : 'bg-zinc-900/70 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            All
+                          </button>
+                          {activeBoxTeam.categories.map((cat) => (
+                            <button
+                              key={cat.name}
+                              type="button"
+                              data-focusable="true"
+                              onClick={() => setBoxCategory(cat.name)}
+                              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                                boxCategory === cat.name
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-zinc-900/70 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {cat.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {visibleBoxCategories.map((cat) => (
+                      <div
+                        key={`${activeBoxTeam?.side}-${cat.name}`}
+                        className="overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/70"
+                      >
+                        <div className="flex items-center justify-between border-b border-white/10 bg-zinc-950/75 px-4 py-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-200">
+                            {cat.label}
+                          </span>
+                          <span className="text-[10px] text-zinc-500">
+                            {cat.rows.length} {cat.rows.length === 1 ? 'player' : 'players'}
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full min-w-[460px] text-left text-xs">
+                            <thead className="border-b border-white/10 bg-zinc-950/40 text-[10px] uppercase tracking-wider text-zinc-400">
+                              <tr>
+                                <th className="sticky left-0 z-10 min-w-[170px] bg-zinc-950/95 px-4 py-2 font-semibold">
+                                  Player
+                                </th>
+                                {cat.columns.map((col, idx) => (
+                                  <th
+                                    key={`${cat.name}-col-${idx}`}
+                                    className="whitespace-nowrap px-2.5 py-2 text-right font-semibold"
+                                  >
+                                    {col}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {cat.rows.map((row) => (
+                                <tr
+                                  key={`${cat.name}-${row.id}`}
+                                  className="border-b border-white/5 text-zinc-200 last:border-b-0 hover:bg-white/[0.03]"
+                                >
+                                  <td className="sticky left-0 z-10 bg-zinc-900/95 px-4 py-2">
+                                    <div className="flex items-center gap-2">
+                                      {row.headshot ? (
+                                        <img
+                                          src={row.headshot}
+                                          alt={row.name}
+                                          className="h-6 w-6 shrink-0 rounded-full bg-zinc-800 object-cover"
+                                        />
+                                      ) : null}
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="truncate font-semibold text-white">
+                                            {row.name}
+                                          </span>
+                                          {row.starter && (
+                                            <span
+                                              title="Starter"
+                                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
+                                            />
+                                          )}
+                                        </div>
+                                        {(row.jersey || row.position) && (
+                                          <div className="text-[10px] text-zinc-500">
+                                            {[
+                                              row.jersey ? `#${row.jersey}` : null,
+                                              row.position || null,
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' · ')}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </td>
+                                  {row.note ? (
+                                    <td
+                                      colSpan={Math.max(1, cat.columns.length)}
+                                      className="px-3 py-2 text-right text-[11px] italic text-zinc-500"
+                                    >
+                                      {row.note}
+                                    </td>
+                                  ) : (
+                                    cat.columns.map((_, idx) => (
+                                      <td
+                                        key={`${row.id}-stat-${idx}`}
+                                        className="whitespace-nowrap px-2.5 py-2 text-right tabular-nums text-zinc-200"
+                                      >
+                                        {row.stats[idx] ?? '–'}
+                                      </td>
+                                    ))
+                                  )}
+                                </tr>
+                              ))}
+                              {cat.totals && cat.totals.length > 0 && (
+                                <tr className="border-t border-white/15 bg-white/[0.06] font-bold text-white">
+                                  <td className="sticky left-0 z-10 bg-zinc-900 px-4 py-2 text-[11px] uppercase tracking-wider">
+                                    Totals
+                                  </td>
+                                  {cat.columns.map((_, idx) => (
+                                    <td
+                                      key={`${cat.name}-tot-${idx}`}
+                                      className="whitespace-nowrap px-2.5 py-2 text-right tabular-nums"
+                                    >
+                                      {cat.totals?.[idx] ?? '–'}
+                                    </td>
+                                  ))}
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+
             {activeTab === 'lineups' && (
               <SportsPitchStats
                 sport={match.sport}
@@ -415,8 +738,162 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
             )}
 
             {activeTab === 'commentary' && (
-              <div className="space-y-2.5">
-                {commentaryList.length === 0 ? (
+              <div className="space-y-3">
+                {playsList.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => setPlayFilter('all')}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                          playFilter === 'all'
+                            ? 'bg-white text-black'
+                            : 'border border-white/10 bg-zinc-900/70 text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        All Plays ({playsList.length})
+                      </button>
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => setPlayFilter('scoring')}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                          playFilter === 'scoring'
+                            ? 'bg-emerald-400 text-black'
+                            : 'border border-white/10 bg-zinc-900/70 text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        Scoring Only ({scoringPlaysCount})
+                      </button>
+                      {drivesList.length > 0 && (
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => setPlayFilter('drives')}
+                          className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                            playFilter === 'drives'
+                              ? 'bg-white text-black'
+                              : 'border border-white/10 bg-zinc-900/70 text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          By Drive ({drivesList.length})
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {playFilter !== 'drives' && (
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                          <input
+                            type="text"
+                            value={playSearch}
+                            onChange={(e) => setPlaySearch(e.target.value)}
+                            placeholder="Filter plays…"
+                            className="w-40 rounded-full border border-white/10 bg-zinc-900/80 py-1 pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
+                          />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() =>
+                          setPlayOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))
+                        }
+                        className="rounded-full border border-white/10 bg-zinc-900/70 px-3 py-1 text-xs font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+                      >
+                        {playOrder === 'newest' ? 'Newest' : 'Oldest'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {loadingSummary && playsList.length === 0 && commentaryList.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-6 text-center text-xs text-zinc-400">
+                    Loading play-by-play…
+                  </div>
+                ) : playsList.length > 0 && playFilter === 'drives' ? (
+                  <div className="space-y-2.5">
+                    {orderedDrives.map((drive) => {
+                      const isExpanded = activeDriveIds.has(drive.id);
+                      return (
+                        <div
+                          key={drive.id}
+                          className={`overflow-hidden rounded-2xl border ${
+                            drive.isScore
+                              ? 'border-emerald-400/40 bg-emerald-500/[0.06]'
+                              : 'border-white/10 bg-zinc-900/70'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => toggleDriveExpanded(drive.id)}
+                            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.03]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              {isExpanded ? (
+                                <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" />
+                              )}
+                              {drive.teamLogo && (
+                                <img
+                                  src={drive.teamLogo}
+                                  alt={drive.teamAbbr || drive.teamName || 'Team'}
+                                  className="h-5 w-5 shrink-0 object-contain"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-bold text-white">
+                                    {drive.teamAbbr || drive.teamName || 'Drive'}
+                                  </span>
+                                  {drive.result && (
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                        drive.isScore
+                                          ? 'bg-emerald-400/20 text-emerald-300'
+                                          : 'bg-white/10 text-zinc-300'
+                                      }`}
+                                    >
+                                      {drive.result}
+                                    </span>
+                                  )}
+                                </div>
+                                {drive.description && (
+                                  <div className="text-[11px] text-zinc-400">
+                                    {drive.description}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <span className="shrink-0 text-[10px] font-medium text-zinc-500">
+                              {drive.plays.length}{' '}
+                              {drive.plays.length === 1 ? 'play' : 'plays'}
+                            </span>
+                          </button>
+                          {isExpanded && drive.plays.length > 0 && (
+                            <div className="space-y-1.5 border-t border-white/10 bg-black/20 p-3">
+                              {drive.plays.map((p) => renderPlayRow(p, true))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : playsList.length > 0 ? (
+                  filteredPlays.length === 0 ? (
+                    <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-6 text-center text-xs text-zinc-400">
+                      No plays match this filter.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredPlays.map((p) => renderPlayRow(p))}
+                    </div>
+                  )
+                ) : commentaryList.length === 0 ? (
                   <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-6 text-center text-xs text-zinc-400">
                     No play-by-play commentary posted yet.
                   </div>

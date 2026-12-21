@@ -918,6 +918,61 @@ export interface MatchRosterGroup {
   awayLabel?: string;
 }
 
+export interface MatchPlayItem {
+  id: string;
+  period?: string;
+  clock?: string;
+  team?: 'home' | 'away';
+  teamAbbr?: string;
+  downDistance?: string;
+  type?: string;
+  text: string;
+  homeScore?: number;
+  awayScore?: number;
+  isScoring?: boolean;
+  isKeyPlay?: boolean;
+}
+
+export interface MatchDriveGroup {
+  id: string;
+  team?: 'home' | 'away';
+  teamAbbr?: string;
+  teamName?: string;
+  teamLogo?: string;
+  description?: string;
+  result?: string;
+  isScore?: boolean;
+  plays: MatchPlayItem[];
+}
+
+export interface BoxScorePlayerRow {
+  id: string;
+  name: string;
+  jersey?: string;
+  position?: string;
+  headshot?: string;
+  starter?: boolean;
+  stats: string[];
+  note?: string;
+}
+
+export interface BoxScoreCategory {
+  name: string;
+  label: string;
+  columns: string[];
+  rows: BoxScorePlayerRow[];
+  totals?: string[];
+}
+
+export interface TeamBoxScore {
+  teamId?: string;
+  teamName: string;
+  teamAbbr?: string;
+  teamLogo?: string;
+  side: 'home' | 'away';
+  categories: BoxScoreCategory[];
+}
+
 export interface SportMatchSummary {
   sport: SportKey;
   periodScores: MatchPeriodScore[];
@@ -926,6 +981,9 @@ export interface SportMatchSummary {
   roster?: MatchRosterGroup;
   events: MatchEvent[];
   commentary: MatchCommentaryItem[];
+  plays?: MatchPlayItem[];
+  drives?: MatchDriveGroup[];
+  boxScore?: TeamBoxScore[];
   table: LeagueTableRow[];
   tableGroups?: Array<{ name: string; rows: LeagueTableRow[] }>;
   venue?: string;

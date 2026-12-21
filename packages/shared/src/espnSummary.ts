@@ -1,18 +1,23 @@
 import type {
+  BoxScoreCategory,
+  BoxScorePlayerRow,
   LeagueTableRow,
   LineupPlayer,
   MatchCommentaryItem,
+  MatchDriveGroup,
   MatchEvent,
   MatchLeaderEntry,
   MatchLeaderItem,
   MatchLineups,
   MatchPeriodScore,
+  MatchPlayItem,
   MatchRosterGroup,
   MatchRosterPlayer,
   MatchStats,
   MatchTeamStatItem,
   SportKey,
   SportMatchSummary,
+  TeamBoxScore,
 } from './types.js';
 
 type AnyRecord = Record<string, unknown>;
@@ -596,6 +601,263 @@ function extractRoster(
   };
 }
 
+const BOX_CATEGORY_LABELS: Record<string, string> = {
+  passing: 'Passing',
+  rushing: 'Rushing',
+  receiving: 'Receiving',
+  fumbles: 'Fumbles',
+  defensive: 'Defense',
+  interceptions: 'Interceptions',
+  kickreturns: 'Kick Returns',
+  puntreturns: 'Punt Returns',
+  kicking: 'Kicking',
+  punting: 'Punting',
+  batting: 'Batting',
+  pitching: 'Pitching',
+  skaters: 'Skaters',
+  forwards: 'Forwards',
+  defenses: 'Defensemen',
+  goalies: 'Goalies',
+  athletes: 'Players',
+  players: 'Players',
+};
+
+function formatBoxCategoryLabel(name: string, displayName?: string): string {
+  if (displayName && displayName.trim()) return displayName.trim();
+  const key = name.toLowerCase();
+  if (BOX_CATEGORY_LABELS[key]) return BOX_CATEGORY_LABELS[key];
+  return name.replace(/([A-Z])/g, ' $1').replace(/^./, (ch) => ch.toUpperCase()).trim();
+}
+
+function asNumber(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+function formatPlayPeriod(sport: SportKey, num?: number): string | undefined {
+  if (!num || num <= 0) return undefined;
+  return periodLabel(sport, num - 1);
+}
+
+function parseSinglePlay(
+  sport: SportKey,
+  raw: unknown,
+  fallbackId: string,
+  homeTeamId?: string,
+  fallbackTeam?: 'home' | 'away',
+  fallbackTeamAbbr?: string,
+  teamAbbrById?: Record<string, string>,
+): MatchPlayItem | null {
+  const p = asRecord(raw);
+  if (!p) return null;
+  const text = asString(p.text) ?? asString(asRecord(p.type)?.text);
+  if (!text) return null;
+  const teamRec = asRecord(p.team);
+  const teamId = asString(teamRec?.id) ?? asString(asRecord(p.start)?.team && asRecord(asRecord(p.start)?.team)?.id);
+  const team: 'home' | 'away' | undefined =
+    teamId && homeTeamId
+      ? teamId === homeTeamId
+        ? 'home'
+        : 'away'
+      : fallbackTeam;
+  const periodNum = asNumber(asRecord(p.period)?.number);
+  const isScoring = Boolean(p.scoringPlay);
+  const typeText = asString(asRecord(p.type)?.text);
+  const isKeyPlay =
+    isScoring ||
+    /\b(touchdown|field goal|interception|fumble|sack|penalty|goal|home run|double|triple|steal|block|3-pt|three point|dunk|turnover|red card|yellow card|knockdown|takedown|submission)\b/i.test(
+      `${typeText ?? ''} ${text}`,
+    );
+
+  return {
+    id: asString(p.id) ?? fallbackId,
+    period: formatPlayPeriod(sport, periodNum),
+    clock: asString(asRecord(p.clock)?.displayValue),
+    team,
+    teamAbbr:
+      asString(teamRec?.abbreviation) ??
+      (teamId && teamAbbrById ? teamAbbrById[teamId] : undefined) ??
+      fallbackTeamAbbr,
+    downDistance:
+      asString(asRecord(p.start)?.downDistanceText) ??
+      asString(asRecord(p.start)?.shortDownDistanceText),
+    type: typeText,
+    text,
+    homeScore: asNumber(p.homeScore),
+    awayScore: asNumber(p.awayScore),
+    isScoring,
+    isKeyPlay,
+  };
+}
+
+function extractDrivesAndPlays(
+  sport: SportKey,
+  root: AnyRecord,
+  homeTeamId?: string,
+  teamAbbrById?: Record<string, string>,
+): { drives: MatchDriveGroup[]; plays: MatchPlayItem[] } {
+  const drives: MatchDriveGroup[] = [];
+  const flatPlays: MatchPlayItem[] = [];
+
+  const drivesRec = asRecord(root.drives);
+  const rawDrives = [
+    ...asArray(drivesRec?.previous),
+    ...(asRecord(drivesRec?.current) ? [drivesRec?.current] : []),
+  ];
+
+  if (rawDrives.length > 0) {
+    for (let di = 0; di < rawDrives.length; di++) {
+      const d = asRecord(rawDrives[di]);
+      if (!d) continue;
+      const teamRec = asRecord(d.team);
+      const teamId = asString(teamRec?.id);
+      const teamSide: 'home' | 'away' | undefined =
+        teamId && homeTeamId ? (teamId === homeTeamId ? 'home' : 'away') : undefined;
+      const teamAbbr =
+        asString(teamRec?.abbreviation) ??
+        (teamId && teamAbbrById ? teamAbbrById[teamId] : undefined);
+      const teamLogo =
+        asString(asArray(teamRec?.logos).map((l) => asRecord(l)?.href)[0]) ??
+        asString(teamRec?.logo);
+      const drivePlays: MatchPlayItem[] = [];
+      const rawPlays = asArray(d.plays);
+      for (let pi = 0; pi < rawPlays.length; pi++) {
+        const parsed = parseSinglePlay(
+          sport,
+          rawPlays[pi],
+          `d${di}-p${pi}`,
+          homeTeamId,
+          teamSide,
+          teamAbbr,
+          teamAbbrById,
+        );
+        if (parsed) {
+          drivePlays.push(parsed);
+          flatPlays.push(parsed);
+        }
+      }
+      if (drivePlays.length === 0 && !asString(d.description)) continue;
+      drives.push({
+        id: asString(d.id) ?? `drive-${di}`,
+        team: teamSide,
+        teamAbbr,
+        teamName: asString(teamRec?.shortDisplayName) ?? asString(teamRec?.displayName),
+        teamLogo,
+        description: asString(d.description),
+        result: asString(d.displayResult) ?? asString(d.result),
+        isScore: Boolean(d.isScore),
+        plays: drivePlays,
+      });
+    }
+  } else {
+    const rawPlays = asArray(root.plays);
+    for (let i = 0; i < rawPlays.length; i++) {
+      const parsed = parseSinglePlay(
+        sport,
+        rawPlays[i],
+        `pl-${i}`,
+        homeTeamId,
+        undefined,
+        undefined,
+        teamAbbrById,
+      );
+      if (parsed) flatPlays.push(parsed);
+    }
+  }
+
+  // Keep newest plays first for quick live reading; drives newest-first with plays chronological inside each drive
+  return {
+    drives: drives.reverse(),
+    plays: flatPlays.slice(-400).reverse(),
+  };
+}
+
+function extractBoxScore(
+  root: AnyRecord,
+  homeTeamId?: string,
+  awayTeamId?: string,
+): TeamBoxScore[] {
+  const boxscore = asRecord(root.boxscore);
+  const rawPlayers = asArray(boxscore?.players)
+    .map(asRecord)
+    .filter((x): x is AnyRecord => Boolean(x));
+  if (rawPlayers.length === 0) return [];
+
+  const { home, away } = resolveHomeAwayPair(
+    rawPlayers,
+    (p) => asString(p.homeAway),
+    (p) => asString(asRecord(p.team)?.id),
+    homeTeamId,
+    awayTeamId,
+  );
+
+  const buildTeamBox = (teamRec: AnyRecord | undefined, side: 'home' | 'away'): TeamBoxScore | null => {
+    if (!teamRec) return null;
+    const team = asRecord(teamRec.team);
+    const categories: BoxScoreCategory[] = [];
+    for (const rawGrp of asArray(teamRec.statistics)) {
+      const grp = asRecord(rawGrp);
+      if (!grp) continue;
+      const athletes = asArray(grp.athletes).map(asRecord).filter((a): a is AnyRecord => Boolean(a));
+      if (athletes.length === 0) continue;
+      const columns = asArray(grp.labels)
+        .map((l) => asString(l) ?? '')
+        .filter((s) => s.length > 0);
+      const grpName = asString(grp.name) ?? `cat-${categories.length}`;
+      const grpLabel = formatBoxCategoryLabel(grpName, asString(grp.text) ?? asString(grp.displayName));
+      const rows: BoxScorePlayerRow[] = [];
+      for (let i = 0; i < athletes.length; i++) {
+        const athRec = athletes[i];
+        const ath = asRecord(athRec.athlete);
+        const name = asString(ath?.displayName) ?? asString(ath?.shortName);
+        if (!name) continue;
+        const stats = asArray(athRec.stats).map((v) => asString(v) ?? '-');
+        const didNotPlay = Boolean(athRec.didNotPlay);
+        rows.push({
+          id: asString(ath?.id) ?? `${grpName}-${i}`,
+          name,
+          jersey: asString(ath?.jersey),
+          position: asString(asRecord(ath?.position)?.abbreviation),
+          headshot: asString(asRecord(ath?.headshot)?.href),
+          starter: Boolean(athRec.starter),
+          stats,
+          note: didNotPlay ? asString(athRec.reason) ?? 'DNP' : undefined,
+        });
+      }
+      if (rows.length === 0) continue;
+      const totalsRaw = asArray(grp.totals).map((v) => asString(v) ?? '');
+      const hasTotals = totalsRaw.some((v) => v.length > 0);
+      categories.push({
+        name: grpName,
+        label: grpLabel,
+        columns,
+        rows,
+        totals: hasTotals ? totalsRaw : undefined,
+      });
+    }
+    if (categories.length === 0) return null;
+    return {
+      teamId: asString(team?.id),
+      teamName: asString(team?.displayName) ?? asString(team?.shortDisplayName) ?? (side === 'home' ? 'Home' : 'Away'),
+      teamAbbr: asString(team?.abbreviation),
+      teamLogo: asString(team?.logo),
+      side,
+      categories,
+    };
+  };
+
+  const out: TeamBoxScore[] = [];
+  const awayBox = buildTeamBox(away, 'away');
+  const homeBox = buildTeamBox(home, 'home');
+  if (awayBox) out.push(awayBox);
+  if (homeBox) out.push(homeBox);
+  return out;
+}
+
 function extractEventsAndCommentary(
   root: AnyRecord,
   homeTeamId?: string,
@@ -790,18 +1052,23 @@ export function parseEspnMatchSummary(
     };
   }
 
-  // Infer homeTeamId/awayTeamId from header if caller didn't pass them
+  // Infer homeTeamId/awayTeamId and abbreviation map from header
   let resolvedHomeId = homeTeamId;
   let resolvedAwayId = awayTeamId;
   const headerComp = asRecord(asArray(asRecord(root.header)?.competitions)[0]);
-  if (!resolvedHomeId || !resolvedAwayId) {
-    const comps = asArray(headerComp?.competitors).map(asRecord).filter((x): x is AnyRecord => Boolean(x));
-    if (!resolvedHomeId) {
-      resolvedHomeId = asString(asRecord(comps.find((c) => asString(c.homeAway) === 'home')?.team)?.id);
-    }
-    if (!resolvedAwayId) {
-      resolvedAwayId = asString(asRecord(comps.find((c) => asString(c.homeAway) === 'away')?.team)?.id);
-    }
+  const comps = asArray(headerComp?.competitors).map(asRecord).filter((x): x is AnyRecord => Boolean(x));
+  const teamAbbrById: Record<string, string> = {};
+  for (const c of comps) {
+    const team = asRecord(c.team);
+    const id = asString(team?.id);
+    const abbr = asString(team?.abbreviation);
+    if (id && abbr) teamAbbrById[id] = abbr;
+  }
+  if (!resolvedHomeId) {
+    resolvedHomeId = asString(asRecord(comps.find((c) => asString(c.homeAway) === 'home')?.team)?.id);
+  }
+  if (!resolvedAwayId) {
+    resolvedAwayId = asString(asRecord(comps.find((c) => asString(c.homeAway) === 'away')?.team)?.id);
   }
 
   const periodScores = extractPeriodScores(sport, root, resolvedHomeId, resolvedAwayId);
@@ -809,6 +1076,8 @@ export function parseEspnMatchSummary(
   const leaders = extractLeaders(root, resolvedHomeId, resolvedAwayId);
   const { roster, soccerLineups } = extractRoster(sport, root, resolvedHomeId, resolvedAwayId);
   const { events, commentary } = extractEventsAndCommentary(root, resolvedHomeId);
+  const { drives, plays } = extractDrivesAndPlays(sport, root, resolvedHomeId, teamAbbrById);
+  const boxScore = extractBoxScore(root, resolvedHomeId, resolvedAwayId);
   const { table, tableGroups } = extractTable(sport, root);
 
   const gameInfo = asRecord(root.gameInfo);
@@ -830,6 +1099,9 @@ export function parseEspnMatchSummary(
     roster,
     events,
     commentary,
+    plays: plays.length > 0 ? plays : undefined,
+    drives: drives.length > 0 ? drives : undefined,
+    boxScore: boxScore.length > 0 ? boxScore : undefined,
     table,
     tableGroups,
     venue,

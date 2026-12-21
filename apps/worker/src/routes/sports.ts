@@ -456,7 +456,7 @@ sportsRoutes.get('/match/:sport/:league/:eventId', async (c) => {
     : 'soccer';
   const league = c.req.param('league');
   const eventId = c.req.param('eventId');
-  const cacheKey = `sports:match:v2:${sport}:${league}:${eventId}`;
+  const cacheKey = `sports:match:v3:${sport}:${league}:${eventId}`;
 
   const cached = await getCachedJson<{ parsed: ReturnType<typeof parseEspnMatchSummary>; hasData: boolean }>(
     c.env,
