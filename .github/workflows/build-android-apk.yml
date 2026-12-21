@@ -49,11 +49,26 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
             mkdir -p android/app/src/main/res/drawable
+            mkdir -p android/app/src/main/res/values
             cp android-native/ExoPlayerPlugin.java android/app/src/main/java/com/normandytv/app/
             cp android-native/MainActivity.java android/app/src/main/java/com/normandytv/app/
-            cp android-native/tv_banner.xml android/app/src/main/res/drawable/
+            rm -f android/app/src/main/res/drawable/tv_banner.xml
+            cp android-native/tv_banner.png android/app/src/main/res/drawable/tv_banner.png
             cp android-native/AndroidManifest.tv.xml android/app/src/main/AndroidManifest.xml
-            grep -q "media3-exoplayer" android/app/build.gradle || sed -i "/capacitor-cordova-android-plugins/a \    implementation 'androidx.media3:media3-exoplayer:1.4.1'\n    implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'\n    implementation 'androidx.media3:media3-ui:1.4.1'\n    implementation 'androidx.media3:media3-common:1.4.1'" android/app/build.gradle
+            cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#05070D</color>
+          </resources>
+          EOF
+            for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+              if [ -d "android/app/src/main/res/$d" ]; then
+                cp public/icons/icon-192.png "android/app/src/main/res/$d/ic_launcher.png"
+                cp public/icons/icon-192.png "android/app/src/main/res/$d/ic_launcher_round.png"
+                cp public/icons/icon-512.png "android/app/src/main/res/$d/ic_launcher_foreground.png"
+              fi
+            done
+            grep -q "media3-exoplayer" android/app/build.gradle || sed -i "/implementation project(':capacitor-cordova-android-plugins')/a \    implementation 'androidx.media3:media3-exoplayer:1.4.1'\n    implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'\n    implementation 'androidx.media3:media3-ui:1.4.1'\n    implementation 'androidx.media3:media3-common:1.4.1'" android/app/build.gradle
           fi
           npx cap sync android
 
@@ -66,5 +81,5 @@ jobs:
       - name: Upload Android TV APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NormandyTV-android-tv-apk
+          name: CitadelTV-android-tv-apk
           path: apps/web/android/app/build/outputs/apk/debug/app-debug.apk

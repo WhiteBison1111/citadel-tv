@@ -275,9 +275,9 @@ export const TopNavPill: React.FC = () => {
 
         <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/45 px-3 py-1.5 backdrop-blur-md">
           <img
-            src="/icons/icon-192.png?v=3"
+            src="/icons/icon-192.png?v=4"
             alt="Citadel TV"
-            className="h-5 w-5 object-contain"
+            className="h-5 w-5 rounded-md object-cover ring-1 ring-white/15"
           />
           <span className="text-xs font-bold tracking-tight text-white">Citadel TV</span>
           {appearance.showClock && (
