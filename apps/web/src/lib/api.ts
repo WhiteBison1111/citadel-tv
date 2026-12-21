@@ -258,12 +258,14 @@ export async function fetchAddonCatalog(
   catalogId: string,
   optimizerConfig: TitleOptimizerConfig,
   search?: string,
+  extra?: Record<string, string>,
 ): Promise<StremioMetaPreview[]> {
   const res = await postJson<{ metas: StremioMetaPreview[] }>('/api/addons/catalog', {
     manifestUrl,
     type,
     catalogId,
     search,
+    extra,
     optimizerConfig,
   });
   return res.metas ?? [];
@@ -484,7 +486,7 @@ export async function fetchDiscoverCategory(
   type: 'all' | 'movie' | 'series' = 'all',
   page = 1,
   kids = false,
-): Promise<{ items: StremioMetaPreview[]; configured: boolean }> {
+): Promise<{ items: StremioMetaPreview[]; configured: boolean; hasMore: boolean }> {
   try {
     const params = new URLSearchParams({
       category: categoryId,
@@ -496,43 +498,81 @@ export async function fetchDiscoverCategory(
       headers: getByokHeaders(),
       signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok) return { items: [], configured: false };
-    const data = (await res.json()) as { items?: StremioMetaPreview[]; configured?: boolean };
-    return { items: data.items ?? [], configured: data.configured !== false };
+    if (!res.ok) return { items: [], configured: false, hasMore: false };
+    const data = (await res.json()) as {
+      items?: StremioMetaPreview[];
+      configured?: boolean;
+      hasMore?: boolean;
+    };
+    const items = data.items ?? [];
+    return {
+      items,
+      configured: data.configured !== false,
+      hasMore: Boolean(data.hasMore ?? items.length > 0),
+    };
   } catch {
-    return { items: [], configured: false };
+    return { items: [], configured: false, hasMore: false };
   }
 }
 
 export async function fetchPopularCatalog(
   type: 'movie' | 'series',
   kids = false,
-): Promise<{ items: StremioMetaPreview[]; configured: boolean }> {
+  page = 1,
+): Promise<{ items: StremioMetaPreview[]; configured: boolean; hasMore: boolean }> {
   try {
-    const params = new URLSearchParams({ type: type === 'series' ? 'tv' : 'movie' });
+    const params = new URLSearchParams({
+      type: type === 'series' ? 'tv' : 'movie',
+      page: String(page),
+    });
     if (kids) params.set('kids', '1');
-    const res = await getJson<{ items?: StremioMetaPreview[]; configured?: boolean }>(
+    const res = await getJson<{
+      items?: StremioMetaPreview[];
+      configured?: boolean;
+      hasMore?: boolean;
+    }>(
       `/api/tmdb/popular?${params.toString()}`,
       undefined,
       { timeoutMs: 15_000 },
     );
-    return { items: res.items ?? [], configured: res.configured !== false };
+    const items = res.items ?? [];
+    return {
+      items,
+      configured: res.configured !== false,
+      hasMore: Boolean(res.hasMore ?? items.length > 0),
+    };
   } catch {
-    return { items: [], configured: false };
+    return { items: [], configured: false, hasMore: false };
   }
 }
 
-export async function fetchKidsCatalogs(): Promise<{
+export async function fetchKidsCatalogs(options?: {
+  shelfId?: string;
+  page?: number;
+}): Promise<{
   shelves: KidsCatalogShelf[];
   configured: boolean;
+  page?: number;
 }> {
   try {
-    const res = await getJson<{ shelves?: KidsCatalogShelf[]; configured?: boolean }>(
-      '/api/tmdb/kids-catalogs',
+    const params = new URLSearchParams();
+    if (options?.shelfId) params.set('shelf', options.shelfId);
+    if (options?.page && options.page > 1) params.set('page', String(options.page));
+    const qs = params.toString();
+    const res = await getJson<{
+      shelves?: KidsCatalogShelf[];
+      configured?: boolean;
+      page?: number;
+    }>(
+      qs ? `/api/tmdb/kids-catalogs?${qs}` : '/api/tmdb/kids-catalogs',
       undefined,
       { timeoutMs: 15_000 },
     );
-    return { shelves: res.shelves ?? [], configured: res.configured !== false };
+    return {
+      shelves: res.shelves ?? [],
+      configured: res.configured !== false,
+      page: res.page,
+    };
   } catch {
     return { shelves: [], configured: false };
   }

@@ -930,6 +930,7 @@ export interface KidsCatalogShelf {
   title: string;
   subtitle?: string;
   items: StremioMetaPreview[];
+  hasMore?: boolean;
 }
 
 export type WeTubeCardScale = 'sm' | 'md' | 'lg' | 'xl';

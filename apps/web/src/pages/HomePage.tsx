@@ -7,6 +7,7 @@ import {
   Info,
   Loader2,
   Play,
+  Plus,
   Search,
   ShieldAlert,
   SlidersHorizontal,
@@ -68,11 +69,15 @@ interface LiveCatalogShelf {
   addonName: string;
   type: string;
   items: StremioMeta[];
+  manifestUrl?: string;
+  catalogId?: string;
+  hasMore?: boolean;
+  isKidsShelf?: boolean;
 }
 
 const KIDS_ALLOWED_RATINGS = new Set(['G', 'PG', 'TV-Y', 'TV-Y7', 'TV-G', 'TV-PG']);
 
-const MAX_CATALOG_PAGES = 12;
+const MAX_CATALOG_PAGES = 20;
 const AUTO_PREFETCH_PAGE_LIMIT = 3;
 
 function mergeUniqueCatalogItems<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
@@ -133,8 +138,14 @@ export const HomePage: React.FC = () => {
   } = useAppStore();
 
   const [kidsShelves, setKidsShelves] = useState<KidsCatalogShelf[]>([]);
+  const [kidsShelfPages, setKidsShelfPages] = useState<Record<string, number>>({});
+  const [kidsShelfHasMore, setKidsShelfHasMore] = useState<Record<string, boolean>>({});
   const [popularMovies, setPopularMovies] = useState<StremioMetaPreview[]>([]);
   const [popularSeries, setPopularSeries] = useState<StremioMetaPreview[]>([]);
+  const [popularMoviesPage, setPopularMoviesPage] = useState(1);
+  const [popularSeriesPage, setPopularSeriesPage] = useState(1);
+  const [popularMoviesHasMore, setPopularMoviesHasMore] = useState(false);
+  const [popularSeriesHasMore, setPopularSeriesHasMore] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -159,7 +170,10 @@ export const HomePage: React.FC = () => {
   const [activeGenreId, setActiveGenreId] = useState<string>('all');
   const [genreMediaFilter, setGenreMediaFilter] = useState<'all' | 'movie' | 'series'>('all');
   const [discoverItems, setDiscoverItems] = useState<StremioMetaPreview[]>([]);
+  const [discoverPage, setDiscoverPage] = useState(1);
+  const [discoverHasMore, setDiscoverHasMore] = useState(false);
   const [loadingDiscover, setLoadingDiscover] = useState(false);
+  const [loadingMoreDiscover, setLoadingMoreDiscover] = useState(false);
   const [discoverConfigured, setDiscoverConfigured] = useState(true);
   const [streamingShelves, setStreamingShelves] = useState<StreamingServiceShelf[]>([]);
   const [loadingStreaming, setLoadingStreaming] = useState(false);
@@ -425,33 +439,133 @@ export const HomePage: React.FC = () => {
   useEffect(() => {
     if (!isKidsProfile) {
       setKidsShelves([]);
+      setKidsShelfPages({});
+      setKidsShelfHasMore({});
       return;
     }
     let cancelled = false;
     void fetchKidsCatalogs().then((res) => {
-      if (!cancelled) setKidsShelves(res.shelves);
+      if (cancelled) return;
+      setKidsShelves(res.shelves);
+      const pages: Record<string, number> = {};
+      const more: Record<string, boolean> = {};
+      for (const sh of res.shelves) {
+        pages[sh.id] = 1;
+        more[sh.id] = sh.hasMore ?? sh.items.length > 0;
+      }
+      setKidsShelfPages(pages);
+      setKidsShelfHasMore(more);
     });
     return () => {
       cancelled = true;
     };
   }, [isKidsProfile]);
 
+  const loadMoreKidsShelf = async (shelfId: string) => {
+    const guardKey = `kids-${shelfId}`;
+    if (loadingCatalogPagesRef.current.has(guardKey)) return;
+    const nextPage = (kidsShelfPages[shelfId] ?? 1) + 1;
+    if (nextPage > MAX_CATALOG_PAGES) {
+      setKidsShelfHasMore((prev) => ({ ...prev, [shelfId]: false }));
+      return;
+    }
+    loadingCatalogPagesRef.current.add(guardKey);
+    setLoadingMoreCatalogId(guardKey);
+    try {
+      const res = await fetchKidsCatalogs({ shelfId, page: nextPage });
+      const incoming = res.shelves.find((s) => s.id === shelfId) ?? res.shelves[0];
+      if (!incoming || incoming.items.length === 0) {
+        setKidsShelfHasMore((prev) => ({ ...prev, [shelfId]: false }));
+        return;
+      }
+      let addedCount = 0;
+      setKidsShelves((prev) =>
+        prev.map((s) => {
+          if (s.id !== shelfId) return s;
+          const merged = mergeUniqueCatalogItems(s.items, incoming.items);
+          addedCount = merged.length - s.items.length;
+          return { ...s, items: merged, hasMore: incoming.hasMore };
+        }),
+      );
+      setKidsShelfPages((prev) => ({ ...prev, [shelfId]: nextPage }));
+      setKidsShelfHasMore((prev) => ({
+        ...prev,
+        [shelfId]: addedCount > 0 && Boolean(incoming.hasMore ?? true) && nextPage < MAX_CATALOG_PAGES,
+      }));
+    } catch {
+      // Keep existing titles so the user can retry.
+    } finally {
+      loadingCatalogPagesRef.current.delete(guardKey);
+      setLoadingMoreCatalogId(null);
+    }
+  };
+
   // TMDB Popular Movies / TV Shows shelves (extra catalog source beyond addons).
   useEffect(() => {
     if (kidsModeOverride) return;
     let cancelled = false;
+    setPopularMoviesPage(1);
+    setPopularSeriesPage(1);
     void Promise.all([
-      fetchPopularCatalog('movie', isKidsProfile),
-      fetchPopularCatalog('series', isKidsProfile),
+      fetchPopularCatalog('movie', isKidsProfile, 1),
+      fetchPopularCatalog('series', isKidsProfile, 1),
     ]).then(([movies, series]) => {
       if (cancelled) return;
       setPopularMovies(movies.items);
+      setPopularMoviesHasMore(movies.hasMore && movies.items.length > 0);
       setPopularSeries(series.items);
+      setPopularSeriesHasMore(series.hasMore && series.items.length > 0);
     });
     return () => {
       cancelled = true;
     };
   }, [isKidsProfile, kidsModeOverride]);
+
+  const loadMorePopular = async (kind: 'movie' | 'series') => {
+    const guardKey = `popular-${kind}`;
+    if (loadingCatalogPagesRef.current.has(guardKey)) return;
+    const currentPage = kind === 'movie' ? popularMoviesPage : popularSeriesPage;
+    const nextPage = currentPage + 1;
+    if (nextPage > MAX_CATALOG_PAGES) {
+      if (kind === 'movie') setPopularMoviesHasMore(false);
+      else setPopularSeriesHasMore(false);
+      return;
+    }
+    loadingCatalogPagesRef.current.add(guardKey);
+    setLoadingMoreCatalogId(guardKey);
+    try {
+      const res = await fetchPopularCatalog(kind, isKidsProfile, nextPage);
+      if (res.items.length === 0) {
+        if (kind === 'movie') setPopularMoviesHasMore(false);
+        else setPopularSeriesHasMore(false);
+        return;
+      }
+      if (kind === 'movie') {
+        let added = 0;
+        setPopularMovies((prev) => {
+          const merged = mergeUniqueCatalogItems(prev, res.items);
+          added = merged.length - prev.length;
+          return merged;
+        });
+        setPopularMoviesPage(nextPage);
+        setPopularMoviesHasMore(added > 0 && res.hasMore && nextPage < MAX_CATALOG_PAGES);
+      } else {
+        let added = 0;
+        setPopularSeries((prev) => {
+          const merged = mergeUniqueCatalogItems(prev, res.items);
+          added = merged.length - prev.length;
+          return merged;
+        });
+        setPopularSeriesPage(nextPage);
+        setPopularSeriesHasMore(added > 0 && res.hasMore && nextPage < MAX_CATALOG_PAGES);
+      }
+    } catch {
+      // Keep existing shelf so the user can retry.
+    } finally {
+      loadingCatalogPagesRef.current.delete(guardKey);
+      setLoadingMoreCatalogId(null);
+    }
+  };
 
   // Hydrate manifests & fetch live multi-addon catalog shelves
   useEffect(() => {
@@ -542,7 +656,7 @@ export const HomePage: React.FC = () => {
 
       const targetReqs = catalogRequests.slice(0, 16);
       const settled = await Promise.allSettled(
-        targetReqs.map(async (req) => {
+        targetReqs.map(async (req): Promise<LiveCatalogShelf> => {
           const metas = await fetchAddonCatalog(
             req.manifestUrl,
             req.type,
@@ -556,6 +670,9 @@ export const HomePage: React.FC = () => {
             addonName: req.addonName,
             type: req.type,
             items: metas.slice(0, 20).map((m) => ({ ...m })),
+            manifestUrl: req.manifestUrl,
+            catalogId: req.id,
+            hasMore: metas.length >= 10,
           } satisfies LiveCatalogShelf;
         }),
       );
@@ -574,6 +691,51 @@ export const HomePage: React.FC = () => {
       cancelled = true;
     };
   }, [addons, customCatalogs, catalogPrefs, searchQuery, titleOptimizer]);
+
+  const loadMoreAddonShelf = async (shelfKey: string) => {
+    const shelf = liveShelves.find((s) => s.key === shelfKey);
+    if (!shelf || !shelf.manifestUrl || !shelf.catalogId) return;
+    const guardKey = `addon-${shelfKey}`;
+    if (loadingCatalogPagesRef.current.has(guardKey)) return;
+    loadingCatalogPagesRef.current.add(guardKey);
+    setLoadingMoreCatalogId(guardKey);
+    try {
+      const more = await fetchAddonCatalog(
+        shelf.manifestUrl,
+        shelf.type,
+        shelf.catalogId,
+        titleOptimizer,
+        searchQuery.trim() || undefined,
+        { skip: String(shelf.items.length) },
+      );
+      if (more.length === 0) {
+        setLiveShelves((prev) =>
+          prev.map((s) => (s.key === shelfKey ? { ...s, hasMore: false } : s)),
+        );
+        return;
+      }
+      setLiveShelves((prev) =>
+        prev.map((s) => {
+          if (s.key !== shelfKey) return s;
+          const merged = mergeUniqueCatalogItems(
+            s.items,
+            more.map((m) => ({ ...m })),
+          );
+          const added = merged.length - s.items.length;
+          return {
+            ...s,
+            items: merged,
+            hasMore: added > 0 && more.length >= 10,
+          };
+        }),
+      );
+    } catch {
+      // Keep existing items so the user can retry.
+    } finally {
+      loadingCatalogPagesRef.current.delete(guardKey);
+      setLoadingMoreCatalogId(null);
+    }
+  };
 
   const filterItem = (item: StremioMeta): boolean => {
     if (
@@ -601,6 +763,8 @@ export const HomePage: React.FC = () => {
             title: ks.title,
             addonName: 'Kids Collection',
             type: 'movie',
+            isKidsShelf: true,
+            hasMore: kidsShelfHasMore[ks.id] ?? ks.hasMore ?? ks.items.length > 0,
             items: ks.items
               .filter((it) =>
                 q ? it.name.toLowerCase().includes(q) || (it.description ?? '').toLowerCase().includes(q) : true,
@@ -638,7 +802,7 @@ export const HomePage: React.FC = () => {
         items: demoFiltered,
       },
     ];
-  }, [liveShelves, kidsShelves, controlCenter, isKidsProfile, searchQuery]);
+  }, [liveShelves, kidsShelves, kidsShelfHasMore, controlCenter, isKidsProfile, searchQuery]);
 
   const displayedStreamingShelves = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -701,15 +865,19 @@ export const HomePage: React.FC = () => {
   useEffect(() => {
     if (activeGenreId === 'all') {
       setDiscoverItems([]);
+      setDiscoverPage(1);
+      setDiscoverHasMore(false);
       return;
     }
     let cancelled = false;
     setLoadingDiscover(true);
+    setDiscoverPage(1);
     void fetchDiscoverCategory(activeGenreId, genreMediaFilter, 1, isKidsProfile)
       .then((res) => {
         if (cancelled) return;
         setDiscoverConfigured(res.configured);
         setDiscoverItems(res.items);
+        setDiscoverHasMore(res.hasMore && res.items.length > 0);
       })
       .finally(() => {
         if (!cancelled) setLoadingDiscover(false);
@@ -718,6 +886,33 @@ export const HomePage: React.FC = () => {
       cancelled = true;
     };
   }, [activeGenreId, genreMediaFilter, isKidsProfile]);
+
+  const loadMoreDiscoverCategory = async () => {
+    if (activeGenreId === 'all' || loadingMoreDiscover) return;
+    const nextPage = discoverPage + 1;
+    if (nextPage > MAX_CATALOG_PAGES) {
+      setDiscoverHasMore(false);
+      return;
+    }
+    setLoadingMoreDiscover(true);
+    try {
+      const res = await fetchDiscoverCategory(activeGenreId, genreMediaFilter, nextPage, isKidsProfile);
+      if (res.items.length === 0) {
+        setDiscoverHasMore(false);
+        return;
+      }
+      let added = 0;
+      setDiscoverItems((prev) => {
+        const merged = mergeUniqueCatalogItems(prev, res.items);
+        added = merged.length - prev.length;
+        return merged;
+      });
+      setDiscoverPage(nextPage);
+      setDiscoverHasMore(added > 0 && res.hasMore && nextPage < MAX_CATALOG_PAGES);
+    } finally {
+      setLoadingMoreDiscover(false);
+    }
+  };
 
   // Local addon shelf genre fallback when TMDB key isn't set or returns empty
   const activeGenreItems = useMemo(() => {
@@ -1119,19 +1314,50 @@ export const HomePage: React.FC = () => {
     };
   };
 
+  const renderLoadMoreCard = (loading: boolean, onClick: () => void, key: string) => (
+    <button
+      key={key}
+      type="button"
+      data-focusable="true"
+      disabled={loading}
+      onClick={onClick}
+      className={`tv-panel group flex shrink-0 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/20 bg-white/[0.03] px-3 text-center text-zinc-300 transition duration-200 hover:-translate-y-0.5 hover:border-white/45 hover:bg-white/[0.08] hover:text-white disabled:opacity-50 ${
+        layoutMode === 'row' ? rowCardWidthClass : ''
+      } ${cardStyle === 'landscape' ? 'aspect-video' : 'aspect-[2/3]'}`}
+    >
+      <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/10 transition group-hover:scale-105 group-hover:bg-white/20">
+        {loading ? (
+          <Loader2 className="h-4 w-4 animate-spin text-white" />
+        ) : (
+          <Plus className="h-5 w-5 text-white" />
+        )}
+      </span>
+      <span className="text-xs font-semibold leading-tight">
+        {loading ? 'Loading...' : 'Load more'}
+      </span>
+    </button>
+  );
+
   /** Renders catalog items split into Movies and TV Series sub-rows when both exist. */
-  const renderCatalogItemsGrouped = (items: StremioMetaPreview[], keyPrefix: string) => {
+  const renderCatalogItemsGrouped = (
+    items: StremioMetaPreview[],
+    keyPrefix: string,
+    opts?: { onLoadMore?: () => void; loadingMore?: boolean; hasMore?: boolean },
+  ) => {
     const movies = items.filter((item) => item.type === 'movie');
     const series = items.filter((item) => item.type !== 'movie');
     const gridClass =
       layoutMode === 'row'
         ? `flex ${gapClass} overflow-x-auto pb-3`
         : `grid ${gapClass} ${gridColsClass}`;
+    const showRowMore = Boolean(layoutMode === 'row' && opts?.hasMore && opts?.onLoadMore);
 
     if (movies.length === 0 || series.length === 0) {
       return (
         <div className={gridClass}>
           {items.map((item) => renderMediaCard(item, keyPrefix))}
+          {showRowMore &&
+            renderLoadMoreCard(Boolean(opts?.loadingMore), opts!.onLoadMore!, `${keyPrefix}-more`)}
         </div>
       );
     }
@@ -1147,6 +1373,12 @@ export const HomePage: React.FC = () => {
           </div>
           <div className={gridClass}>
             {movies.map((item) => renderMediaCard(item, `${keyPrefix}-movie`))}
+            {showRowMore &&
+              renderLoadMoreCard(
+                Boolean(opts?.loadingMore),
+                opts!.onLoadMore!,
+                `${keyPrefix}-movie-more`,
+              )}
           </div>
         </div>
         <div className="space-y-1.5">
@@ -1158,6 +1390,12 @@ export const HomePage: React.FC = () => {
           </div>
           <div className={gridClass}>
             {series.map((item) => renderMediaCard(item, `${keyPrefix}-series`))}
+            {showRowMore &&
+              renderLoadMoreCard(
+                Boolean(opts?.loadingMore),
+                opts!.onLoadMore!,
+                `${keyPrefix}-series-more`,
+              )}
           </div>
         </div>
       </div>
@@ -1849,8 +2087,21 @@ export const HomePage: React.FC = () => {
                   No titles matched {activeCategoryObj.label} yet.
                 </div>
               ) : (
-                <div className={`grid ${gapClass} ${gridColsClass}`}>
-                  {activeGenreItems.map((item) => renderMediaCard(item, `cat-${activeGenreId}`))}
+                <div className="space-y-3">
+                  <div className={`grid ${gapClass} ${gridColsClass}`}>
+                    {activeGenreItems.map((item) => renderMediaCard(item, `cat-${activeGenreId}`))}
+                  </div>
+                  {discoverItems.length > 0 && discoverHasMore && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={loadingMoreDiscover}
+                      onClick={() => void loadMoreDiscoverCategory()}
+                      className="rounded-full border border-white/10 bg-white/5 px-4 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                    >
+                      {loadingMoreDiscover ? 'Loading more...' : 'Load more titles'}
+                    </button>
+                  )}
                 </div>
               )}
             </section>
@@ -1859,31 +2110,77 @@ export const HomePage: React.FC = () => {
           {/* TMDB Popular Movies / TV Shows (extra catalog source beside addons) */}
           {activeGenreId === 'all' &&
             [
-              { id: 'popular-movies', title: 'Popular Movies', items: popularMovies },
-              { id: 'popular-tv', title: 'Popular TV Shows', items: popularSeries },
+              {
+                id: 'popular-movies',
+                kind: 'movie' as const,
+                title: 'Popular Movies',
+                items: popularMovies,
+                hasMore: popularMoviesHasMore,
+              },
+              {
+                id: 'popular-tv',
+                kind: 'series' as const,
+                title: 'Popular TV Shows',
+                items: popularSeries,
+                hasMore: popularSeriesHasMore,
+              },
             ]
               .filter((row) => row.items.length > 0)
-              .map((row) => (
-                <section key={row.id}>
-                  <div className="mb-3 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-base font-semibold text-white">{row.title}</h2>
-                      <span className="text-xs text-zinc-500">TMDB</span>
+              .map((row) => {
+                const isLoadingMore = loadingMoreCatalogId === `popular-${row.kind}`;
+                const filteredItems = row.items.filter(filterItem);
+                return (
+                  <section key={row.id} className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-base font-semibold text-white">{row.title}</h2>
+                        <span className="text-xs text-zinc-500">TMDB</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-zinc-500">{filteredItems.length} titles</span>
+                        {row.hasMore && (
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={isLoadingMore}
+                            onClick={() => void loadMorePopular(row.kind)}
+                            className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                          >
+                            {isLoadingMore ? 'Loading...' : 'Load more'}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <div
-                    className={
-                      layoutMode === 'row'
-                        ? `flex ${gapClass} overflow-x-auto pb-3`
-                        : `grid ${gapClass} ${gridColsClass}`
-                    }
-                  >
-                    {row.items
-                      .filter(filterItem)
-                      .map((item) => renderMediaCard(item, row.id))}
-                  </div>
-                </section>
-              ))}
+                    <div
+                      className={
+                        layoutMode === 'row'
+                          ? `flex ${gapClass} overflow-x-auto pb-3`
+                          : `grid ${gapClass} ${gridColsClass}`
+                      }
+                    >
+                      {filteredItems.map((item) => renderMediaCard(item, row.id))}
+                      {layoutMode === 'row' &&
+                        row.hasMore &&
+                        renderLoadMoreCard(
+                          isLoadingMore,
+                          () => void loadMorePopular(row.kind),
+                          `${row.id}-more`,
+                        )}
+                    </div>
+                    {layoutMode !== 'row' && row.hasMore && (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        disabled={isLoadingMore}
+                        onClick={() => void loadMorePopular(row.kind)}
+                        className="rounded-full border border-white/10 bg-white/5 px-4 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                      >
+                        {isLoadingMore ? 'Loading more...' : 'Load more titles'}
+                      </button>
+                    )}
+                  </section>
+                );
+              })}
 
           {/* Optional Watchlist Shelf in Discover */}
           {showWatchlistRow && watchlist.length > 0 && activeGenreId === 'all' && (
@@ -2015,7 +2312,15 @@ export const HomePage: React.FC = () => {
                             )}
                           </div>
                         </div>
-                        {renderCatalogItemsGrouped(shelf.items, `stream-${shelf.serviceId}`)}
+                        {renderCatalogItemsGrouped(shelf.items, `stream-${shelf.serviceId}`, {
+                          hasMore: shelf.hasMore,
+                          loadingMore: loadingMoreCatalogId === `stream-${shelf.serviceId}`,
+                          onLoadMore: () =>
+                            void loadStreamingCatalogPages(
+                              shelf.serviceId,
+                              (streamingMorePages[shelf.serviceId] ?? 1) + 1,
+                            ),
+                        })}
                         {shelf.hasMore && (
                           <button
                             type="button"
@@ -2142,7 +2447,15 @@ export const HomePage: React.FC = () => {
                             )}
                           </div>
                         </div>
-                        {renderCatalogItemsGrouped(shelf.items, `studio-${shelf.studioId}`)}
+                        {renderCatalogItemsGrouped(shelf.items, `studio-${shelf.studioId}`, {
+                          hasMore: shelf.hasMore,
+                          loadingMore: loadingMoreCatalogId === `studio-${shelf.studioId}`,
+                          onLoadMore: () =>
+                            void loadStudioCatalogPages(
+                              shelf.studioId,
+                              (studioMorePages[shelf.studioId] ?? 1) + 1,
+                            ),
+                        })}
                         {shelf.hasMore && (
                           <button
                             type="button"
@@ -2168,31 +2481,70 @@ export const HomePage: React.FC = () => {
             ) : null
           )}
 
-          {/* Live Multi-Addon Catalog Shelves */}
+          {/* Live Multi-Addon & Kids Catalog Shelves */}
           {activeGenreId === 'all' &&
-            visibleShelves.map((shelf) => (
-              <section key={shelf.key}>
-                <div className="mb-3 flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <h2 className="text-base font-semibold text-white">{shelf.title}</h2>
-                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-zinc-300">
-                      {shelf.addonName}
-                    </span>
+            visibleShelves.map((shelf) => {
+              const isKids = Boolean(shelf.isKidsShelf);
+              const loadKey = isKids ? `kids-${shelf.key}` : `addon-${shelf.key}`;
+              const isLoadingMore = loadingMoreCatalogId === loadKey;
+              const canLoadMore = Boolean(
+                shelf.hasMore && (isKids || (shelf.manifestUrl && shelf.catalogId)),
+              );
+              const handleLoadMore = () => {
+                if (isKids) void loadMoreKidsShelf(shelf.key);
+                else void loadMoreAddonShelf(shelf.key);
+              };
+              return (
+                <section key={shelf.key} className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <h2 className="text-base font-semibold text-white">{shelf.title}</h2>
+                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-zinc-300">
+                        {shelf.addonName}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-zinc-500">{shelf.items.length} titles</span>
+                      {canLoadMore && (
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          disabled={isLoadingMore}
+                          onClick={handleLoadMore}
+                          className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                        >
+                          {isLoadingMore ? 'Loading...' : 'Load more'}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <span className="text-xs text-zinc-500">{shelf.items.length} titles</span>
-                </div>
 
-                <div
-                  className={
-                    layoutMode === 'row'
-                      ? `flex ${gapClass} overflow-x-auto pb-3`
-                      : `grid ${gapClass} ${gridColsClass}`
-                  }
-                >
-                  {shelf.items.map((item) => renderMediaCard(item, shelf.key))}
-                </div>
-              </section>
-            ))}
+                  <div
+                    className={
+                      layoutMode === 'row'
+                        ? `flex ${gapClass} overflow-x-auto pb-3`
+                        : `grid ${gapClass} ${gridColsClass}`
+                    }
+                  >
+                    {shelf.items.map((item) => renderMediaCard(item, shelf.key))}
+                    {layoutMode === 'row' &&
+                      canLoadMore &&
+                      renderLoadMoreCard(isLoadingMore, handleLoadMore, `${shelf.key}-more`)}
+                  </div>
+                  {layoutMode !== 'row' && canLoadMore && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={isLoadingMore}
+                      onClick={handleLoadMore}
+                      className="rounded-full border border-white/10 bg-white/5 px-4 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                    >
+                      {isLoadingMore ? 'Loading more...' : 'Load more titles'}
+                    </button>
+                  )}
+                </section>
+              );
+            })}
         </>
       )}
 

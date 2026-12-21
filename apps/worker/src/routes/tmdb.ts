@@ -851,11 +851,18 @@ tmdbRoutes.get('/tmdb/popular', async (c) => {
   const type = c.req.query('type') === 'tv' || c.req.query('type') === 'series' ? 'series' : 'movie';
   const kind = type === 'series' ? 'tv' : 'movie';
   const kids = c.req.query('kids') === '1';
-  const page = Math.min(5, Math.max(1, Number(c.req.query('page') || 1) || 1));
+  const page = Math.min(20, Math.max(1, Number(c.req.query('page') || 1) || 1));
   const cacheKey = `tmdb_popular:v1:${kind}:${kids ? 'kids' : 'std'}:p${page}`;
   const cached = await getCachedJson<StremioMetaPreview[]>(c.env, cacheKey);
   if (cached && cached.length > 0) {
-    return c.json({ items: cached, type, configured: true, source: 'kv-cache' });
+    return c.json({
+      items: cached,
+      type,
+      page,
+      hasMore: cached.length > 0 && page < 20,
+      configured: true,
+      source: 'kv-cache',
+    });
   }
 
   // Kids mode can't use /popular directly (it would leak mature titles), so fall back to
@@ -893,14 +900,21 @@ tmdbRoutes.get('/tmdb/popular', async (c) => {
   if (items.length > 0) {
     await setCachedJson(c.env, cacheKey, items, 21600);
   }
-  return c.json({ items, type, configured: true, source: 'tmdb' });
+  return c.json({
+    items,
+    type,
+    page,
+    hasMore: items.length > 0 && page < 20,
+    configured: true,
+    source: 'tmdb',
+  });
 });
 
 tmdbRoutes.get('/tmdb/discover', async (c) => {
   const categoryId = (c.req.query('category') || 'action').trim();
   const typeParam = (c.req.query('type') || 'all').trim().toLowerCase();
   const kids = c.req.query('kids') === '1';
-  const page = Math.min(5, Math.max(1, Number(c.req.query('page') || 1) || 1));
+  const page = Math.min(20, Math.max(1, Number(c.req.query('page') || 1) || 1));
 
   const cat = getGenreCategoryById(categoryId);
   if (!cat) {
@@ -922,7 +936,14 @@ tmdbRoutes.get('/tmdb/discover', async (c) => {
   const cacheKey = `tmdb_discover:${kids ? 'kids:' : ''}${cat.id}:${normType}:${page}`;
   const cached = await getCachedJson<StremioMetaPreview[]>(c.env, cacheKey);
   if (cached) {
-    return c.json({ items: cached, category: cat.id, configured: true, source: 'kv-cache' });
+    return c.json({
+      items: cached,
+      category: cat.id,
+      page,
+      hasMore: cached.length > 0 && page < 20,
+      configured: true,
+      source: 'kv-cache',
+    });
   }
 
   interface DiscoverRow {
@@ -1026,7 +1047,14 @@ tmdbRoutes.get('/tmdb/discover', async (c) => {
     await setCachedJson(c.env, cacheKey, items, 21600);
   }
 
-  return c.json({ items, category: cat.id, configured: true, source: 'tmdb' });
+  return c.json({
+    items,
+    category: cat.id,
+    page,
+    hasMore: items.length > 0 && page < 20,
+    configured: true,
+    source: 'tmdb',
+  });
 });
 
 interface TmdbDiscoverRow {
@@ -1134,7 +1162,7 @@ tmdbRoutes.get('/tmdb/streaming-shelves', async (c) => {
   // Exclusive mode (default): a title only appears under the single service that
   // carries it, so catalogs surface true exclusives such as Peacock's "Dig".
   const exclusive = c.req.query('exclusive') !== '0';
-  const page = Math.min(12, Math.max(1, Number(c.req.query('page') || 1) || 1));
+  const page = Math.min(20, Math.max(1, Number(c.req.query('page') || 1) || 1));
   const requestedIds = (c.req.query('services') || '')
     .split(',')
     .map((s) => s.trim())
@@ -1267,7 +1295,7 @@ tmdbRoutes.get('/tmdb/studio-shelves', async (c) => {
   }
 
   const kids = c.req.query('kids') === '1';
-  const page = Math.min(12, Math.max(1, Number(c.req.query('page') || 1) || 1));
+  const page = Math.min(20, Math.max(1, Number(c.req.query('page') || 1) || 1));
   const requestedIds = (c.req.query('studios') || '')
     .split(',')
     .map((s) => s.trim())
@@ -1361,10 +1389,31 @@ tmdbRoutes.get('/tmdb/kids-catalogs', async (c) => {
     return c.json({ shelves: [], configured: false });
   }
 
-  const cacheKey = 'tmdb_kids_catalogs_v1';
+  const shelfId = (c.req.query('shelf') || '').trim();
+  const page = Math.min(20, Math.max(1, Number(c.req.query('page') || 1) || 1));
+  const cacheKey =
+    !shelfId && page === 1
+      ? 'tmdb_kids_catalogs_v1'
+      : `tmdb_kids_catalogs_v1:${shelfId || 'all'}:p${page}`;
+
   const cached = await getCachedJson<KidsCatalogShelf[]>(c.env, cacheKey);
   if (cached && cached.length > 0) {
-    return c.json({ shelves: cached, configured: true, source: 'kv-cache' });
+    return c.json({
+      shelves: cached.map((s) => ({
+        ...s,
+        hasMore: s.hasMore ?? (s.items.length > 0 && page < 20),
+      })),
+      configured: true,
+      page,
+      source: 'kv-cache',
+    });
+  }
+
+  const targetDefs = shelfId
+    ? KIDS_SHELF_DEFS.filter((d) => d.id === shelfId)
+    : KIDS_SHELF_DEFS;
+  if (targetDefs.length === 0) {
+    return c.json({ shelves: [], configured: true, page, error: 'Unknown kids shelf' }, 400);
   }
 
   interface DiscoverRow {
@@ -1397,7 +1446,7 @@ tmdbRoutes.get('/tmdb/kids-catalogs', async (c) => {
 
   const shelves: KidsCatalogShelf[] = [];
   await Promise.allSettled(
-    KIDS_SHELF_DEFS.map(async (def) => {
+    targetDefs.map(async (def) => {
       const requests: Array<Promise<StremioMetaPreview[]>> = [];
       if (def.mediaType === 'movie' || def.mediaType === 'both') {
         const params = new URLSearchParams({
@@ -1407,7 +1456,7 @@ tmdbRoutes.get('/tmdb/kids-catalogs', async (c) => {
           'certification.lte': 'PG',
           without_genres: '27,53,80,10752',
           'vote_count.gte': String(def.minVoteCount ?? 20),
-          page: '1',
+          page: String(page),
         });
         if (def.movieGenres) params.set('with_genres', def.movieGenres);
         if (def.movieCompanies) params.set('with_companies', def.movieCompanies);
@@ -1427,7 +1476,7 @@ tmdbRoutes.get('/tmdb/kids-catalogs', async (c) => {
           include_adult: 'false',
           without_genres: '27,53,80,10752,10768',
           'vote_count.gte': String(def.minVoteCount ?? 10),
-          page: '1',
+          page: String(page),
         });
         if (def.tvGenres) params.set('with_genres', def.tvGenres);
         if (def.tvNetworks) params.set('with_networks', def.tvNetworks);
@@ -1459,6 +1508,7 @@ tmdbRoutes.get('/tmdb/kids-catalogs', async (c) => {
           title: def.title,
           subtitle: def.subtitle,
           items: unique.slice(0, 18),
+          hasMore: unique.length > 0 && page < 20,
         });
       }
     }),
@@ -1471,5 +1521,5 @@ tmdbRoutes.get('/tmdb/kids-catalogs', async (c) => {
   if (shelves.length > 0) {
     await setCachedJson(c.env, cacheKey, shelves, 21600);
   }
-  return c.json({ shelves, configured: true, source: 'tmdb' });
+  return c.json({ shelves, configured: true, page, source: 'tmdb' });
 });

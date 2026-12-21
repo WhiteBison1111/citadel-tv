@@ -676,4 +676,87 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(data.videos).toHaveLength(1);
     expect(data.videos[0]?.videoId).toBe('ccccccccccc');
   });
+
+  it('paginates TMDB popular catalog with page param and hasMore flag', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requestedUrls.push(String(input));
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 501,
+                title: 'Page 2 Hit',
+                poster_path: '/p2.jpg',
+                release_date: '2026-01-01',
+                vote_average: 7.4,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/tmdb/popular?type=movie&page=2',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      items: Array<{ id: string; name: string }>;
+      hasMore: boolean;
+      page: number;
+    };
+    expect(data.page).toBe(2);
+    expect(data.hasMore).toBe(true);
+    expect(data.items[0]?.name).toBe('Page 2 Hit');
+    expect(requestedUrls.some((u) => u.includes('/movie/popular') && u.includes('page=2'))).toBe(
+      true,
+    );
+  });
+
+  it('paginates a single Kids catalog shelf with shelf and page params', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requestedUrls.push(String(input));
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 901,
+                title: 'Family Adventure 2',
+                poster_path: '/fam2.jpg',
+                release_date: '2025-06-01',
+                vote_average: 7.9,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/tmdb/kids-catalogs?shelf=kids-movies&page=2',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      shelves: Array<{ id: string; items: Array<{ name: string }>; hasMore?: boolean }>;
+      page: number;
+    };
+    expect(data.page).toBe(2);
+    expect(data.shelves).toHaveLength(1);
+    expect(data.shelves[0]?.id).toBe('kids-movies');
+    expect(data.shelves[0]?.hasMore).toBe(true);
+    expect(requestedUrls.length).toBeGreaterThan(0);
+    expect(requestedUrls.every((u) => u.includes('page=2'))).toBe(true);
+  });
 });
