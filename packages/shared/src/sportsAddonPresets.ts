@@ -20,13 +20,23 @@ export interface SportsAddonPreset {
  */
 export const SPORTS_ADDON_PRESETS: SportsAddonPreset[] = [
   {
+    id: 'stremverse-sports',
+    name: 'StremVerse Sports & Replays',
+    manifestUrl: 'https://stremverse1.alwaysdata.net/manifest.json',
+    kind: 'sports',
+    description:
+      'Live sports events, IPTV channels, full-match replays, and highlights (active replacement for Nuvio Live Sports).',
+    category: 'Sports',
+    badge: 'Recommended',
+  },
+  {
     id: 'nuvio-live-sports',
     name: 'Nuvio Live Sports',
     manifestUrl: 'https://nuviosports.xyz/manifest.json',
     kind: 'sports',
     description:
-      'Live sports events, sports replays, highlights, and 24/7 sports channels via the public Nuvio Live Sports addon.',
+      'Live sports events, replays, highlights, and 24/7 channels. Note: nuviosports.xyz is currently blocked by Cloudflare — use a self-hosted instance of rajhodedara/live-sport-plugin or an updated mirror URL if unavailable.',
     category: 'Sports',
-    badge: 'Recommended',
+    badge: 'Self-Host / Mirror',
   },
 ];
