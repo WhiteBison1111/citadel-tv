@@ -155,11 +155,24 @@ fn main() {
         log_error(&format!("PANIC: {info}"));
     }));
 
-    // Override with CITADEL_APP_URL or --url= to point the shell at your own deployment.
+    // Resolution order: --url= arg -> CITADEL_APP_URL env -> citadel-app-url.txt beside EXE
+    // -> compile-time CITADEL_APP_URL -> http://localhost:5173
+    let exe_file_url = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("citadel-app-url.txt")))
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let build_time_url = option_env!("CITADEL_APP_URL")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+
     let mut start_url = std::env::var("CITADEL_APP_URL")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+        .or(exe_file_url)
+        .or(build_time_url)
         .unwrap_or_else(|| String::from("http://localhost:5173"));
     for arg in std::env::args().skip(1) {
         if let Some(val) = arg.strip_prefix("--url=") {
