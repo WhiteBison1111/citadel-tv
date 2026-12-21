@@ -8,7 +8,11 @@ import {
   DEFAULT_ENABLED_STUDIO_IDS,
   DEFAULT_PUBLIC_IPTV_PRESET_IDS,
   DEFAULT_TITLE_OPTIMIZER_CONFIG,
+  decryptKeyVault,
+  encryptKeyVault,
+  mergeSyncedByokKeys,
   normalizeManifestUrl,
+  pickSyncableByokKeys,
   type AppearanceSettings,
   type ByokBackendConfig,
   type CastMember,
@@ -16,8 +20,10 @@ import {
   type ControlCenterConfig,
   type CustomCatalogConfig,
   type DebridConfig,
+  type EncryptedKeyVaultEnvelope,
   type EpgSourceConfig,
   type InstalledAddon,
+  type KeySyncMode,
   type M3UChannel,
   type M3UPlaylistConfig,
   type PlaybackSettings,
@@ -30,6 +36,7 @@ import {
   type StremioMetaPreview,
   type StremioVideoEpisode,
   type SubtitleStyleSettings,
+  type SyncedByokKeys,
   type TitleOptimizerConfig,
   type TransferImportCandidate,
   type UserProfile,
@@ -149,6 +156,9 @@ interface AppState {
   playerVolume: number;
   playerMuted: boolean;
   byok: ByokBackendConfig;
+  keySyncMode: KeySyncMode;
+  remoteKeyVault: EncryptedKeyVaultEnvelope | null;
+  vaultUnlocked: boolean;
 
   // Watch History & Sports Pinned Score
   watchHistory: Record<string, WatchHistoryEntry[]>;
@@ -228,6 +238,9 @@ interface AppState {
   toggleWatched: (id: string) => void;
   setPlayerAudio: (volume: number, muted: boolean) => void;
   setByok: (cfg: ByokBackendConfig) => void;
+  setKeySyncMode: (mode: KeySyncMode) => Promise<void>;
+  saveKeyVaultToCloud: (passphrase: string) => Promise<void>;
+  unlockKeyVaultFromCloud: (passphrase: string) => Promise<SyncedByokKeys>;
   mergeImportedAddons: (candidates: TransferImportCandidate[]) => number;
   updateAddonManifest: (addonId: string, manifest: StremioManifest) => void;
   importWatchHistory: (entries: WatchHistoryEntry[]) => number;
@@ -412,6 +425,8 @@ function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
     followedTeams: state.followedTeams,
     favoriteSports: state.favoriteSports,
     favoriteLeagues: state.favoriteLeagues,
+    favoriteReplaySports: state.favoriteReplaySports,
+    replaySportSort: state.replaySportSort,
     appearance: state.appearance,
     playback: state.playback,
     subtitleStyle: state.subtitleStyle,
@@ -422,7 +437,71 @@ function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
     profileOrder: state.profiles.map((p) => p.id),
     includeFtaFallback: state.includeFtaFallback,
     autoProxyWebStreams: state.autoProxyWebStreams,
+    keySyncMode: state.keySyncMode,
+    encryptedKeyVault: state.keySyncMode === 'vault' ? state.remoteKeyVault : null,
+    syncedByokKeys: state.keySyncMode === 'rls' ? pickSyncableByokKeys(state.byok) : null,
   };
+}
+
+// In-memory only: never persisted to localStorage or uploaded anywhere.
+let sessionVaultPassphrase: string | null = null;
+let vaultSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function resolveAccountKeySync(
+  activeRemote: Partial<CloudProfileSettingsPayload> | undefined,
+  allByProfile: Record<string, Partial<CloudProfileSettingsPayload>>,
+): {
+  keySyncMode?: KeySyncMode;
+  encryptedKeyVault?: EncryptedKeyVaultEnvelope | null;
+  syncedByokKeys?: SyncedByokKeys | null;
+} {
+  if (
+    activeRemote?.keySyncMode === 'vault' &&
+    activeRemote.encryptedKeyVault
+  ) {
+    return {
+      keySyncMode: 'vault',
+      encryptedKeyVault: activeRemote.encryptedKeyVault,
+      syncedByokKeys: null,
+    };
+  }
+  if (
+    activeRemote?.keySyncMode === 'rls' &&
+    activeRemote.syncedByokKeys
+  ) {
+    return {
+      keySyncMode: 'rls',
+      encryptedKeyVault: null,
+      syncedByokKeys: activeRemote.syncedByokKeys,
+    };
+  }
+
+  let newestVault: EncryptedKeyVaultEnvelope | null = null;
+  let rlsKeys: SyncedByokKeys | null = null;
+  for (const snap of Object.values(allByProfile)) {
+    if (snap?.keySyncMode === 'vault' && snap.encryptedKeyVault) {
+      if (
+        !newestVault ||
+        (Date.parse(snap.encryptedKeyVault.updatedAt) || 0) >
+          (Date.parse(newestVault.updatedAt) || 0)
+      ) {
+        newestVault = snap.encryptedKeyVault;
+      }
+    } else if (snap?.keySyncMode === 'rls' && snap.syncedByokKeys && !rlsKeys) {
+      rlsKeys = snap.syncedByokKeys;
+    }
+  }
+
+  if (newestVault) {
+    return { keySyncMode: 'vault', encryptedKeyVault: newestVault, syncedByokKeys: null };
+  }
+  if (rlsKeys) {
+    return { keySyncMode: 'rls', encryptedKeyVault: null, syncedByokKeys: rlsKeys };
+  }
+  if (activeRemote?.keySyncMode === 'local') {
+    return { keySyncMode: 'local', encryptedKeyVault: null, syncedByokKeys: null };
+  }
+  return {};
 }
 
 function mergeWatchEntries(
@@ -511,6 +590,8 @@ function applySettingsSnapshot(
   if (snap.followedTeams) next.followedTeams = snap.followedTeams;
   if (snap.favoriteSports) next.favoriteSports = snap.favoriteSports;
   if (snap.favoriteLeagues) next.favoriteLeagues = snap.favoriteLeagues;
+  if (Array.isArray(snap.favoriteReplaySports)) next.favoriteReplaySports = snap.favoriteReplaySports;
+  if (snap.replaySportSort) next.replaySportSort = snap.replaySportSort;
   if (snap.appearance) next.appearance = { ...DEFAULT_APPEARANCE, ...snap.appearance };
   if (snap.playback) next.playback = { ...DEFAULT_PLAYBACK, ...snap.playback };
   if (snap.subtitleStyle) {
@@ -523,8 +604,14 @@ function applySettingsSnapshot(
   if (snap.watchedIds) next.watchedIds = snap.watchedIds;
   if (typeof snap.includeFtaFallback === 'boolean') next.includeFtaFallback = snap.includeFtaFallback;
   if (typeof snap.autoProxyWebStreams === 'boolean') next.autoProxyWebStreams = snap.autoProxyWebStreams;
-  // Intentionally never override device-local `state.byok`
-  void state;
+  if (snap.keySyncMode === 'rls' && snap.syncedByokKeys) {
+    next.keySyncMode = 'rls';
+    next.remoteKeyVault = null;
+    next.byok = mergeSyncedByokKeys(state.byok, snap.syncedByokKeys);
+  } else if (snap.keySyncMode === 'vault' && snap.encryptedKeyVault) {
+    next.keySyncMode = 'vault';
+    next.remoteKeyVault = snap.encryptedKeyVault;
+  }
   return next;
 }
 
@@ -600,6 +687,9 @@ export const useAppStore = create<AppState>()(
       playerVolume: 1,
       playerMuted: false,
       byok: DEFAULT_BYOK,
+      keySyncMode: 'local',
+      remoteKeyVault: null,
+      vaultUnlocked: false,
 
       watchHistory: {},
       followedTeams: ['northfield'],
@@ -632,6 +722,11 @@ export const useAppStore = create<AppState>()(
       setCloudSession: (cloudUserId, cloudUserEmail) =>
         set((s) => {
           if (!cloudUserId) {
+            sessionVaultPassphrase = null;
+            if (vaultSyncTimer) {
+              clearTimeout(vaultSyncTimer);
+              vaultSyncTimer = null;
+            }
             const clearedSession = {
               cloudUserId: null,
               cloudUserEmail: null,
@@ -639,6 +734,9 @@ export const useAppStore = create<AppState>()(
               cloudLastSyncedAt: null,
               cloudSyncError: null,
               pendingProfilePicker: false,
+              keySyncMode: 'local' as KeySyncMode,
+              remoteKeyVault: null,
+              vaultUnlocked: false,
             };
             // Initial load while signed out must not wipe local-only data.
             if (!s.cloudUserId) return clearedSession;
@@ -683,12 +781,22 @@ export const useAppStore = create<AppState>()(
         );
         const isAccountSwitch =
           Boolean(currentBefore.cloudUserId && currentBefore.cloudUserId !== userId) || emailChanged;
+        if (isAccountSwitch) {
+          sessionVaultPassphrase = null;
+          if (vaultSyncTimer) {
+            clearTimeout(vaultSyncTimer);
+            vaultSyncTimer = null;
+          }
+        }
         set({
           ...(isAccountSwitch
             ? {
                 ...createAccountScopedDefaults(),
                 profiles: [],
                 activeProfileId: '',
+                keySyncMode: 'local' as KeySyncMode,
+                remoteKeyVault: null,
+                vaultUnlocked: false,
               }
             : {}),
           cloudUserId: userId,
@@ -750,6 +858,14 @@ export const useAppStore = create<AppState>()(
           }
 
           const activeRemoteSettings = remote.settingsByProfileId[nextActiveId];
+          const resolvedKeySync = resolveAccountKeySync(
+            activeRemoteSettings,
+            remote.settingsByProfileId,
+          );
+          const mergedActiveSettings: Partial<CloudProfileSettingsPayload> | undefined =
+            activeRemoteSettings || resolvedKeySync.keySyncMode
+              ? { ...(activeRemoteSettings ?? {}), ...resolvedKeySync }
+              : undefined;
           const preferredOrder =
             activeRemoteSettings?.profileOrder ??
             Object.values(remote.settingsByProfileId).find(
@@ -780,11 +896,31 @@ export const useAppStore = create<AppState>()(
             pendingProfilePicker: shouldPromptPicker,
             watchHistory: mergedHistory,
             profileSettingsCache: remote.settingsByProfileId,
-            ...applySettingsSnapshot(activeRemoteSettings, latestLocal),
+            ...applySettingsSnapshot(mergedActiveSettings, latestLocal),
             cloudSyncStatus: 'synced',
             cloudLastSyncedAt: new Date().toISOString(),
             cloudSyncError: null,
           });
+
+          if (
+            resolvedKeySync.keySyncMode === 'vault' &&
+            resolvedKeySync.encryptedKeyVault &&
+            sessionVaultPassphrase
+          ) {
+            try {
+              const decrypted = await decryptKeyVault(
+                resolvedKeySync.encryptedKeyVault,
+                sessionVaultPassphrase,
+              );
+              set((cur) => ({
+                byok: mergeSyncedByokKeys(cur.byok, decrypted),
+                vaultUnlocked: true,
+              }));
+            } catch {
+              sessionVaultPassphrase = null;
+              set({ vaultUnlocked: false });
+            }
+          }
         } catch (err) {
           set({
             cloudSyncStatus: 'error',
@@ -1170,7 +1306,146 @@ export const useAppStore = create<AppState>()(
           playerVolume: Math.max(0, Math.min(1, playerVolume)),
           playerMuted,
         }),
-      setByok: (byok) => set({ byok }),
+      setByok: (byok) => {
+        set({ byok });
+        const s = get();
+        if (!s.cloudUserId || !isValidUuid(s.activeProfileId)) return;
+        if (s.keySyncMode === 'rls') {
+          triggerSettingsCloudSync(s);
+        } else if (s.keySyncMode === 'vault' && sessionVaultPassphrase) {
+          if (vaultSyncTimer) clearTimeout(vaultSyncTimer);
+          const pass = sessionVaultPassphrase;
+          vaultSyncTimer = setTimeout(() => {
+            vaultSyncTimer = null;
+            const latest = get();
+            if (!latest.cloudUserId || latest.keySyncMode !== 'vault' || !sessionVaultPassphrase) {
+              return;
+            }
+            void encryptKeyVault(pickSyncableByokKeys(latest.byok), pass)
+              .then((envelope) => {
+                set({ remoteKeyVault: envelope, vaultUnlocked: true });
+                return syncProfileSettingsToCloud(latest.activeProfileId, buildSettingsPayload(get()));
+              })
+              .catch((err) => {
+                useAppStore.setState({
+                  cloudSyncError: err instanceof Error ? err.message : 'Vault sync failed',
+                });
+              });
+          }, 500);
+        }
+      },
+      setKeySyncMode: async (mode) => {
+        if (vaultSyncTimer) {
+          clearTimeout(vaultSyncTimer);
+          vaultSyncTimer = null;
+        }
+        const s = get();
+        if (mode === 'local') {
+          sessionVaultPassphrase = null;
+          set({ keySyncMode: 'local', remoteKeyVault: null, vaultUnlocked: false });
+          if (s.cloudUserId && isValidUuid(s.activeProfileId)) {
+            await syncProfileSettingsToCloud(s.activeProfileId, buildSettingsPayload(get()));
+            const nextState = get();
+            set({
+              cloudLastSyncedAt: new Date().toISOString(),
+              cloudSyncStatus: 'synced',
+              cloudSyncError: null,
+              profileSettingsCache: {
+                ...nextState.profileSettingsCache,
+                [nextState.activeProfileId]: {
+                  ...(nextState.profileSettingsCache[nextState.activeProfileId] ?? {}),
+                  keySyncMode: 'local',
+                  encryptedKeyVault: null,
+                  syncedByokKeys: null,
+                },
+              },
+            });
+          }
+          return;
+        }
+        if (mode === 'rls') {
+          sessionVaultPassphrase = null;
+          set({ keySyncMode: 'rls', remoteKeyVault: null, vaultUnlocked: false });
+          if (s.cloudUserId && isValidUuid(s.activeProfileId)) {
+            await syncProfileSettingsToCloud(s.activeProfileId, buildSettingsPayload(get()));
+            const nextState = get();
+            set({
+              cloudLastSyncedAt: new Date().toISOString(),
+              cloudSyncStatus: 'synced',
+              cloudSyncError: null,
+              profileSettingsCache: {
+                ...nextState.profileSettingsCache,
+                [nextState.activeProfileId]: {
+                  ...(nextState.profileSettingsCache[nextState.activeProfileId] ?? {}),
+                  keySyncMode: 'rls',
+                  encryptedKeyVault: null,
+                  syncedByokKeys: pickSyncableByokKeys(nextState.byok),
+                },
+              },
+            });
+          }
+          return;
+        }
+        set({ keySyncMode: 'vault' });
+      },
+      saveKeyVaultToCloud: async (passphrase) => {
+        const clean = passphrase.trim();
+        if (clean.length < 6) {
+          throw new Error('Vault passphrase must be at least 6 characters.');
+        }
+        const s = get();
+        if (!s.cloudUserId || !isValidUuid(s.cloudUserId)) {
+          throw new Error('Sign in under Profiles → Cloud Sync before saving an encrypted vault.');
+        }
+        const normalized = normalizeLocalProfileUuids(s);
+        if (normalized.activeProfileId !== s.activeProfileId) {
+          set({
+            profiles: normalized.profiles,
+            activeProfileId: normalized.activeProfileId,
+            unlockedProfileIds: normalized.unlockedProfileIds,
+            watchHistory: normalized.watchHistory,
+          });
+          await syncProfilesToCloud(s.cloudUserId, normalized.profiles);
+        }
+        const envelope = await encryptKeyVault(pickSyncableByokKeys(get().byok), clean);
+        sessionVaultPassphrase = clean;
+        set({
+          keySyncMode: 'vault',
+          remoteKeyVault: envelope,
+          vaultUnlocked: true,
+        });
+        await syncProfileSettingsToCloud(normalized.activeProfileId, buildSettingsPayload(get()));
+        const latest = get();
+        set({
+          cloudLastSyncedAt: new Date().toISOString(),
+          cloudSyncStatus: 'synced',
+          cloudSyncError: null,
+          profileSettingsCache: {
+            ...latest.profileSettingsCache,
+            [normalized.activeProfileId]: {
+              ...(latest.profileSettingsCache[normalized.activeProfileId] ?? {}),
+              keySyncMode: 'vault',
+              encryptedKeyVault: envelope,
+              syncedByokKeys: null,
+            },
+          },
+        });
+      },
+      unlockKeyVaultFromCloud: async (passphrase) => {
+        const clean = passphrase.trim();
+        const vault = get().remoteKeyVault;
+        if (!vault) {
+          throw new Error('No encrypted key vault found on this account yet.');
+        }
+        const decrypted = await decryptKeyVault(vault, clean);
+        sessionVaultPassphrase = clean;
+        set((cur) => ({
+          byok: mergeSyncedByokKeys(cur.byok, decrypted),
+          keySyncMode: 'vault',
+          vaultUnlocked: true,
+        }));
+        return decrypted;
+      },
       mergeImportedAddons: (candidates) => {
         const current = get().addons;
         const existingUrls = new Set(current.map((a) => normalizeManifestUrl(a.manifestUrl).toLowerCase()));
@@ -1304,9 +1579,13 @@ export const useAppStore = create<AppState>()(
             ? s.favoriteReplaySports.filter((key) => key !== sportKey)
             : [...s.favoriteReplaySports, sportKey],
         }));
+        triggerSettingsCloudSync(get());
       },
 
-      setReplaySportSort: (replaySportSort) => set({ replaySportSort }),
+      setReplaySportSort: (replaySportSort) => {
+        set({ replaySportSort });
+        triggerSettingsCloudSync(get());
+      },
     }),
     {
       name: 'normandy-tv-storage-v1',
@@ -1350,6 +1629,8 @@ export const useAppStore = create<AppState>()(
         playerVolume: s.playerVolume,
         playerMuted: s.playerMuted,
         byok: s.byok,
+        keySyncMode: s.keySyncMode,
+        remoteKeyVault: s.remoteKeyVault,
         watchHistory: s.watchHistory,
         followedTeams: s.followedTeams,
         favoriteSports: s.favoriteSports,

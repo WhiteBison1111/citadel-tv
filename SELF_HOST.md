@@ -77,7 +77,7 @@ Any user of your deployment can also enter their own **free** API keys directly 
 - **TMDB API Key** — Rich actor bios, episode metadata, awards, and "Worked With" graphs.
 - **Vision AI X-Ray Provider** — Local Face-API runs directly in the browser with bundled models; optionally enable Cloudflare Workers AI, **Google Gemini** (AI Studio free tier), **Groq**, or any **OpenAI-compatible** endpoint.
 
-> **Privacy Guarantee:** Keys entered in the UI are stored **only in that device's `localStorage`** and sent per-request via HTTP headers (`X-TMDB-Key`, `X-Gemini-Key`, `X-Groq-Key`, etc.). They are never saved to Cloudflare KV/D1 or synced to Supabase.
+> **Privacy Guarantee:** Keys entered in the UI stay **device-local by default** (`localStorage`) and are sent per-request via HTTP headers (`X-TMDB-Key`, `X-Gemini-Key`, `X-Groq-Key`, etc.). When signed in with Supabase, you can optionally opt into **Encrypted Vault** (zero-knowledge client-side AES-256-GCM with your passphrase) or **Auto-Sync (Private RLS)** to carry TMDB, AI keys, Custom Worker URL, and WeTube Google Client ID across devices. Standalone Debrid tokens and PC-local transmux URLs always stay device-local.
 
 ---
 

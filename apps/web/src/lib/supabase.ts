@@ -4,13 +4,16 @@ import type {
   CatalogPrefEntry,
   ControlCenterConfig,
   CustomCatalogConfig,
+  EncryptedKeyVaultEnvelope,
   EpgSourceConfig,
   InstalledAddon,
+  KeySyncMode,
   M3UPlaylistConfig,
   PlaybackSettings,
   SportKey,
   StremioMetaPreview,
   SubtitleStyleSettings,
+  SyncedByokKeys,
   TitleOptimizerConfig,
   UserProfile,
   WatchHistoryEntry,
@@ -62,6 +65,8 @@ export interface CloudProfileSettingsPayload {
   followedTeams: string[];
   favoriteSports: SportKey[];
   favoriteLeagues: string[];
+  favoriteReplaySports?: string[];
+  replaySportSort?: 'favorites' | 'default' | 'az' | 'za';
   appearance: AppearanceSettings;
   playback: PlaybackSettings;
   subtitleStyle: SubtitleStyleSettings;
@@ -72,6 +77,9 @@ export interface CloudProfileSettingsPayload {
   profileOrder?: string[];
   includeFtaFallback: boolean;
   autoProxyWebStreams: boolean;
+  keySyncMode?: KeySyncMode;
+  encryptedKeyVault?: EncryptedKeyVaultEnvelope | null;
+  syncedByokKeys?: SyncedByokKeys | null;
 }
 
 export interface CloudAccountSnapshot {
@@ -145,6 +153,12 @@ export async function syncProfileSettingsToCloud(
         profileOrder: payload.profileOrder ?? [],
         favoriteSports: payload.favoriteSports ?? [],
         favoriteLeagues: payload.favoriteLeagues ?? [],
+        favoriteReplaySports: payload.favoriteReplaySports,
+        replaySportSort: payload.replaySportSort,
+        epgSources: payload.epgSources,
+        favoriteChannels: payload.favoriteChannels,
+        favoriteLiveGroups: payload.favoriteLiveGroups,
+        hiddenLiveGroups: payload.hiddenLiveGroups,
         includePublicLiveTv: payload.includePublicLiveTv,
         enabledPublicLivePresets: payload.enabledPublicLivePresets,
         wetubeSubscriptions: payload.wetubeSubscriptions,
@@ -155,6 +169,9 @@ export async function syncProfileSettingsToCloud(
         wetubeAutoplayNext: payload.wetubeAutoplayNext,
         wetubeCardScale: payload.wetubeCardScale,
         wetubeLayout: payload.wetubeLayout,
+        keySyncMode: payload.keySyncMode ?? 'local',
+        encryptedKeyVault: payload.keySyncMode === 'vault' ? (payload.encryptedKeyVault ?? null) : null,
+        syncedByokKeys: payload.keySyncMode === 'rls' ? (payload.syncedByokKeys ?? null) : null,
       },
       include_fta_fallback: payload.includeFtaFallback,
       auto_proxy_web_streams: payload.autoProxyWebStreams,
@@ -246,6 +263,12 @@ interface RawSettingsRow {
     profileOrder?: string[];
     favoriteSports?: SportKey[];
     favoriteLeagues?: string[];
+    favoriteReplaySports?: string[];
+    replaySportSort?: 'favorites' | 'default' | 'az' | 'za';
+    epgSources?: EpgSourceConfig[];
+    favoriteChannels?: string[];
+    favoriteLiveGroups?: string[];
+    hiddenLiveGroups?: string[];
     includePublicLiveTv?: boolean;
     enabledPublicLivePresets?: string[];
     wetubeSubscriptions?: WeTubeChannelRef[];
@@ -256,6 +279,9 @@ interface RawSettingsRow {
     wetubeAutoplayNext?: boolean;
     wetubeCardScale?: WeTubeCardScale;
     wetubeLayout?: WeTubeLayoutMode;
+    keySyncMode?: KeySyncMode;
+    encryptedKeyVault?: EncryptedKeyVaultEnvelope | null;
+    syncedByokKeys?: SyncedByokKeys | null;
   } | null;
   include_fta_fallback?: boolean | null;
   auto_proxy_web_streams?: boolean | null;
@@ -307,6 +333,24 @@ function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayloa
     if (Array.isArray(row.catalogs_json.favoriteLeagues)) {
       result.favoriteLeagues = row.catalogs_json.favoriteLeagues;
     }
+    if (Array.isArray(row.catalogs_json.favoriteReplaySports)) {
+      result.favoriteReplaySports = row.catalogs_json.favoriteReplaySports;
+    }
+    if (row.catalogs_json.replaySportSort) {
+      result.replaySportSort = row.catalogs_json.replaySportSort;
+    }
+    if (Array.isArray(row.catalogs_json.epgSources)) {
+      result.epgSources = row.catalogs_json.epgSources;
+    }
+    if (Array.isArray(row.catalogs_json.favoriteChannels)) {
+      result.favoriteChannels = row.catalogs_json.favoriteChannels;
+    }
+    if (Array.isArray(row.catalogs_json.favoriteLiveGroups)) {
+      result.favoriteLiveGroups = row.catalogs_json.favoriteLiveGroups;
+    }
+    if (Array.isArray(row.catalogs_json.hiddenLiveGroups)) {
+      result.hiddenLiveGroups = row.catalogs_json.hiddenLiveGroups;
+    }
     if (typeof row.catalogs_json.includePublicLiveTv === 'boolean') {
       result.includePublicLiveTv = row.catalogs_json.includePublicLiveTv;
     }
@@ -336,6 +380,23 @@ function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayloa
     }
     if (row.catalogs_json.wetubeLayout) {
       result.wetubeLayout = row.catalogs_json.wetubeLayout;
+    }
+    if (
+      row.catalogs_json.keySyncMode === 'local' ||
+      row.catalogs_json.keySyncMode === 'vault' ||
+      row.catalogs_json.keySyncMode === 'rls'
+    ) {
+      result.keySyncMode = row.catalogs_json.keySyncMode;
+    }
+    if (row.catalogs_json.encryptedKeyVault && typeof row.catalogs_json.encryptedKeyVault === 'object') {
+      result.encryptedKeyVault = row.catalogs_json.encryptedKeyVault;
+    } else if (row.catalogs_json.encryptedKeyVault === null) {
+      result.encryptedKeyVault = null;
+    }
+    if (row.catalogs_json.syncedByokKeys && typeof row.catalogs_json.syncedByokKeys === 'object') {
+      result.syncedByokKeys = row.catalogs_json.syncedByokKeys;
+    } else if (row.catalogs_json.syncedByokKeys === null) {
+      result.syncedByokKeys = null;
     }
   }
   if (typeof row.include_fta_fallback === 'boolean') {

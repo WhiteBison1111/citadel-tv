@@ -819,6 +819,31 @@ export interface ByokBackendConfig {
   googleClientId?: string;
 }
 
+export type KeySyncMode = 'local' | 'vault' | 'rls';
+
+export interface SyncedByokKeys {
+  customWorkerUrl: string;
+  tmdbApiKey: string;
+  visionProvider: VisionProviderMode;
+  geminiApiKey: string;
+  groqApiKey: string;
+  customAiBaseUrl: string;
+  customAiApiKey: string;
+  customAiModel: string;
+  googleClientId?: string;
+}
+
+export interface EncryptedKeyVaultEnvelope {
+  v: 1;
+  alg: 'AES-GCM-256';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltB64: string;
+  ivB64: string;
+  ctB64: string;
+  updatedAt: string;
+}
+
 export interface MediaTimeSegment {
   startSec: number;
   endSec: number;

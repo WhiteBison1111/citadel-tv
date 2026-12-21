@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  Cloud,
   Download,
   Eye,
   EyeOff,
@@ -12,6 +13,7 @@ import {
   KeyRound,
   LayoutGrid,
   ListVideo,
+  Lock,
   PlayCircle,
   Plus,
   RefreshCw,
@@ -21,6 +23,7 @@ import {
   Subtitles,
   Trash2,
   Trophy,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -151,6 +154,14 @@ export const SettingsPage: React.FC = () => {
     removeCustomCatalog,
     byok,
     setByok,
+    cloudUserId,
+    cloudUserEmail,
+    keySyncMode,
+    remoteKeyVault,
+    vaultUnlocked,
+    setKeySyncMode,
+    saveKeyVaultToCloud,
+    unlockKeyVaultFromCloud,
     mergeImportedAddons,
     updateAddonManifest,
     importWatchHistory,
@@ -158,7 +169,18 @@ export const SettingsPage: React.FC = () => {
     setActiveTab,
   } = useAppStore();
 
-  const [section, setSection] = useState<SettingsSection>('browsing');
+  const [section, setSection] = useState<SettingsSection>(() => {
+    try {
+      const target = window.sessionStorage.getItem('citadel:settings-tab') as SettingsSection | null;
+      if (target) {
+        window.sessionStorage.removeItem('citadel:settings-tab');
+        return target;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'browsing';
+  });
   const [newWord, setNewWord] = useState('');
   const [sampleInput, setSampleInput] = useState('|EN| Channel A | 4K HDR | HEVC | UHD');
 
@@ -196,6 +218,11 @@ export const SettingsPage: React.FC = () => {
   const [tmdbStatusMsg, setTmdbStatusMsg] = useState<string | null>(null);
   const [visionTestMsg, setVisionTestMsg] = useState<string | null>(null);
   const [transmuxStatusMsg, setTransmuxStatusMsg] = useState<string | null>(null);
+  const [vaultPassphraseInput, setVaultPassphraseInput] = useState('');
+  const [vaultOverwriteMode, setVaultOverwriteMode] = useState(false);
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [vaultStatusMsg, setVaultStatusMsg] = useState<string | null>(null);
+  const [vaultStatusIsError, setVaultStatusIsError] = useState(false);
 
   // Catalog Manager form
   const [newCatName, setNewCatName] = useState('');
@@ -4079,13 +4106,298 @@ export const SettingsPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-xs text-emerald-200">
-              <div className="font-semibold">Device-Only Privacy Guarantee</div>
-              <p className="mt-1 text-emerald-200/80">
-                Your TMDB, Gemini, Groq, OpenAI-compatible, and Custom Worker settings are stored
-                strictly in this device&apos;s <code className="text-white">localStorage</code> and
-                are <strong>never</strong> uploaded to Supabase or shared with other users.
-              </p>
+            <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 space-y-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Cloud className="h-4 w-4 text-sky-400" />
+                    <h2 className="text-sm font-semibold text-white">Cloud API Key Sync</h2>
+                  </div>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Sync TMDB, Gemini, Groq, OpenAI-compatible, Custom Worker URL, and WeTube Google
+                    Client ID across your devices. Standalone Debrid tokens and your PC&apos;s local
+                    transmux server URL always stay device-local.
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                    keySyncMode === 'vault' && vaultUnlocked
+                      ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200'
+                      : keySyncMode === 'vault' && remoteKeyVault
+                        ? 'border-amber-400/30 bg-amber-500/15 text-amber-200'
+                        : keySyncMode === 'rls'
+                          ? 'border-sky-400/30 bg-sky-500/15 text-sky-200'
+                          : 'border-white/15 bg-white/5 text-zinc-300'
+                  }`}
+                >
+                  {keySyncMode === 'vault' ? (
+                    vaultUnlocked ? (
+                      <>
+                        <Unlock className="h-3 w-3" />
+                        <span>Encrypted Vault • Unlocked</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="h-3 w-3" />
+                        <span>
+                          {remoteKeyVault ? 'Encrypted Vault • Locked' : 'Encrypted Vault • Setup'}
+                        </span>
+                      </>
+                    )
+                  ) : keySyncMode === 'rls' ? (
+                    <>
+                      <Cloud className="h-3 w-3" />
+                      <span>Auto-Sync • Private RLS</span>
+                    </>
+                  ) : (
+                    <>
+                      <Shield className="h-3 w-3" />
+                      <span>Device-Only</span>
+                    </>
+                  )}
+                </span>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    {
+                      id: 'local' as const,
+                      title: 'Device-Only',
+                      desc: 'Saved only in this browser. Clears any cloud copy.',
+                    },
+                    {
+                      id: 'vault' as const,
+                      title: 'Encrypted Vault',
+                      desc: 'Zero-knowledge AES-256-GCM with your passphrase.',
+                    },
+                    {
+                      id: 'rls' as const,
+                      title: 'Auto-Sync (RLS)',
+                      desc: 'No passphrase prompt. Best for TVs on private Supabase.',
+                    },
+                  ]
+                ).map((opt) => {
+                  const active = keySyncMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      data-focusable="true"
+                      disabled={vaultBusy}
+                      onClick={() => {
+                        setVaultStatusMsg(null);
+                        setVaultStatusIsError(false);
+                        setVaultOverwriteMode(false);
+                        if (opt.id === 'vault') {
+                          void setKeySyncMode('vault');
+                          return;
+                        }
+                        if (opt.id !== 'local' && !cloudUserId) {
+                          setVaultStatusMsg(
+                            'Sign in under Profiles → Cloud Sync to enable cross-device key sync.',
+                          );
+                          setVaultStatusIsError(true);
+                          return;
+                        }
+                        setVaultBusy(true);
+                        void setKeySyncMode(opt.id)
+                          .then(() => {
+                            setVaultStatusMsg(
+                              opt.id === 'local'
+                                ? 'Switched to Device-Only. Cloud API keys were cleared.'
+                                : 'Auto-Sync (Private RLS) enabled. Your API keys synced to your account.',
+                            );
+                            setVaultStatusIsError(false);
+                          })
+                          .catch((err) => {
+                            setVaultStatusMsg(
+                              err instanceof Error ? err.message : 'Failed to update key sync mode.',
+                            );
+                            setVaultStatusIsError(true);
+                          })
+                          .finally(() => setVaultBusy(false));
+                      }}
+                      className={`rounded-xl border p-3 text-left transition ${
+                        active
+                          ? 'border-white/40 bg-white/15 text-white'
+                          : 'border-white/10 bg-black/35 text-zinc-300 hover:border-white/25 hover:bg-white/5'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{opt.title}</div>
+                      <div className="mt-1 text-[11px] leading-snug text-zinc-400">{opt.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!cloudUserId && keySyncMode !== 'local' && (
+                <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  Sign in to your account under <strong>Profiles → Cloud Sync</strong> to sync keys
+                  across devices.
+                </div>
+              )}
+
+              {cloudUserId && keySyncMode === 'vault' && (
+                <div className="space-y-2.5 rounded-xl border border-white/10 bg-black/35 p-3">
+                  {remoteKeyVault && !vaultUnlocked && !vaultOverwriteMode ? (
+                    <>
+                      <div className="text-xs font-medium text-white">
+                        Unlock synced keys for {cloudUserEmail ?? 'your account'}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          type={showSecrets ? 'text' : 'password'}
+                          value={vaultPassphraseInput}
+                          onChange={(e) => setVaultPassphraseInput(e.target.value)}
+                          placeholder="Enter Vault Passphrase..."
+                          className="min-w-[220px] flex-1 rounded-xl border border-white/15 bg-black/60 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-white/35 focus:outline-none"
+                        />
+                        <button
+                          data-focusable="true"
+                          disabled={vaultBusy}
+                          onClick={() => {
+                            setVaultBusy(true);
+                            setVaultStatusMsg(null);
+                            setVaultStatusIsError(false);
+                            void unlockKeyVaultFromCloud(vaultPassphraseInput)
+                              .then(() => {
+                                setVaultPassphraseInput('');
+                                setVaultStatusMsg(
+                                  'Vault unlocked — TMDB, AI keys, Custom Worker URL & Google Client ID applied.',
+                                );
+                                setVaultStatusIsError(false);
+                              })
+                              .catch((err) => {
+                                setVaultStatusMsg(
+                                  err instanceof Error ? err.message : 'Failed to unlock vault.',
+                                );
+                                setVaultStatusIsError(true);
+                              })
+                              .finally(() => setVaultBusy(false));
+                          }}
+                          className="rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-50"
+                        >
+                          {vaultBusy ? 'Unlocking...' : 'Unlock & Apply Keys'}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVaultOverwriteMode(true);
+                          setVaultStatusMsg(null);
+                        }}
+                        className="text-[11px] text-zinc-400 underline underline-offset-2 hover:text-zinc-200"
+                      >
+                        Forgot passphrase? Overwrite cloud vault with this device&apos;s keys
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-xs font-medium text-white">
+                        {vaultUnlocked
+                          ? 'Vault unlocked — edits below auto-re-encrypt and sync to your account.'
+                          : 'Create a Vault Passphrase to encrypt your keys locally before uploading.'}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          type={showSecrets ? 'text' : 'password'}
+                          value={vaultPassphraseInput}
+                          onChange={(e) => setVaultPassphraseInput(e.target.value)}
+                          placeholder="Vault Passphrase (min 6 characters)..."
+                          className="min-w-[220px] flex-1 rounded-xl border border-white/15 bg-black/60 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-white/35 focus:outline-none"
+                        />
+                        <button
+                          data-focusable="true"
+                          disabled={vaultBusy}
+                          onClick={() => {
+                            setVaultBusy(true);
+                            setVaultStatusMsg(null);
+                            setVaultStatusIsError(false);
+                            void saveKeyVaultToCloud(vaultPassphraseInput)
+                              .then(() => {
+                                setVaultPassphraseInput('');
+                                setVaultOverwriteMode(false);
+                                setVaultStatusMsg(
+                                  'Encrypted vault saved to your account. Plaintext keys never left your device.',
+                                );
+                                setVaultStatusIsError(false);
+                              })
+                              .catch((err) => {
+                                setVaultStatusMsg(
+                                  err instanceof Error ? err.message : 'Failed to save vault.',
+                                );
+                                setVaultStatusIsError(true);
+                              })
+                              .finally(() => setVaultBusy(false));
+                          }}
+                          className="rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-50"
+                        >
+                          {vaultBusy ? 'Encrypting...' : 'Encrypt & Sync Keys Now'}
+                        </button>
+                      </div>
+                      {vaultOverwriteMode && remoteKeyVault && (
+                        <button
+                          type="button"
+                          onClick={() => setVaultOverwriteMode(false)}
+                          className="text-[11px] text-zinc-400 underline underline-offset-2 hover:text-zinc-200"
+                        >
+                          Cancel overwrite and unlock existing vault
+                        </button>
+                      )}
+                      {remoteKeyVault?.updatedAt && (
+                        <div className="text-[11px] text-zinc-500">
+                          Last vault sync: {new Date(remoteKeyVault.updatedAt).toLocaleString()}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {cloudUserId && keySyncMode === 'rls' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/10 p-3 text-xs text-sky-100">
+                  <div className="max-w-xl text-sky-100/90">
+                    Active for <strong>{cloudUserEmail ?? 'your account'}</strong>. Keys sync
+                    automatically on sign-in under Supabase Row-Level Security (
+                    <code className="text-white">auth.uid() = user_id</code>). Readable inside your
+                    own Supabase admin dashboard — never accessible to other users.
+                  </div>
+                  <button
+                    data-focusable="true"
+                    disabled={vaultBusy}
+                    onClick={() => {
+                      setVaultBusy(true);
+                      setVaultStatusMsg(null);
+                      setVaultStatusIsError(false);
+                      void setKeySyncMode('rls')
+                        .then(() => {
+                          setVaultStatusMsg('API keys synced via Private RLS.');
+                          setVaultStatusIsError(false);
+                        })
+                        .catch((err) => {
+                          setVaultStatusMsg(
+                            err instanceof Error ? err.message : 'Failed to sync keys.',
+                          );
+                          setVaultStatusIsError(true);
+                        })
+                        .finally(() => setVaultBusy(false));
+                    }}
+                    className="rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-50"
+                  >
+                    {vaultBusy ? 'Syncing...' : 'Sync Keys Now'}
+                  </button>
+                </div>
+              )}
+
+              {vaultStatusMsg && (
+                <div
+                  className={`text-xs ${
+                    vaultStatusIsError ? 'text-rose-300' : 'text-emerald-300'
+                  }`}
+                >
+                  {vaultStatusMsg}
+                </div>
+              )}
             </div>
 
             {/* Bring Your Own Worker */}

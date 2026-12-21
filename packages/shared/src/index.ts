@@ -15,3 +15,4 @@ export * from './faceMatcher.js';
 export * from './publicIptv.js';
 export * from './espnSummary.js';
 export * from './kidsCatalog.js';
+export * from './keyVault.js';

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { useAppStore } from './store/useAppStore';
 import { initSpatialNavigation } from './lib/spatialNav';
 import { TopNavPill } from './components/TopNavPill';
@@ -8,7 +8,7 @@ import { SeasonalBackdrop } from './components/SeasonalBackdrop';
 import { isNativeAndroidTv } from './lib/playerBridge';
 import { autoDetectTransmuxServer, fetchAddonManifest, isEmbeddedMpvShell } from './lib/api';
 import { supabase } from './lib/supabase';
-import { Loader2, X } from 'lucide-react';
+import { KeyRound, Loader2, X } from 'lucide-react';
 
 const LiveTvPage = lazy(() => import('./pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
 const SportsHubPage = lazy(() => import('./pages/SportsHubPage').then((m) => ({ default: m.SportsHubPage })));
@@ -46,7 +46,18 @@ export const App: React.FC = () => {
     pinnedMatch,
     setPinnedMatch,
     setActiveTab,
+    cloudUserId,
+    keySyncMode,
+    remoteKeyVault,
+    vaultUnlocked,
   } = useAppStore();
+  const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    if (vaultUnlocked || !remoteKeyVault) {
+      setVaultBannerDismissed(false);
+    }
+  }, [vaultUnlocked, remoteKeyVault]);
 
   useEffect(() => {
     document.documentElement.dataset.accent = appearance.accentTheme || 'white';
@@ -236,6 +247,41 @@ export const App: React.FC = () => {
 
       {/* Existing Profile Selection Modal on Interactive Sign-In */}
       <ProfilePickerModal />
+
+      {/* Encrypted API Key Vault Unlock Pill */}
+      {cloudUserId &&
+        keySyncMode === 'vault' &&
+        remoteKeyVault &&
+        !vaultUnlocked &&
+        !activePlayback &&
+        !vaultBannerDismissed &&
+        activeTab !== 'settings' && (
+          <div className="tv-glass fixed bottom-20 right-4 z-30 flex items-center gap-2.5 rounded-full border border-amber-400/30 px-4 py-2 text-xs shadow-glass md:bottom-5 md:right-6">
+            <button
+              data-focusable="true"
+              onClick={() => {
+                try {
+                  window.sessionStorage.setItem('citadel:settings-tab', 'byok');
+                } catch {
+                  // ignore storage errors
+                }
+                setActiveTab('settings');
+              }}
+              className="flex items-center gap-2 text-left text-amber-100 hover:text-white"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-amber-300" />
+              <span className="font-semibold">Encrypted API keys synced — Unlock in Settings</span>
+            </button>
+            <button
+              data-focusable="true"
+              onClick={() => setVaultBannerDismissed(true)}
+              aria-label="Dismiss vault unlock notice"
+              className="rounded-full bg-white/10 p-1 text-zinc-300 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
 
       {/* Mtivi Floating Pinned Score Pill */}
       {pinnedMatch && !activePlayback && (
