@@ -1,0 +1,10 @@
+{
+  "name": "@normandy/transmux",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight FFmpeg audio-transmux companion server for Citadel TV browser playback of Dolby AC3/EAC3/DTS/TrueHD/MKV streams.",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

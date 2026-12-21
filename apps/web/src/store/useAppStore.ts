@@ -1,0 +1,1363 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import {
+  ALL_STREAMING_SERVICE_IDS,
+  ALL_STUDIO_IDS,
+  DEFAULT_ENABLED_GENRES,
+  DEFAULT_ENABLED_STREAMING_SERVICE_IDS,
+  DEFAULT_ENABLED_STUDIO_IDS,
+  DEFAULT_PUBLIC_IPTV_PRESET_IDS,
+  DEFAULT_TITLE_OPTIMIZER_CONFIG,
+  normalizeManifestUrl,
+  type AppearanceSettings,
+  type ByokBackendConfig,
+  type CastMember,
+  type CatalogPrefEntry,
+  type ControlCenterConfig,
+  type CustomCatalogConfig,
+  type DebridConfig,
+  type EpgSourceConfig,
+  type InstalledAddon,
+  type M3UChannel,
+  type M3UPlaylistConfig,
+  type PlaybackSettings,
+  type ResolvedStream,
+  type SponsorBlockSegment,
+  type SportKey,
+  type SportMatch,
+  type StremioManifest,
+  type StremioMeta,
+  type StremioMetaPreview,
+  type StremioVideoEpisode,
+  type SubtitleStyleSettings,
+  type TitleOptimizerConfig,
+  type TransferImportCandidate,
+  type UserProfile,
+  type WatchHistoryEntry,
+  type WeTubeCardScale,
+  type WeTubeChannelRef,
+  type WeTubeLayoutMode,
+  type WeTubePlaylistRef,
+  type WeTubeVideo,
+} from '@normandy/shared';
+import {
+  DEFAULT_ADDONS,
+  DEFAULT_CONTROL_CENTER,
+} from '../lib/mockData';
+import {
+  deleteProfileFromCloud,
+  deleteWatchHistoryFromCloud,
+  isValidUuid,
+  pullCloudAccountState,
+  pullSingleProfileSettings,
+  syncProfileSettingsToCloud,
+  syncProfilesToCloud,
+  syncWatchHistoryBatchToCloud,
+  syncWatchHistoryToCloud,
+  type CloudProfileSettingsPayload,
+} from '../lib/supabase';
+
+export type ActiveTab = 'home' | 'live' | 'sports' | 'wetube' | 'profiles' | 'settings';
+
+export type ReplaySportSortMode = 'favorites' | 'default' | 'az' | 'za';
+
+export interface ActivePlaybackSession {
+  mediaId: string;
+  /** IMDb ID when known (e.g. tt0099785) — subtitle addons such as SubSense key on this. */
+  imdbId?: string;
+  mediaType: 'movie' | 'series' | 'sports' | 'channel' | 'wetube';
+  title: string;
+  releaseYear?: string;
+  poster?: string;
+  backdrop?: string;
+  season?: number;
+  episode?: number;
+  episodeTitle?: string;
+  currentStream: ResolvedStream;
+  versions: ResolvedStream[];
+  cast: CastMember[];
+  initialPositionSec: number;
+  isLive?: boolean;
+  episodesList?: StremioVideoEpisode[];
+  currentEpisodeIndex?: number;
+  sponsorSegments?: SponsorBlockSegment[];
+}
+
+interface AppState {
+  activeTab: ActiveTab;
+  librarySection: 'discover' | 'watchlist';
+  librarySearchOpen: boolean;
+  selectedTitle: StremioMeta | null;
+  selectedActorId: number | null;
+  selectedActorName: string | null;
+  activePlayback: ActivePlaybackSession | null;
+
+  // Auth & Profiles
+  cloudUserEmail: string | null;
+  cloudUserId: string | null;
+  lastAccountEmail: string | null;
+  lastProfileByUserId: Record<string, string>;
+  pendingProfilePicker: boolean;
+  cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  cloudLastSyncedAt: string | null;
+  cloudSyncError: string | null;
+  profileSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>>;
+  profiles: UserProfile[];
+  activeProfileId: string;
+  unlockedProfileIds: string[];
+
+  // Settings & Sources
+  titleOptimizer: TitleOptimizerConfig;
+  controlCenter: ControlCenterConfig;
+  addons: InstalledAddon[];
+  debrid: DebridConfig;
+  playlists: M3UPlaylistConfig[];
+  byoChannels: M3UChannel[];
+  epgSources: EpgSourceConfig[];
+  favoriteChannels: string[];
+  favoriteLiveGroups: string[];
+  hiddenLiveGroups: string[];
+  recentChannels: string[];
+  includePublicLiveTv: boolean;
+  enabledPublicLivePresets: string[];
+  wetubeSubscriptions: WeTubeChannelRef[];
+  wetubePlaylists: WeTubePlaylistRef[];
+  wetubeHistory: WeTubeVideo[];
+  wetubeSponsorBlock: boolean;
+  youtubeAccount: {
+    accessToken: string;
+    expiresAt: number;
+    channelName: string;
+    channelAvatar?: string;
+    channelId?: string;
+  } | null;
+  kidsModeOverride: boolean;
+  wetubeKidsMode: boolean;
+  wetubeAutoplayNext: boolean;
+  wetubeCardScale: WeTubeCardScale;
+  wetubeLayout: WeTubeLayoutMode;
+  includeFtaFallback: boolean;
+  autoProxyWebStreams: boolean;
+  preferredSubtitleLang: string;
+  appearance: AppearanceSettings;
+  playback: PlaybackSettings;
+  subtitleStyle: SubtitleStyleSettings;
+  catalogPrefs: Record<string, CatalogPrefEntry>;
+  customCatalogs: CustomCatalogConfig[];
+  watchlist: StremioMetaPreview[];
+  watchedIds: string[];
+  playerVolume: number;
+  playerMuted: boolean;
+  byok: ByokBackendConfig;
+
+  // Watch History & Sports Pinned Score
+  watchHistory: Record<string, WatchHistoryEntry[]>;
+  followedTeams: string[];
+  favoriteSports: SportKey[];
+  favoriteLeagues: string[];
+  pinnedMatch: SportMatch | null;
+  favoriteReplaySports: string[];
+  replaySportSort: ReplaySportSortMode;
+
+  // Actions
+  setActiveTab: (tab: ActiveTab) => void;
+  setLibrarySection: (section: 'discover' | 'watchlist') => void;
+  setLibrarySearchOpen: (open: boolean) => void;
+  openTitleDetail: (meta: StremioMeta | null) => void;
+  openActorProfile: (actorId: number | null, actorName?: string | null) => void;
+  startPlayback: (session: ActivePlaybackSession) => void;
+  switchPlaybackVersion: (stream: ResolvedStream) => void;
+  closePlayback: () => void;
+
+  setCloudSession: (userId: string | null, email: string | null) => void;
+  setPendingProfilePicker: (open: boolean) => void;
+  hydrateFromCloud: (
+    userId: string,
+    email: string | null,
+    options?: { interactiveLogin?: boolean },
+  ) => Promise<void>;
+  syncNow: () => Promise<void>;
+  addOrUpdateProfile: (profile: UserProfile) => void;
+  selectProfile: (profileId: string) => void;
+  unlockProfile: (profileId: string) => void;
+  deleteProfile: (profileId: string) => void;
+  reorderProfiles: (fromIndex: number, toIndex: number) => void;
+
+  setTitleOptimizer: (cfg: TitleOptimizerConfig) => void;
+  setControlCenter: (cfg: ControlCenterConfig) => void;
+  setAddons: (addons: InstalledAddon[]) => void;
+  setDebrid: (debrid: DebridConfig) => void;
+  setPlaylists: (playlists: M3UPlaylistConfig[]) => void;
+  setByoChannels: (channels: M3UChannel[]) => void;
+  setEpgSources: (sources: EpgSourceConfig[]) => void;
+  toggleFavoriteChannel: (key: string) => void;
+  setFavoriteChannels: (keys: string[]) => void;
+  toggleFavoriteLiveGroup: (group: string) => void;
+  setFavoriteLiveGroups: (groups: string[]) => void;
+  toggleHiddenLiveGroup: (group: string) => void;
+  setHiddenLiveGroups: (groups: string[]) => void;
+  recordRecentChannel: (key: string) => void;
+  setIncludePublicLiveTv: (enabled: boolean) => void;
+  togglePublicLivePreset: (presetId: string) => void;
+  toggleWetubeSubscription: (ch: Omit<WeTubeChannelRef, 'subscribedAt'>) => void;
+  mergeWetubeSubscriptions: (channels: WeTubeChannelRef[]) => number;
+  addWetubePlaylist: (pl: WeTubePlaylistRef) => void;
+  removeWetubePlaylist: (playlistId: string) => void;
+  importWetubeHistory: (videos: WeTubeVideo[]) => number;
+  setYoutubeAccount: (acct: AppState['youtubeAccount']) => void;
+  recordWetubeHistory: (video: WeTubeVideo) => void;
+  clearWetubeHistory: () => void;
+  setWetubeSponsorBlock: (enabled: boolean) => void;
+  setKidsModeOverride: (enabled: boolean) => void;
+  setWetubeKidsMode: (enabled: boolean) => void;
+  setWetubeAutoplayNext: (enabled: boolean) => void;
+  setWetubeCardScale: (scale: WeTubeCardScale) => void;
+  setWetubeLayout: (layout: WeTubeLayoutMode) => void;
+  setIncludeFtaFallback: (enabled: boolean) => void;
+  setAutoProxyWebStreams: (enabled: boolean) => void;
+  setPreferredSubtitleLang: (lang: string) => void;
+  setAppearance: (cfg: AppearanceSettings) => void;
+  setPlayback: (cfg: PlaybackSettings) => void;
+  setSubtitleStyle: (cfg: SubtitleStyleSettings) => void;
+  setCatalogPref: (key: string, entry: CatalogPrefEntry) => void;
+  setCatalogPrefs: (prefs: Record<string, CatalogPrefEntry>) => void;
+  addCustomCatalog: (cat: CustomCatalogConfig) => void;
+  removeCustomCatalog: (id: string) => void;
+  toggleWatchlist: (item: StremioMetaPreview) => void;
+  importWatchlist: (items: StremioMetaPreview[]) => number;
+  toggleWatched: (id: string) => void;
+  setPlayerAudio: (volume: number, muted: boolean) => void;
+  setByok: (cfg: ByokBackendConfig) => void;
+  mergeImportedAddons: (candidates: TransferImportCandidate[]) => number;
+  updateAddonManifest: (addonId: string, manifest: StremioManifest) => void;
+  importWatchHistory: (entries: WatchHistoryEntry[]) => number;
+
+  recordWatchProgress: (entry: WatchHistoryEntry) => void;
+  removeWatchProgress: (mediaId: string, season?: number, episode?: number) => void;
+  toggleFollowTeam: (teamId: string) => void;
+  toggleFavoriteSport: (sport: SportKey) => void;
+  toggleFavoriteLeague: (leagueKey: string) => void;
+  setPinnedMatch: (match: SportMatch | null) => void;
+  toggleFavoriteReplaySport: (sportKey: string) => void;
+  setReplaySportSort: (sort: ReplaySportSortMode) => void;
+}
+
+const INITIAL_PROFILES: UserProfile[] = [
+  {
+    id: 'profile-main',
+    name: 'Alex',
+    avatarId: 'popcorn',
+    type: 'normal',
+    hasPin: false,
+    language: 'system',
+    maxRating: 'NC-17',
+  },
+  {
+    id: 'profile-kids',
+    name: 'Kids',
+    avatarId: 'blue-pup',
+    type: 'kids',
+    hasPin: false,
+    language: 'system',
+    maxRating: 'PG',
+  },
+];
+
+const DEFAULT_APPEARANCE: AppearanceSettings = {
+  heroStyle: 'cinematic',
+  heroSource: 'popular_mixed',
+  heroCycleSec: 8,
+  heroHeight: 'standard',
+  posterDensity: 'comfortable',
+  accentTheme: 'white',
+  showRatings: true,
+  showReleaseYear: true,
+  clockFormat: '12h',
+  showClock: true,
+  rowOrder: ['Continue Watching', 'Movies & Series'],
+  cardScale: 'md',
+  uiScale: 1,
+  cardStyle: 'poster',
+  rowGap: 'normal',
+  layoutMode: 'row',
+  showHero: true,
+  showContinueWatching: true,
+  showSearchBar: true,
+  showSportsTab: true,
+  showWetubeTab: true,
+  showCardTitles: true,
+  showMediaTypeBadge: true,
+  showWatchlistRow: true,
+  showGenreBar: true,
+  enabledGenres: DEFAULT_ENABLED_GENRES,
+  enabledStreamingServices: DEFAULT_ENABLED_STREAMING_SERVICE_IDS,
+  streamingServiceOrder: ALL_STREAMING_SERVICE_IDS,
+  streamingServiceRegion: 'US',
+  streamingExclusivesOnly: true,
+  alwaysOpenStreamingServices: [],
+  enabledStudios: DEFAULT_ENABLED_STUDIO_IDS,
+  studioOrder: ALL_STUDIO_IDS,
+  alwaysOpenStudios: [],
+  homeSectionOrder: ['hero', 'continue_watching'],
+};
+
+const DEFAULT_PLAYBACK: PlaybackSettings = {
+  maxQuality: 'auto',
+  preferredAudioLang: 'device',
+  autoPlayNextEpisode: true,
+  preferCachedDebrid: true,
+  xrayAutoOnPause: true,
+  hardwareAcceleration: true,
+  autoPlayBestStream: true,
+  autoPlayCountdownSec: 10,
+  autoSkipSilentWebStreams: false,
+  preferWebSafeAudio: false,
+  externalPlayer: 'builtin',
+  defaultPlaybackSpeed: 1,
+  defaultAspectRatio: 'contain',
+  skipStepSec: 10,
+  transmuxMode: 'auto',
+  showSeekPreview: true,
+};
+
+const DEFAULT_SUBTITLE_STYLE: SubtitleStyleSettings = {
+  language: 'English',
+  fontSize: 'md',
+  textColor: '#ffffff',
+  backgroundOpacity: 'semi',
+};
+
+export const DEFAULT_BYOK: ByokBackendConfig = {
+  customWorkerUrl: '',
+  tmdbApiKey: '',
+  visionProvider: 'auto',
+  geminiApiKey: '',
+  groqApiKey: '',
+  customAiBaseUrl: '',
+  customAiApiKey: '',
+  customAiModel: 'gpt-4o-mini',
+  transmuxServerUrl: '',
+};
+
+function createAccountScopedDefaults(): Partial<AppState> {
+  return {
+    profileSettingsCache: {},
+    unlockedProfileIds: [],
+    titleOptimizer: DEFAULT_TITLE_OPTIMIZER_CONFIG,
+    controlCenter: DEFAULT_CONTROL_CENTER,
+    addons: DEFAULT_ADDONS,
+    playlists: [],
+    byoChannels: [],
+    epgSources: [],
+    favoriteChannels: [],
+    favoriteLiveGroups: [],
+    hiddenLiveGroups: [],
+    recentChannels: [],
+    includePublicLiveTv: true,
+    enabledPublicLivePresets: [...DEFAULT_PUBLIC_IPTV_PRESET_IDS],
+    wetubeSubscriptions: [],
+    wetubePlaylists: [],
+    wetubeHistory: [],
+    wetubeSponsorBlock: true,
+    kidsModeOverride: false,
+    wetubeKidsMode: false,
+    wetubeAutoplayNext: true,
+    wetubeCardScale: 'md',
+    wetubeLayout: 'grid',
+    includeFtaFallback: true,
+    autoProxyWebStreams: true,
+    preferredSubtitleLang: 'English',
+    appearance: DEFAULT_APPEARANCE,
+    playback: DEFAULT_PLAYBACK,
+    subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+    catalogPrefs: {},
+    customCatalogs: [],
+    watchlist: [],
+    watchedIds: [],
+    watchHistory: {},
+    followedTeams: ['northfield'],
+    favoriteSports: [],
+    favoriteLeagues: [],
+    pinnedMatch: null,
+    favoriteReplaySports: [],
+    replaySportSort: 'favorites',
+    pendingProfilePicker: false,
+    selectedTitle: null,
+    selectedActorId: null,
+    selectedActorName: null,
+    activePlayback: null,
+  };
+}
+
+function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
+  return {
+    titleOptimizer: state.titleOptimizer,
+    controlCenter: state.controlCenter,
+    addons: state.addons,
+    playlists: state.playlists,
+    epgSources: state.epgSources,
+    favoriteChannels: state.favoriteChannels,
+    favoriteLiveGroups: state.favoriteLiveGroups,
+    hiddenLiveGroups: state.hiddenLiveGroups,
+    includePublicLiveTv: state.includePublicLiveTv,
+    enabledPublicLivePresets: state.enabledPublicLivePresets,
+    wetubeSubscriptions: state.wetubeSubscriptions,
+    wetubePlaylists: state.wetubePlaylists,
+    wetubeSponsorBlock: state.wetubeSponsorBlock,
+    kidsModeOverride: state.kidsModeOverride,
+    wetubeKidsMode: state.wetubeKidsMode,
+    wetubeAutoplayNext: state.wetubeAutoplayNext,
+    wetubeCardScale: state.wetubeCardScale,
+    wetubeLayout: state.wetubeLayout,
+    followedTeams: state.followedTeams,
+    favoriteSports: state.favoriteSports,
+    favoriteLeagues: state.favoriteLeagues,
+    appearance: state.appearance,
+    playback: state.playback,
+    subtitleStyle: state.subtitleStyle,
+    catalogPrefs: state.catalogPrefs,
+    customCatalogs: state.customCatalogs,
+    watchlist: state.watchlist,
+    watchedIds: state.watchedIds,
+    profileOrder: state.profiles.map((p) => p.id),
+    includeFtaFallback: state.includeFtaFallback,
+    autoProxyWebStreams: state.autoProxyWebStreams,
+  };
+}
+
+function mergeWatchEntries(
+  localList: WatchHistoryEntry[],
+  remoteList: WatchHistoryEntry[],
+): { merged: WatchHistoryEntry[]; uploadCandidates: WatchHistoryEntry[] } {
+  const byKey = new Map<string, WatchHistoryEntry>();
+  const remoteTimes = new Map<string, number>();
+
+  for (const r of remoteList) {
+    const key = `${r.mediaId}:${r.season ?? 0}:${r.episode ?? 0}`;
+    remoteTimes.set(key, Date.parse(r.updatedAt) || 0);
+    byKey.set(key, r);
+  }
+
+  const uploadCandidates: WatchHistoryEntry[] = [];
+  for (const l of localList) {
+    const key = `${l.mediaId}:${l.season ?? 0}:${l.episode ?? 0}`;
+    const lTime = Date.parse(l.updatedAt) || 0;
+    const rTime = remoteTimes.get(key) ?? -1;
+    if (lTime > rTime) {
+      byKey.set(key, l);
+      uploadCandidates.push(l);
+    }
+  }
+
+  const merged = [...byKey.values()]
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
+    .slice(0, 80);
+
+  return { merged, uploadCandidates };
+}
+
+function normalizeLocalProfileUuids(state: AppState): {
+  profiles: UserProfile[];
+  activeProfileId: string;
+  unlockedProfileIds: string[];
+  watchHistory: Record<string, WatchHistoryEntry[]>;
+} {
+  const idMap = new Map<string, string>();
+  const profiles = state.profiles.map((p) => {
+    if (isValidUuid(p.id)) {
+      idMap.set(p.id, p.id);
+      return p;
+    }
+    const nextId = crypto.randomUUID();
+    idMap.set(p.id, nextId);
+    return { ...p, id: nextId };
+  });
+
+  const activeProfileId = idMap.get(state.activeProfileId) ?? profiles[0]?.id ?? state.activeProfileId;
+  const unlockedProfileIds = state.unlockedProfileIds.map((id) => idMap.get(id) ?? id);
+  const watchHistory: Record<string, WatchHistoryEntry[]> = {};
+  for (const [k, entries] of Object.entries(state.watchHistory)) {
+    const mappedKey = idMap.get(k) ?? k;
+    watchHistory[mappedKey] = entries;
+  }
+
+  return { profiles, activeProfileId, unlockedProfileIds, watchHistory };
+}
+
+function applySettingsSnapshot(
+  snap: Partial<CloudProfileSettingsPayload> | undefined,
+  state: AppState,
+): Partial<AppState> {
+  if (!snap) return {};
+  const next: Partial<AppState> = {};
+  if (snap.titleOptimizer) next.titleOptimizer = { ...DEFAULT_TITLE_OPTIMIZER_CONFIG, ...snap.titleOptimizer };
+  if (snap.controlCenter) next.controlCenter = { ...DEFAULT_CONTROL_CENTER, ...snap.controlCenter };
+  if (snap.addons) next.addons = snap.addons;
+  if (snap.playlists) next.playlists = snap.playlists;
+  if (snap.epgSources) next.epgSources = snap.epgSources;
+  if (snap.favoriteChannels) next.favoriteChannels = snap.favoriteChannels;
+  if (snap.favoriteLiveGroups) next.favoriteLiveGroups = snap.favoriteLiveGroups;
+  if (snap.hiddenLiveGroups) next.hiddenLiveGroups = snap.hiddenLiveGroups;
+  if (typeof snap.includePublicLiveTv === 'boolean') next.includePublicLiveTv = snap.includePublicLiveTv;
+  if (Array.isArray(snap.enabledPublicLivePresets)) next.enabledPublicLivePresets = snap.enabledPublicLivePresets;
+  if (Array.isArray(snap.wetubeSubscriptions)) next.wetubeSubscriptions = snap.wetubeSubscriptions;
+  if (Array.isArray(snap.wetubePlaylists)) next.wetubePlaylists = snap.wetubePlaylists;
+  if (typeof snap.wetubeSponsorBlock === 'boolean') next.wetubeSponsorBlock = snap.wetubeSponsorBlock;
+  if (typeof snap.kidsModeOverride === 'boolean') next.kidsModeOverride = snap.kidsModeOverride;
+  if (typeof snap.wetubeKidsMode === 'boolean') next.wetubeKidsMode = snap.wetubeKidsMode;
+  if (typeof snap.wetubeAutoplayNext === 'boolean') next.wetubeAutoplayNext = snap.wetubeAutoplayNext;
+  if (snap.wetubeCardScale) next.wetubeCardScale = snap.wetubeCardScale;
+  if (snap.wetubeLayout) next.wetubeLayout = snap.wetubeLayout;
+  if (snap.followedTeams) next.followedTeams = snap.followedTeams;
+  if (snap.favoriteSports) next.favoriteSports = snap.favoriteSports;
+  if (snap.favoriteLeagues) next.favoriteLeagues = snap.favoriteLeagues;
+  if (snap.appearance) next.appearance = { ...DEFAULT_APPEARANCE, ...snap.appearance };
+  if (snap.playback) next.playback = { ...DEFAULT_PLAYBACK, ...snap.playback };
+  if (snap.subtitleStyle) {
+    next.subtitleStyle = { ...DEFAULT_SUBTITLE_STYLE, ...snap.subtitleStyle };
+    next.preferredSubtitleLang = next.subtitleStyle.language;
+  }
+  if (snap.catalogPrefs) next.catalogPrefs = snap.catalogPrefs;
+  if (snap.customCatalogs) next.customCatalogs = snap.customCatalogs;
+  if (snap.watchlist) next.watchlist = snap.watchlist;
+  if (snap.watchedIds) next.watchedIds = snap.watchedIds;
+  if (typeof snap.includeFtaFallback === 'boolean') next.includeFtaFallback = snap.includeFtaFallback;
+  if (typeof snap.autoProxyWebStreams === 'boolean') next.autoProxyWebStreams = snap.autoProxyWebStreams;
+  // Intentionally never override device-local `state.byok`
+  void state;
+  return next;
+}
+
+function triggerSettingsCloudSync(state: AppState): void {
+  if (!state.cloudUserId || !isValidUuid(state.activeProfileId)) return;
+  const payload = buildSettingsPayload(state);
+  setTimeout(() => {
+    void syncProfileSettingsToCloud(state.activeProfileId, payload).catch((err) => {
+      useAppStore.setState({
+        cloudSyncError: err instanceof Error ? err.message : 'Settings sync failed',
+      });
+    });
+  }, 0);
+}
+
+export const useAppStore = create<AppState>()(
+  persist(
+    (set, get) => ({
+      activeTab: 'home',
+      librarySection: 'discover',
+      librarySearchOpen: false,
+      selectedTitle: null,
+      selectedActorId: null,
+      selectedActorName: null,
+      activePlayback: null,
+
+      cloudUserEmail: null,
+      cloudUserId: null,
+      lastAccountEmail: null,
+      lastProfileByUserId: {},
+      pendingProfilePicker: false,
+      cloudSyncStatus: 'idle',
+      cloudLastSyncedAt: null,
+      cloudSyncError: null,
+      profileSettingsCache: {},
+      profiles: INITIAL_PROFILES,
+      activeProfileId: INITIAL_PROFILES[0].id,
+      unlockedProfileIds: [INITIAL_PROFILES[0].id],
+
+      titleOptimizer: DEFAULT_TITLE_OPTIMIZER_CONFIG,
+      controlCenter: DEFAULT_CONTROL_CENTER,
+      addons: DEFAULT_ADDONS,
+      debrid: { provider: 'real-debrid', apiKey: '', enabled: false },
+      playlists: [],
+      byoChannels: [],
+      epgSources: [],
+      favoriteChannels: [],
+      favoriteLiveGroups: [],
+      hiddenLiveGroups: [],
+      recentChannels: [],
+      includePublicLiveTv: true,
+      enabledPublicLivePresets: [...DEFAULT_PUBLIC_IPTV_PRESET_IDS],
+      wetubeSubscriptions: [],
+      wetubePlaylists: [],
+      wetubeHistory: [],
+      wetubeSponsorBlock: true,
+      youtubeAccount: null,
+      kidsModeOverride: false,
+      wetubeKidsMode: false,
+      wetubeAutoplayNext: true,
+      wetubeCardScale: 'md',
+      wetubeLayout: 'grid',
+      includeFtaFallback: true,
+      autoProxyWebStreams: true,
+      preferredSubtitleLang: 'English',
+      appearance: DEFAULT_APPEARANCE,
+      playback: DEFAULT_PLAYBACK,
+      subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+      catalogPrefs: {},
+      customCatalogs: [],
+      watchlist: [],
+      watchedIds: [],
+      playerVolume: 1,
+      playerMuted: false,
+      byok: DEFAULT_BYOK,
+
+      watchHistory: {},
+      followedTeams: ['northfield'],
+      favoriteSports: [],
+      favoriteLeagues: [],
+      pinnedMatch: null,
+      favoriteReplaySports: [],
+      replaySportSort: 'favorites',
+
+      setActiveTab: (activeTab) => set({ activeTab }),
+      setLibrarySection: (librarySection) => set({ librarySection }),
+      setLibrarySearchOpen: (librarySearchOpen) => set({ librarySearchOpen }),
+      openTitleDetail: (selectedTitle) => set({ selectedTitle }),
+      openActorProfile: (selectedActorId, actorName = null) =>
+        set({
+          selectedActorId,
+          selectedActorName: selectedActorId ? (actorName ?? null) : null,
+        }),
+
+      // Strict single-player singleton: replacing activePlayback closes any existing stream
+      startPlayback: (activePlayback) => set({ activePlayback }),
+      switchPlaybackVersion: (stream) =>
+        set((s) =>
+          s.activePlayback
+            ? { activePlayback: { ...s.activePlayback, currentStream: stream } }
+            : s,
+        ),
+      closePlayback: () => set({ activePlayback: null }),
+
+      setCloudSession: (cloudUserId, cloudUserEmail) =>
+        set((s) => {
+          if (!cloudUserId) {
+            const clearedSession = {
+              cloudUserId: null,
+              cloudUserEmail: null,
+              cloudSyncStatus: 'idle' as const,
+              cloudLastSyncedAt: null,
+              cloudSyncError: null,
+              pendingProfilePicker: false,
+            };
+            // Initial load while signed out must not wipe local-only data.
+            if (!s.cloudUserId) return clearedSession;
+            return {
+              ...createAccountScopedDefaults(),
+              profiles: INITIAL_PROFILES,
+              activeProfileId: INITIAL_PROFILES[0].id,
+              unlockedProfileIds: [INITIAL_PROFILES[0].id],
+              lastProfileByUserId: s.lastProfileByUserId,
+              ...clearedSession,
+            };
+          }
+          if (s.cloudUserId === cloudUserId) {
+            return {
+              cloudUserId,
+              cloudUserEmail,
+              lastAccountEmail: cloudUserEmail ?? s.lastAccountEmail,
+            };
+          }
+          return {
+            ...createAccountScopedDefaults(),
+            profiles: [],
+            activeProfileId: '',
+            cloudUserId,
+            cloudUserEmail,
+            lastAccountEmail: cloudUserEmail ?? s.lastAccountEmail,
+            cloudSyncStatus: 'syncing',
+            cloudSyncError: null,
+          };
+        }),
+      setPendingProfilePicker: (pendingProfilePicker) => set({ pendingProfilePicker }),
+
+      hydrateFromCloud: async (userId, email, options) => {
+        if (!isValidUuid(userId)) return;
+        const currentBefore = get();
+        const previousEmail = currentBefore.lastAccountEmail;
+        const emailChanged = Boolean(
+          !currentBefore.cloudUserId &&
+            previousEmail &&
+            email &&
+            previousEmail.toLowerCase() !== email.toLowerCase(),
+        );
+        const isAccountSwitch =
+          Boolean(currentBefore.cloudUserId && currentBefore.cloudUserId !== userId) || emailChanged;
+        set({
+          ...(isAccountSwitch
+            ? {
+                ...createAccountScopedDefaults(),
+                profiles: [],
+                activeProfileId: '',
+              }
+            : {}),
+          cloudUserId: userId,
+          cloudUserEmail: email,
+          lastAccountEmail: email ?? currentBefore.lastAccountEmail,
+          cloudSyncStatus: 'syncing',
+          cloudSyncError: null,
+        });
+
+        try {
+          const remote = await pullCloudAccountState(userId);
+
+          if (remote.profiles.length === 0) {
+            // Fresh account: clear any account-scoped state from a previous user or local mode.
+            // Device-local BYOK/Debrid credentials and player volume are intentionally preserved.
+            set({
+              ...createAccountScopedDefaults(),
+              profiles: [],
+              activeProfileId: '',
+              cloudSyncStatus: 'synced',
+              cloudLastSyncedAt: new Date().toISOString(),
+              cloudSyncError: null,
+            });
+            return;
+          }
+
+          const current = get();
+          const rememberedId = current.lastProfileByUserId[userId];
+          const hasRemembered = Boolean(rememberedId && remote.profiles.some((p) => p.id === rememberedId));
+          const hasCurrentActive = remote.profiles.some((p) => p.id === current.activeProfileId);
+          const nextActiveId = hasRemembered
+            ? rememberedId
+            : hasCurrentActive
+              ? current.activeProfileId
+              : remote.profiles[0].id;
+
+          const shouldPromptPicker =
+            options?.interactiveLogin === true ||
+            (remote.profiles.length > 1 && !hasRemembered && !hasCurrentActive);
+
+          const latestLocal = get();
+          const mergedHistory: Record<string, WatchHistoryEntry[]> = { ...latestLocal.watchHistory };
+          const pendingUploads: Array<{ pid: string; entries: WatchHistoryEntry[] }> = [];
+
+          for (const rp of remote.profiles) {
+            const localEntries = latestLocal.watchHistory[rp.id] ?? [];
+            const remoteEntries = remote.watchHistoryByProfileId[rp.id] ?? [];
+            const { merged, uploadCandidates } = mergeWatchEntries(localEntries, remoteEntries);
+            mergedHistory[rp.id] = merged;
+            if (uploadCandidates.length > 0) {
+              pendingUploads.push({ pid: rp.id, entries: uploadCandidates });
+            }
+          }
+
+          if (pendingUploads.length > 0) {
+            void Promise.all(
+              pendingUploads.map((item) => syncWatchHistoryBatchToCloud(item.pid, item.entries)),
+            );
+          }
+
+          const activeRemoteSettings = remote.settingsByProfileId[nextActiveId];
+          const preferredOrder =
+            activeRemoteSettings?.profileOrder ??
+            Object.values(remote.settingsByProfileId).find(
+              (s) => Array.isArray(s?.profileOrder) && s.profileOrder.length > 0,
+            )?.profileOrder;
+          const orderedRemoteProfiles =
+            preferredOrder && preferredOrder.length > 0
+              ? [...remote.profiles].sort((a, b) => {
+                  const ia = preferredOrder.indexOf(a.id);
+                  const ib = preferredOrder.indexOf(b.id);
+                  if (ia === -1 && ib === -1) return 0;
+                  if (ia === -1) return 1;
+                  if (ib === -1) return -1;
+                  return ia - ib;
+                })
+              : remote.profiles;
+          if (!activeRemoteSettings || Object.keys(activeRemoteSettings).length === 0) {
+            void syncProfileSettingsToCloud(nextActiveId, buildSettingsPayload(latestLocal));
+          }
+
+          set({
+            profiles: orderedRemoteProfiles,
+            activeProfileId: nextActiveId,
+            lastProfileByUserId: {
+              ...latestLocal.lastProfileByUserId,
+              [userId]: nextActiveId,
+            },
+            pendingProfilePicker: shouldPromptPicker,
+            watchHistory: mergedHistory,
+            profileSettingsCache: remote.settingsByProfileId,
+            ...applySettingsSnapshot(activeRemoteSettings, latestLocal),
+            cloudSyncStatus: 'synced',
+            cloudLastSyncedAt: new Date().toISOString(),
+            cloudSyncError: null,
+          });
+        } catch (err) {
+          set({
+            cloudSyncStatus: 'error',
+            cloudSyncError: err instanceof Error ? err.message : 'Cloud sync failed',
+          });
+        }
+      },
+
+      syncNow: async () => {
+        const s = get();
+        if (!s.cloudUserId || !isValidUuid(s.cloudUserId)) return;
+        set({ cloudSyncStatus: 'syncing', cloudSyncError: null });
+        try {
+          const normalized = normalizeLocalProfileUuids(s);
+          if (normalized.activeProfileId !== s.activeProfileId) {
+            set({
+              profiles: normalized.profiles,
+              activeProfileId: normalized.activeProfileId,
+              unlockedProfileIds: normalized.unlockedProfileIds,
+              watchHistory: normalized.watchHistory,
+            });
+          }
+          await syncProfilesToCloud(s.cloudUserId, normalized.profiles);
+          await syncProfileSettingsToCloud(normalized.activeProfileId, buildSettingsPayload(get()));
+          const activeHist = normalized.watchHistory[normalized.activeProfileId] ?? [];
+          if (activeHist.length > 0) {
+            await syncWatchHistoryBatchToCloud(normalized.activeProfileId, activeHist);
+          }
+          await get().hydrateFromCloud(s.cloudUserId, s.cloudUserEmail);
+        } catch (err) {
+          set({
+            cloudSyncStatus: 'error',
+            cloudSyncError: err instanceof Error ? err.message : 'Manual sync failed',
+          });
+        }
+      },
+
+      addOrUpdateProfile: (profile) =>
+        set((s) => {
+          const exists = s.profiles.some((p) => p.id === profile.id);
+          const nextProfiles = exists
+            ? s.profiles.map((p) => (p.id === profile.id ? profile : p))
+            : [...s.profiles, profile];
+          if (s.cloudUserId && isValidUuid(s.cloudUserId)) {
+            void syncProfilesToCloud(s.cloudUserId, nextProfiles)
+              .then(() => {
+                if (!exists && isValidUuid(profile.id)) {
+                  return syncProfileSettingsToCloud(profile.id, buildSettingsPayload(s));
+                }
+              })
+              .catch(() => {});
+          }
+          return {
+            profiles: nextProfiles,
+            activeProfileId: profile.id,
+            pendingProfilePicker: false,
+            lastProfileByUserId: s.cloudUserId
+              ? { ...s.lastProfileByUserId, [s.cloudUserId]: profile.id }
+              : s.lastProfileByUserId,
+            unlockedProfileIds: [...new Set([...s.unlockedProfileIds, profile.id])],
+          };
+        }),
+
+      selectProfile: (activeProfileId) => {
+        const s = get();
+        const cached = s.profileSettingsCache[activeProfileId];
+        set({
+          activeProfileId,
+          pendingProfilePicker: false,
+          lastProfileByUserId: s.cloudUserId
+            ? { ...s.lastProfileByUserId, [s.cloudUserId]: activeProfileId }
+            : s.lastProfileByUserId,
+          ...applySettingsSnapshot(cached, s),
+        });
+        if (s.cloudUserId && isValidUuid(activeProfileId)) {
+          void pullSingleProfileSettings(activeProfileId)
+            .then((remoteSettings) => {
+              if (!remoteSettings) return;
+              const latest = get();
+              set({
+                profileSettingsCache: {
+                  ...latest.profileSettingsCache,
+                  [activeProfileId]: remoteSettings,
+                },
+                ...(latest.activeProfileId === activeProfileId
+                  ? applySettingsSnapshot(remoteSettings, latest)
+                  : {}),
+              });
+            })
+            .catch(() => {});
+        }
+      },
+
+      unlockProfile: (profileId) =>
+        set((s) => ({
+          unlockedProfileIds: [...new Set([...s.unlockedProfileIds, profileId])],
+        })),
+      deleteProfile: (profileId) =>
+        set((s) => {
+          const remaining = s.profiles.filter((p) => p.id !== profileId);
+          if (remaining.length === 0) return s;
+          if (s.cloudUserId && isValidUuid(profileId)) {
+            void deleteProfileFromCloud(profileId).catch(() => {});
+          }
+          return {
+            profiles: remaining,
+            activeProfileId:
+              s.activeProfileId === profileId ? remaining[0].id : s.activeProfileId,
+          };
+        }),
+      reorderProfiles: (fromIndex, toIndex) => {
+        const s = get();
+        if (
+          fromIndex === toIndex ||
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= s.profiles.length ||
+          toIndex >= s.profiles.length
+        ) {
+          return;
+        }
+        const nextProfiles = [...s.profiles];
+        const [moved] = nextProfiles.splice(fromIndex, 1);
+        nextProfiles.splice(toIndex, 0, moved);
+        set({ profiles: nextProfiles });
+        triggerSettingsCloudSync(get());
+      },
+
+      setTitleOptimizer: (titleOptimizer) => {
+        set({ titleOptimizer });
+        triggerSettingsCloudSync(get());
+      },
+      setControlCenter: (controlCenter) => {
+        set({ controlCenter });
+        triggerSettingsCloudSync(get());
+      },
+      setAddons: (addons) => {
+        set({ addons });
+        triggerSettingsCloudSync(get());
+      },
+      setDebrid: (debrid) => {
+        set({ debrid });
+        triggerSettingsCloudSync(get());
+      },
+      setPlaylists: (playlists) => {
+        set({ playlists });
+        triggerSettingsCloudSync(get());
+      },
+      setByoChannels: (byoChannels) => set({ byoChannels }),
+      setEpgSources: (epgSources) => {
+        set({ epgSources });
+        triggerSettingsCloudSync(get());
+      },
+      toggleFavoriteChannel: (key) => {
+        const clean = key.trim().toLowerCase();
+        if (!clean) return;
+        set((s) => ({
+          favoriteChannels: s.favoriteChannels.includes(clean)
+            ? s.favoriteChannels.filter((k) => k !== clean)
+            : [...s.favoriteChannels, clean],
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      setFavoriteChannels: (favoriteChannels) => {
+        set({ favoriteChannels });
+        triggerSettingsCloudSync(get());
+      },
+      toggleFavoriteLiveGroup: (group) => {
+        const clean = group.trim();
+        if (!clean) return;
+        set((s) => ({
+          favoriteLiveGroups: s.favoriteLiveGroups.includes(clean)
+            ? s.favoriteLiveGroups.filter((g) => g !== clean)
+            : [...s.favoriteLiveGroups, clean],
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      setFavoriteLiveGroups: (favoriteLiveGroups) => {
+        set({ favoriteLiveGroups });
+        triggerSettingsCloudSync(get());
+      },
+      toggleHiddenLiveGroup: (group) => {
+        const clean = group.trim();
+        if (!clean) return;
+        set((s) => ({
+          hiddenLiveGroups: s.hiddenLiveGroups.includes(clean)
+            ? s.hiddenLiveGroups.filter((g) => g !== clean)
+            : [...s.hiddenLiveGroups, clean],
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      setHiddenLiveGroups: (hiddenLiveGroups) => {
+        set({ hiddenLiveGroups });
+        triggerSettingsCloudSync(get());
+      },
+      recordRecentChannel: (key) => {
+        const clean = key.trim().toLowerCase();
+        if (!clean) return;
+        set((s) => ({
+          recentChannels: [clean, ...s.recentChannels.filter((k) => k !== clean)].slice(0, 20),
+        }));
+      },
+      setIncludePublicLiveTv: (includePublicLiveTv) => {
+        set({ includePublicLiveTv });
+        triggerSettingsCloudSync(get());
+      },
+      togglePublicLivePreset: (presetId) => {
+        set((s) => {
+          const exists = s.enabledPublicLivePresets.includes(presetId);
+          const next = exists
+            ? s.enabledPublicLivePresets.filter((id) => id !== presetId)
+            : [...s.enabledPublicLivePresets, presetId];
+          return { enabledPublicLivePresets: next };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      toggleWetubeSubscription: (ch) => {
+        if (!ch.channelId) return;
+        set((s) => {
+          const exists = s.wetubeSubscriptions.some((sub) => sub.channelId === ch.channelId);
+          return {
+            wetubeSubscriptions: exists
+              ? s.wetubeSubscriptions.filter((sub) => sub.channelId !== ch.channelId)
+              : [{ ...ch, subscribedAt: new Date().toISOString() }, ...s.wetubeSubscriptions],
+          };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      mergeWetubeSubscriptions: (channels) => {
+        if (channels.length === 0) return 0;
+        const current = get().wetubeSubscriptions;
+        const seen = new Set(current.map((c) => c.channelId));
+        const added: WeTubeChannelRef[] = [];
+        for (const ch of channels) {
+          if (!ch.channelId || seen.has(ch.channelId)) continue;
+          seen.add(ch.channelId);
+          added.push(ch);
+        }
+        if (added.length > 0) {
+          set({ wetubeSubscriptions: [...added, ...current].slice(0, 120) });
+          triggerSettingsCloudSync(get());
+        }
+        return added.length;
+      },
+      addWetubePlaylist: (pl) => {
+        if (!pl.playlistId) return;
+        set((s) => ({
+          wetubePlaylists: [
+            pl,
+            ...s.wetubePlaylists.filter((p) => p.playlistId !== pl.playlistId),
+          ].slice(0, 40),
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      removeWetubePlaylist: (playlistId) => {
+        set((s) => ({
+          wetubePlaylists: s.wetubePlaylists.filter((p) => p.playlistId !== playlistId),
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      importWetubeHistory: (videos) => {
+        if (videos.length === 0) return 0;
+        const current = get().wetubeHistory;
+        const seen = new Set(current.map((v) => v.videoId));
+        const fresh = videos.filter((v) => v.videoId && !seen.has(v.videoId));
+        if (fresh.length > 0) {
+          set({ wetubeHistory: [...fresh, ...current].slice(0, 80) });
+        }
+        return fresh.length;
+      },
+      setYoutubeAccount: (youtubeAccount) => set({ youtubeAccount }),
+      recordWetubeHistory: (video) => {
+        set((s) => ({
+          wetubeHistory: [
+            video,
+            ...s.wetubeHistory.filter((v) => v.videoId !== video.videoId),
+          ].slice(0, 50),
+        }));
+      },
+      clearWetubeHistory: () => set({ wetubeHistory: [] }),
+      setWetubeSponsorBlock: (wetubeSponsorBlock) => {
+        set({ wetubeSponsorBlock });
+        triggerSettingsCloudSync(get());
+      },
+      setKidsModeOverride: (kidsModeOverride) => {
+        set({ kidsModeOverride });
+        triggerSettingsCloudSync(get());
+      },
+      setWetubeKidsMode: (wetubeKidsMode) => {
+        set({ wetubeKidsMode });
+        triggerSettingsCloudSync(get());
+      },
+      setWetubeAutoplayNext: (wetubeAutoplayNext) => {
+        set({ wetubeAutoplayNext });
+        triggerSettingsCloudSync(get());
+      },
+      setWetubeCardScale: (wetubeCardScale) => {
+        set({ wetubeCardScale });
+        triggerSettingsCloudSync(get());
+      },
+      setWetubeLayout: (wetubeLayout) => {
+        set({ wetubeLayout });
+        triggerSettingsCloudSync(get());
+      },
+      setIncludeFtaFallback: (includeFtaFallback) => {
+        set({ includeFtaFallback });
+        triggerSettingsCloudSync(get());
+      },
+      setAutoProxyWebStreams: (autoProxyWebStreams) => {
+        set({ autoProxyWebStreams });
+        triggerSettingsCloudSync(get());
+      },
+      setPreferredSubtitleLang: (preferredSubtitleLang) => {
+        set((s) => ({
+          preferredSubtitleLang,
+          subtitleStyle: { ...s.subtitleStyle, language: preferredSubtitleLang },
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      setAppearance: (appearance) => {
+        set({ appearance });
+        triggerSettingsCloudSync(get());
+      },
+      setPlayback: (playback) => {
+        set({ playback });
+        triggerSettingsCloudSync(get());
+      },
+      setSubtitleStyle: (subtitleStyle) => {
+        set({ subtitleStyle, preferredSubtitleLang: subtitleStyle.language });
+        triggerSettingsCloudSync(get());
+      },
+      setCatalogPref: (key, entry) => {
+        set((s) => ({
+          catalogPrefs: { ...s.catalogPrefs, [key]: entry },
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      setCatalogPrefs: (catalogPrefs) => {
+        set({ catalogPrefs });
+        triggerSettingsCloudSync(get());
+      },
+      addCustomCatalog: (cat) => {
+        set((s) => ({
+          customCatalogs: [...s.customCatalogs.filter((x) => x.id !== cat.id), cat],
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      removeCustomCatalog: (id) => {
+        set((s) => ({
+          customCatalogs: s.customCatalogs.filter((x) => x.id !== id),
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      toggleWatchlist: (item) => {
+        set((s) => {
+          const exists = s.watchlist.some((x) => x.id === item.id);
+          return {
+            watchlist: exists ? s.watchlist.filter((x) => x.id !== item.id) : [item, ...s.watchlist],
+          };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      importWatchlist: (items) => {
+        const existing = new Set(get().watchlist.map((x) => x.id));
+        const fresh = items.filter((x) => x.id && !existing.has(x.id));
+        if (fresh.length > 0) {
+          set((s) => ({ watchlist: [...s.watchlist, ...fresh] }));
+          triggerSettingsCloudSync(get());
+        }
+        return fresh.length;
+      },
+      toggleWatched: (id) => {
+        set((s) => {
+          const exists = s.watchedIds.includes(id);
+          return {
+            watchedIds: exists ? s.watchedIds.filter((x) => x !== id) : [id, ...s.watchedIds],
+          };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      setPlayerAudio: (playerVolume, playerMuted) =>
+        set({
+          playerVolume: Math.max(0, Math.min(1, playerVolume)),
+          playerMuted,
+        }),
+      setByok: (byok) => set({ byok }),
+      mergeImportedAddons: (candidates) => {
+        const current = get().addons;
+        const existingUrls = new Set(current.map((a) => normalizeManifestUrl(a.manifestUrl).toLowerCase()));
+        const toAdd: InstalledAddon[] = [];
+        for (const c of candidates) {
+          const norm = normalizeManifestUrl(c.manifestUrl);
+          if (!norm || existingUrls.has(norm.toLowerCase())) continue;
+          existingUrls.add(norm.toLowerCase());
+          toAdd.push({
+            id: c.id || `imp-${Date.now()}-${toAdd.length}`,
+            name: c.name,
+            manifestUrl: norm,
+            enabled: true,
+            kind: c.kind,
+          });
+        }
+        if (toAdd.length > 0) {
+          const nextAddons = [...current, ...toAdd];
+          set({ addons: nextAddons });
+          triggerSettingsCloudSync(get());
+        }
+        return toAdd.length;
+      },
+      updateAddonManifest: (addonId, manifest) => {
+        set((s) => ({
+          addons: s.addons.map((a) =>
+            a.id === addonId
+              ? { ...a, name: manifest.name || a.name, manifest, manifestUpdatedAt: Date.now() }
+              : a,
+          ),
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      importWatchHistory: (entries) => {
+        if (entries.length === 0) return 0;
+        const pid = get().activeProfileId;
+        const existing = get().watchHistory[pid] ?? [];
+        const existingKeys = new Set(
+          existing.map((e) => `${e.mediaId}:${e.season ?? 0}:${e.episode ?? 0}`),
+        );
+        const fresh = entries.filter(
+          (e) => !existingKeys.has(`${e.mediaId}:${e.season ?? 0}:${e.episode ?? 0}`),
+        );
+        if (fresh.length > 0) {
+          set((s) => ({
+            watchHistory: {
+              ...s.watchHistory,
+              [pid]: [...fresh, ...(s.watchHistory[pid] ?? [])].slice(0, 80),
+            },
+          }));
+          if (get().cloudUserId && isValidUuid(pid)) {
+            void syncWatchHistoryBatchToCloud(pid, fresh).catch(() => {});
+          }
+        }
+        return fresh.length;
+      },
+
+      recordWatchProgress: (entry) =>
+        set((s) => {
+          const pid = s.activeProfileId;
+          const existing = s.watchHistory[pid] ?? [];
+          const filtered = existing.filter(
+            (e) =>
+              !(
+                e.mediaId === entry.mediaId &&
+                e.season === entry.season &&
+                e.episode === entry.episode
+              ),
+          );
+          const nextList = [entry, ...filtered].slice(0, 40);
+          if (s.cloudUserId) {
+            void syncWatchHistoryToCloud(pid, entry);
+          }
+          return {
+            watchHistory: { ...s.watchHistory, [pid]: nextList },
+          };
+        }),
+
+      removeWatchProgress: (mediaId, season, episode) =>
+        set((s) => {
+          const pid = s.activeProfileId;
+          const existing = s.watchHistory[pid] ?? [];
+          const nextList = existing.filter(
+            (e) =>
+              !(
+                e.mediaId === mediaId &&
+                (e.season ?? undefined) === (season ?? undefined) &&
+                (e.episode ?? undefined) === (episode ?? undefined)
+              ),
+          );
+          if (s.cloudUserId && isValidUuid(pid)) {
+            void deleteWatchHistoryFromCloud(pid, mediaId, season, episode).catch(() => {});
+          }
+          return {
+            watchHistory: { ...s.watchHistory, [pid]: nextList },
+          };
+        }),
+
+      toggleFollowTeam: (teamId) => {
+        set((s) => ({
+          followedTeams: s.followedTeams.includes(teamId)
+            ? s.followedTeams.filter((id) => id !== teamId)
+            : [...s.followedTeams, teamId],
+        }));
+        triggerSettingsCloudSync(get());
+      },
+
+      toggleFavoriteSport: (sport) => {
+        set((s) => ({
+          favoriteSports: s.favoriteSports.includes(sport)
+            ? s.favoriteSports.filter((x) => x !== sport)
+            : [...s.favoriteSports, sport],
+        }));
+        triggerSettingsCloudSync(get());
+      },
+
+      toggleFavoriteLeague: (leagueKey) => {
+        set((s) => ({
+          favoriteLeagues: s.favoriteLeagues.includes(leagueKey)
+            ? s.favoriteLeagues.filter((x) => x !== leagueKey)
+            : [...s.favoriteLeagues, leagueKey],
+        }));
+        triggerSettingsCloudSync(get());
+      },
+
+      setPinnedMatch: (pinnedMatch) => set({ pinnedMatch }),
+
+      toggleFavoriteReplaySport: (sportKey) => {
+        set((s) => ({
+          favoriteReplaySports: s.favoriteReplaySports.includes(sportKey)
+            ? s.favoriteReplaySports.filter((key) => key !== sportKey)
+            : [...s.favoriteReplaySports, sportKey],
+        }));
+      },
+
+      setReplaySportSort: (replaySportSort) => set({ replaySportSort }),
+    }),
+    {
+      name: 'normandy-tv-storage-v1',
+      partialize: (s) => ({
+        profiles: s.profiles,
+        activeProfileId: s.activeProfileId,
+        lastAccountEmail: s.lastAccountEmail,
+        lastProfileByUserId: s.lastProfileByUserId,
+        titleOptimizer: s.titleOptimizer,
+        controlCenter: s.controlCenter,
+        addons: s.addons,
+        debrid: s.debrid,
+        playlists: s.playlists,
+        byoChannels: s.byoChannels,
+        epgSources: s.epgSources,
+        favoriteChannels: s.favoriteChannels,
+        favoriteLiveGroups: s.favoriteLiveGroups,
+        hiddenLiveGroups: s.hiddenLiveGroups,
+        recentChannels: s.recentChannels,
+        includePublicLiveTv: s.includePublicLiveTv,
+        enabledPublicLivePresets: s.enabledPublicLivePresets,
+        wetubeSubscriptions: s.wetubeSubscriptions,
+        wetubePlaylists: s.wetubePlaylists,
+        wetubeHistory: s.wetubeHistory,
+        wetubeSponsorBlock: s.wetubeSponsorBlock,
+        kidsModeOverride: s.kidsModeOverride,
+        wetubeKidsMode: s.wetubeKidsMode,
+        wetubeAutoplayNext: s.wetubeAutoplayNext,
+        wetubeCardScale: s.wetubeCardScale,
+        wetubeLayout: s.wetubeLayout,
+        includeFtaFallback: s.includeFtaFallback,
+        autoProxyWebStreams: s.autoProxyWebStreams,
+        preferredSubtitleLang: s.preferredSubtitleLang,
+        appearance: s.appearance,
+        playback: s.playback,
+        subtitleStyle: s.subtitleStyle,
+        catalogPrefs: s.catalogPrefs,
+        customCatalogs: s.customCatalogs,
+        watchlist: s.watchlist,
+        watchedIds: s.watchedIds,
+        playerVolume: s.playerVolume,
+        playerMuted: s.playerMuted,
+        byok: s.byok,
+        watchHistory: s.watchHistory,
+        followedTeams: s.followedTeams,
+        favoriteSports: s.favoriteSports,
+        favoriteLeagues: s.favoriteLeagues,
+        pinnedMatch: s.pinnedMatch,
+        favoriteReplaySports: s.favoriteReplaySports,
+        replaySportSort: s.replaySportSort,
+      }),
+    },
+  ),
+);

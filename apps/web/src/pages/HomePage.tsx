@@ -1,0 +1,2309 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  Info,
+  Loader2,
+  Play,
+  Search,
+  ShieldAlert,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import {
+  CONTENT_GENRE_CATEGORIES,
+  DEFAULT_ENABLED_GENRES,
+  DEFAULT_ENABLED_STREAMING_SERVICE_IDS,
+  DEFAULT_ENABLED_STUDIO_IDS,
+  KIDS_SAFE_GENRE_IDS,
+  STREAMING_SERVICE_CATALOGS,
+  STUDIO_CATALOGS,
+  formatMediaTypeLabel,
+  getGenreCategoryById,
+  isKidsSafeTitle,
+  matchGenreCategories,
+  optimizeTitle,
+  scoreStreamForPlayback,
+  type CardScale,
+  type HeroSourceMode,
+  type KidsCatalogShelf,
+  type ResolvedStream,
+  type StreamingServiceShelf,
+  type StudioCatalogShelf,
+  type StremioMeta,
+  type StremioMetaPreview,
+  type WatchHistoryEntry,
+} from '@normandy/shared';
+import { useAppStore } from '../store/useAppStore';
+import {
+  detectBrowserAudioCapabilities,
+  getDeviceLocale,
+  isIosDevice,
+  isNativeAndroidTv,
+} from '../lib/playerBridge';
+import {
+  DEMO_CATALOG,
+  DEMO_CAST_BY_TITLE,
+  DEMO_SAMPLE_STREAMS,
+} from '../lib/mockData';
+import {
+  fetchAddonCatalog,
+  fetchAddonManifest,
+  fetchAddonMeta,
+  fetchDiscoverCategory,
+  fetchKidsCatalogs,
+  fetchPopularCatalog,
+  fetchStreamingServiceShelves,
+  fetchStreamsForTitle,
+  fetchStudioShelves,
+  fetchTitleDetails,
+} from '../lib/api';
+import { TitleDetailView } from '../components/TitleDetailView';
+
+interface LiveCatalogShelf {
+  key: string;
+  title: string;
+  addonName: string;
+  type: string;
+  items: StremioMeta[];
+}
+
+const KIDS_ALLOWED_RATINGS = new Set(['G', 'PG', 'TV-Y', 'TV-Y7', 'TV-G', 'TV-PG']);
+
+const MAX_CATALOG_PAGES = 12;
+const AUTO_PREFETCH_PAGE_LIMIT = 3;
+
+function mergeUniqueCatalogItems<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
+  const seen = new Set(existing.map((item) => item.id));
+  return [...existing, ...incoming.filter((item) => !seen.has(item.id))];
+}
+
+function catalogInitials(name: string): string {
+  const words = name
+    .replace(/[^a-zA-Z0-9+ ]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return '?';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
+
+function addonHasResource(
+  addon: { manifest?: { resources?: Array<string | { name: string }> } },
+  resource: string,
+): boolean {
+  const res = addon.manifest?.resources;
+  if (!res) return false;
+  return res.some((r) => (typeof r === 'string' ? r === resource : r.name === resource));
+}
+
+export const HomePage: React.FC = () => {
+  const {
+    profiles,
+    activeProfileId,
+    selectedTitle,
+    openTitleDetail,
+    openActorProfile,
+    startPlayback,
+    addons,
+    updateAddonManifest,
+    titleOptimizer,
+    controlCenter,
+    watchHistory,
+    removeWatchProgress,
+    catalogPrefs,
+    customCatalogs,
+    watchlist,
+    watchedIds,
+    toggleWatchlist,
+    toggleWatched,
+    appearance,
+    setAppearance,
+    playback,
+    setActiveTab,
+    librarySection: libraryTab,
+    setLibrarySection: setLibraryTab,
+    librarySearchOpen,
+    setLibrarySearchOpen,
+    kidsModeOverride,
+    setKidsModeOverride,
+  } = useAppStore();
+
+  const [kidsShelves, setKidsShelves] = useState<KidsCatalogShelf[]>([]);
+  const [popularMovies, setPopularMovies] = useState<StremioMetaPreview[]>([]);
+  const [popularSeries, setPopularSeries] = useState<StremioMetaPreview[]>([]);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [liveShelves, setLiveShelves] = useState<LiveCatalogShelf[]>([]);
+  const [showQuickCustomize, setShowQuickCustomize] = useState(false);
+  const [failedLogoId, setFailedLogoId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (librarySearchOpen) {
+      const id = window.setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 40);
+      return () => window.clearTimeout(id);
+    }
+  }, [librarySearchOpen]);
+
+  // Cycling Hero State
+  const [heroIndex, setHeroIndex] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
+
+  // Genre & Content Category Filter State
+  const [activeGenreId, setActiveGenreId] = useState<string>('all');
+  const [genreMediaFilter, setGenreMediaFilter] = useState<'all' | 'movie' | 'series'>('all');
+  const [discoverItems, setDiscoverItems] = useState<StremioMetaPreview[]>([]);
+  const [loadingDiscover, setLoadingDiscover] = useState(false);
+  const [discoverConfigured, setDiscoverConfigured] = useState(true);
+  const [streamingShelves, setStreamingShelves] = useState<StreamingServiceShelf[]>([]);
+  const [loadingStreaming, setLoadingStreaming] = useState(false);
+  const [studioShelves, setStudioShelves] = useState<StudioCatalogShelf[]>([]);
+  const [loadingStudios, setLoadingStudios] = useState(false);
+  const [openStreamingCatalogIds, setOpenStreamingCatalogIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [openStudioCatalogIds, setOpenStudioCatalogIds] = useState<Set<string>>(new Set());
+  const [streamingMorePages, setStreamingMorePages] = useState<Record<string, number>>({});
+  const [studioMorePages, setStudioMorePages] = useState<Record<string, number>>({});
+  const [loadingMoreCatalogId, setLoadingMoreCatalogId] = useState<string | null>(null);
+  const loadingCatalogPagesRef = useRef<Set<string>>(new Set());
+
+  // Watchlist Filters
+  const [wlTypeFilter, setWlTypeFilter] = useState<'all' | 'movie' | 'series' | 'unwatched' | 'watched'>('all');
+  const [wlSort, setWlSort] = useState<'recent' | 'alpha' | 'rating' | 'newest'>('recent');
+
+  // Autoplay resolving status toast
+  const [resolvingPlaybackMsg, setResolvingPlaybackMsg] = useState<string | null>(null);
+
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
+  const isActualKidsProfile = activeProfile?.type === 'kids';
+  const isKidsProfile = isActualKidsProfile || kidsModeOverride;
+  const profileHistory = watchHistory[activeProfileId] ?? [];
+
+  const enabledStreamingServiceIds = useMemo(() => {
+    const all = STREAMING_SERVICE_CATALOGS.map((s) => s.id);
+    const savedOrder = appearance.streamingServiceOrder ?? all;
+    const order = [
+      ...savedOrder.filter((id) => all.includes(id)),
+      ...all.filter((id) => !savedOrder.includes(id)),
+    ];
+    const enabled = new Set(
+      appearance.enabledStreamingServices ?? DEFAULT_ENABLED_STREAMING_SERVICE_IDS,
+    );
+    return order.filter((id) => enabled.has(id));
+  }, [appearance.enabledStreamingServices, appearance.streamingServiceOrder]);
+  const streamingServiceIdsKey = enabledStreamingServiceIds.join(',');
+  const streamingServiceRegion = appearance.streamingServiceRegion || 'US';
+  const enabledStudioIds = useMemo(() => {
+    const all = STUDIO_CATALOGS.map((s) => s.id);
+    const savedOrder = appearance.studioOrder ?? all;
+    const order = [
+      ...savedOrder.filter((id) => all.includes(id)),
+      ...all.filter((id) => !savedOrder.includes(id)),
+    ];
+    const enabled = new Set(appearance.enabledStudios ?? DEFAULT_ENABLED_STUDIO_IDS);
+    return order.filter((id) => enabled.has(id));
+  }, [appearance.enabledStudios, appearance.studioOrder]);
+  const studioIdsKey = enabledStudioIds.join(',');
+  const alwaysOpenStreamingIds = new Set(appearance.alwaysOpenStreamingServices ?? []);
+  const alwaysOpenStudioIds = new Set(appearance.alwaysOpenStudios ?? []);
+  const alwaysOpenStreamingKey = [...alwaysOpenStreamingIds].sort().join(',');
+  const alwaysOpenStudioKey = [...alwaysOpenStudioIds].sort().join(',');
+  const isStreamingCatalogOpen = (id: string) =>
+    alwaysOpenStreamingIds.has(id) || openStreamingCatalogIds.has(id);
+  const isStudioCatalogOpen = (id: string) =>
+    alwaysOpenStudioIds.has(id) || openStudioCatalogIds.has(id);
+  const toggleStreamingCatalogOpen = (id: string) => {
+    const wasOpen = isStreamingCatalogOpen(id);
+    setOpenStreamingCatalogIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    if (!wasOpen) {
+      const shelf = streamingShelves.find((s) => s.serviceId === id);
+      if (shelf?.hasMore !== false) {
+        void loadStreamingCatalogPages(id, AUTO_PREFETCH_PAGE_LIMIT);
+      }
+    }
+  };
+  const toggleStudioCatalogOpen = (id: string) => {
+    const wasOpen = isStudioCatalogOpen(id);
+    setOpenStudioCatalogIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    if (!wasOpen) {
+      const shelf = studioShelves.find((s) => s.studioId === id);
+      if (shelf?.hasMore !== false) {
+        void loadStudioCatalogPages(id, AUTO_PREFETCH_PAGE_LIMIT);
+      }
+    }
+  };
+
+  const loadStreamingCatalogPages = async (serviceId: string, untilPage: number) => {
+    const guardKey = `stream-${serviceId}`;
+    if (loadingCatalogPagesRef.current.has(guardKey)) return;
+    loadingCatalogPagesRef.current.add(guardKey);
+    setLoadingMoreCatalogId(guardKey);
+    let lastPage = streamingMorePages[serviceId] ?? 1;
+    try {
+      while (lastPage < Math.min(untilPage, MAX_CATALOG_PAGES)) {
+        const nextPage = lastPage + 1;
+        // Fetch every enabled service together: exclusives are decided across the whole set.
+        const res = await fetchStreamingServiceShelves({
+          serviceIds: streamingServiceIdsKey ? streamingServiceIdsKey.split(',') : [serviceId],
+          region: streamingServiceRegion,
+          page: nextPage,
+          exclusive: appearance.streamingExclusivesOnly !== false,
+        });
+        const byService = new Map(res.shelves.map((s) => [s.serviceId, s]));
+        setStreamingShelves((prev) =>
+          prev.map((s) => {
+            const incoming = byService.get(s.serviceId);
+            if (!incoming) return { ...s, hasMore: false };
+            return {
+              ...s,
+              hasMore: incoming.hasMore,
+              items: mergeUniqueCatalogItems(s.items, incoming.items),
+            };
+          }),
+        );
+        setStreamingMorePages((prev) => {
+          const next = { ...prev };
+          for (const id of streamingServiceIdsKey ? streamingServiceIdsKey.split(',') : [serviceId]) {
+            next[id] = nextPage;
+          }
+          return next;
+        });
+        lastPage = nextPage;
+        if (!res.shelves.some((s) => s.hasMore)) break;
+      }
+    } catch {
+      // Keep the existing shelf; the user can retry.
+    } finally {
+      loadingCatalogPagesRef.current.delete(guardKey);
+      setLoadingMoreCatalogId(null);
+    }
+  };
+
+  const loadStudioCatalogPages = async (studioId: string, untilPage: number) => {
+    const guardKey = `studio-${studioId}`;
+    if (loadingCatalogPagesRef.current.has(guardKey)) return;
+    loadingCatalogPagesRef.current.add(guardKey);
+    setLoadingMoreCatalogId(guardKey);
+    let lastPage = studioMorePages[studioId] ?? 1;
+    try {
+      while (lastPage < Math.min(untilPage, MAX_CATALOG_PAGES)) {
+        const nextPage = lastPage + 1;
+        const res = await fetchStudioShelves({
+          studioIds: [studioId],
+          kids: isKidsProfile,
+          page: nextPage,
+        });
+        const shelf = res.shelves[0];
+        if (!shelf) break;
+        setStudioShelves((prev) =>
+          prev.map((s) =>
+            s.studioId === studioId
+              ? {
+                  ...s,
+                  hasMore: shelf.hasMore,
+                  items: mergeUniqueCatalogItems(s.items, shelf.items),
+                }
+              : s,
+          ),
+        );
+        setStudioMorePages((prev) => ({ ...prev, [studioId]: nextPage }));
+        lastPage = nextPage;
+        if (!shelf.hasMore) break;
+      }
+    } catch {
+      // Keep the existing shelf; the user can retry.
+    } finally {
+      loadingCatalogPagesRef.current.delete(guardKey);
+      setLoadingMoreCatalogId(null);
+    }
+  };
+
+  // Load TMDB watch-provider shelves for enabled streaming services
+  useEffect(() => {
+    if (isKidsProfile || !streamingServiceIdsKey) {
+      setStreamingShelves([]);
+      setLoadingStreaming(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingStreaming(true);
+    void fetchStreamingServiceShelves({
+      serviceIds: streamingServiceIdsKey.split(','),
+      region: streamingServiceRegion,
+      exclusive: appearance.streamingExclusivesOnly !== false,
+    })
+      .then((res) => {
+        if (!cancelled) setStreamingShelves(res.shelves ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setStreamingShelves([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStreaming(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    streamingServiceIdsKey,
+    streamingServiceRegion,
+    isKidsProfile,
+    appearance.streamingExclusivesOnly,
+  ]);
+
+  // Load TMDB studio/company shelves for enabled studios
+  useEffect(() => {
+    if (!studioIdsKey) {
+      setStudioShelves([]);
+      setLoadingStudios(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingStudios(true);
+    void fetchStudioShelves({
+      studioIds: studioIdsKey.split(','),
+      kids: isKidsProfile,
+    })
+      .then((res) => {
+        if (!cancelled) setStudioShelves(res.shelves ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setStudioShelves([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStudios(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [studioIdsKey, isKidsProfile]);
+
+  // Pinned catalogs auto-prefetch the first few pages once their shelf exists.
+  useEffect(() => {
+    if (loadingStreaming || loadingStudios) return;
+    for (const id of alwaysOpenStreamingIds) {
+      const shelf = streamingShelves.find((s) => s.serviceId === id);
+      if (shelf?.hasMore !== false) {
+        void loadStreamingCatalogPages(id, AUTO_PREFETCH_PAGE_LIMIT);
+      }
+    }
+    for (const id of alwaysOpenStudioIds) {
+      const shelf = studioShelves.find((s) => s.studioId === id);
+      if (shelf?.hasMore !== false) {
+        void loadStudioCatalogPages(id, AUTO_PREFETCH_PAGE_LIMIT);
+      }
+    }
+  }, [
+    alwaysOpenStreamingKey,
+    alwaysOpenStudioKey,
+    streamingShelves.length,
+    studioShelves.length,
+    loadingStreaming,
+    loadingStudios,
+    streamingServiceRegion,
+    isKidsProfile,
+  ]);
+
+  // Load curated Simple Kids Profile TMDB shelves whenever Kids Mode is active
+  useEffect(() => {
+    if (!isKidsProfile) {
+      setKidsShelves([]);
+      return;
+    }
+    let cancelled = false;
+    void fetchKidsCatalogs().then((res) => {
+      if (!cancelled) setKidsShelves(res.shelves);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isKidsProfile]);
+
+  // TMDB Popular Movies / TV Shows shelves (extra catalog source beyond addons).
+  useEffect(() => {
+    if (kidsModeOverride) return;
+    let cancelled = false;
+    void Promise.all([
+      fetchPopularCatalog('movie', isKidsProfile),
+      fetchPopularCatalog('series', isKidsProfile),
+    ]).then(([movies, series]) => {
+      if (cancelled) return;
+      setPopularMovies(movies.items);
+      setPopularSeries(series.items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isKidsProfile, kidsModeOverride]);
+
+  // Hydrate manifests & fetch live multi-addon catalog shelves
+  useEffect(() => {
+    const enabledAddons = addons.filter((a) => a.enabled && a.manifestUrl);
+    if (enabledAddons.length === 0) return;
+    let cancelled = false;
+
+    const load = async () => {
+      const hydrated = await Promise.all(
+        enabledAddons.map(async (addon) => {
+          if (addon.manifest) return addon;
+          try {
+            const manifest = await fetchAddonManifest(addon.manifestUrl);
+            if (!cancelled) updateAddonManifest(addon.id, manifest);
+            return { ...addon, name: manifest.name || addon.name, manifest };
+          } catch {
+            return addon;
+          }
+        }),
+      );
+
+      if (cancelled) return;
+
+      const trimmedQuery = searchQuery.trim();
+      const catalogRequests: Array<{
+        addonName: string;
+        manifestUrl: string;
+        type: string;
+        id: string;
+        title: string;
+      }> = [];
+
+      for (const addon of hydrated) {
+        const cats = addon.manifest?.catalogs ?? [];
+        if (cats.length === 0 && addon.id === 'cinemeta') {
+          catalogRequests.push({
+            addonName: addon.name,
+            manifestUrl: addon.manifestUrl,
+            type: 'movie',
+            id: 'top',
+            title: 'Popular Movies',
+          });
+          continue;
+        }
+        for (const cat of cats) {
+          if (cat.type !== 'movie' && cat.type !== 'series') continue;
+          const requiresSearch = cat.extra?.some((e) => e.name === 'search' && e.isRequired);
+          const supportsSearch = cat.extra?.some((e) => e.name === 'search');
+          if (trimmedQuery) {
+            if (!supportsSearch) continue;
+          } else if (requiresSearch) {
+            continue;
+          }
+          const catKey = `${addon.manifestUrl}:${cat.type}:${cat.id}`;
+          if (catalogPrefs[catKey]?.enabled === false) continue;
+          catalogRequests.push({
+            addonName: addon.name,
+            manifestUrl: addon.manifestUrl,
+            type: cat.type,
+            id: cat.id,
+            title:
+              catalogPrefs[catKey]?.customTitle ||
+              (cat.name
+                ? `${cat.name} (${cat.type === 'series' ? 'Series' : 'Movies'})`
+                : `${addon.name} · ${cat.id}`),
+          });
+        }
+      }
+
+      for (const cc of customCatalogs) {
+        if (!cc.enabled || !cc.manifestUrl) continue;
+        const catKey = `${cc.manifestUrl}:${cc.type}:${cc.catalogId}`;
+        if (catalogPrefs[catKey]?.enabled === false) continue;
+        catalogRequests.push({
+          addonName: cc.name || 'Custom Catalog',
+          manifestUrl: cc.manifestUrl,
+          type: cc.type,
+          id: cc.catalogId,
+          title: catalogPrefs[catKey]?.customTitle || cc.name,
+        });
+      }
+
+      catalogRequests.sort((a, b) => {
+        const ka = `${a.manifestUrl}:${a.type}:${a.id}`;
+        const kb = `${b.manifestUrl}:${b.type}:${b.id}`;
+        return (catalogPrefs[ka]?.order ?? 999) - (catalogPrefs[kb]?.order ?? 999);
+      });
+
+      const targetReqs = catalogRequests.slice(0, 16);
+      const settled = await Promise.allSettled(
+        targetReqs.map(async (req) => {
+          const metas = await fetchAddonCatalog(
+            req.manifestUrl,
+            req.type,
+            req.id,
+            titleOptimizer,
+            trimmedQuery || undefined,
+          );
+          return {
+            key: `${req.manifestUrl}:${req.type}:${req.id}`,
+            title: req.title,
+            addonName: req.addonName,
+            type: req.type,
+            items: metas.slice(0, 20).map((m) => ({ ...m })),
+          } satisfies LiveCatalogShelf;
+        }),
+      );
+
+      if (cancelled) return;
+      const shelves = settled
+        .filter((r): r is PromiseFulfilledResult<LiveCatalogShelf> => r.status === 'fulfilled')
+        .map((r) => r.value)
+        .filter((s) => s.items.length > 0);
+
+      setLiveShelves(shelves);
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [addons, customCatalogs, catalogPrefs, searchQuery, titleOptimizer]);
+
+  const filterItem = (item: StremioMeta): boolean => {
+    if (
+      controlCenter.movies.hiddenItems.includes(item.id) ||
+      controlCenter.series.hiddenItems.includes(item.id)
+    ) {
+      return false;
+    }
+    if (isKidsProfile) {
+      if (!isKidsSafeTitle(item)) return false;
+      const cert = (item.certification ?? '').toUpperCase();
+      const isFamily = item.genres?.some((g) => /animation|family|kids/i.test(g));
+      if (cert && !KIDS_ALLOWED_RATINGS.has(cert)) return false;
+      if (!cert && !isFamily && liveShelves.length > 0) return false;
+    }
+    return true;
+  };
+
+  const visibleShelves = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const curatedKidsLive: LiveCatalogShelf[] = isKidsProfile
+      ? kidsShelves
+          .map((ks) => ({
+            key: ks.id,
+            title: ks.title,
+            addonName: 'Kids Collection',
+            type: 'movie',
+            items: ks.items
+              .filter((it) =>
+                q ? it.name.toLowerCase().includes(q) || (it.description ?? '').toLowerCase().includes(q) : true,
+              )
+              .map((it) => ({ ...it } as StremioMeta)),
+          }))
+          .filter((sh) => sh.items.length > 0)
+      : [];
+
+    if (curatedKidsLive.length > 0) {
+      const safeAddons = liveShelves
+        .map((sh) => ({ ...sh, items: sh.items.filter(filterItem) }))
+        .filter((sh) => sh.items.length > 0);
+      return [...curatedKidsLive, ...safeAddons];
+    }
+
+    if (liveShelves.length > 0) {
+      return liveShelves
+        .map((sh) => ({ ...sh, items: sh.items.filter(filterItem) }))
+        .filter((sh) => sh.items.length > 0);
+    }
+    const demoFiltered = DEMO_CATALOG.filter((item) => {
+      if (!filterItem(item)) return false;
+      if (q) {
+        return item.name.toLowerCase().includes(q) || (item.description ?? '').toLowerCase().includes(q);
+      }
+      return true;
+    });
+    return [
+      {
+        key: 'demo-catalog',
+        title: isKidsProfile ? 'Kids Favorites (Sample)' : 'Movies & Series (Demo Fallback)',
+        addonName: 'Local Sample',
+        type: 'movie',
+        items: demoFiltered,
+      },
+    ];
+  }, [liveShelves, kidsShelves, controlCenter, isKidsProfile, searchQuery]);
+
+  const displayedStreamingShelves = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return streamingShelves
+      .map((shelf) => ({
+        ...shelf,
+        items: shelf.items
+          .filter(filterItem)
+          .filter((item) =>
+            q
+              ? item.name.toLowerCase().includes(q) ||
+                (item.description ?? '').toLowerCase().includes(q)
+              : true,
+          ),
+      }))
+      .filter((shelf) => shelf.items.length > 0);
+  }, [streamingShelves, controlCenter, isKidsProfile, searchQuery]);
+
+  const displayedStudioShelves = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return studioShelves
+      .map((shelf) => ({
+        ...shelf,
+        items: shelf.items
+          .filter(filterItem)
+          .filter((item) =>
+            q
+              ? item.name.toLowerCase().includes(q) ||
+                (item.description ?? '').toLowerCase().includes(q)
+              : true,
+          ),
+      }))
+      .filter((shelf) => shelf.items.length > 0);
+  }, [studioShelves, controlCenter, isKidsProfile, searchQuery]);
+
+  // Content Filter Categories
+  const enabledGenreIds = appearance.enabledGenres ?? DEFAULT_ENABLED_GENRES;
+  const enabledGenreList = useMemo(
+    () =>
+      CONTENT_GENRE_CATEGORIES.filter(
+        (c) =>
+          enabledGenreIds.includes(c.id) &&
+          (!isKidsProfile || KIDS_SAFE_GENRE_IDS.has(c.id)),
+      ),
+    [enabledGenreIds, isKidsProfile],
+  );
+  const matchingSearchGenres = useMemo(
+    () =>
+      searchQuery.trim()
+        ? matchGenreCategories(searchQuery).filter(
+            (g) =>
+              enabledGenreIds.includes(g.id) &&
+              (!isKidsProfile || KIDS_SAFE_GENRE_IDS.has(g.id)),
+          )
+        : [],
+    [searchQuery, enabledGenreIds, isKidsProfile],
+  );
+
+  // Fetch Worker TMDB Discover when a genre category is selected
+  useEffect(() => {
+    if (activeGenreId === 'all') {
+      setDiscoverItems([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingDiscover(true);
+    void fetchDiscoverCategory(activeGenreId, genreMediaFilter, 1, isKidsProfile)
+      .then((res) => {
+        if (cancelled) return;
+        setDiscoverConfigured(res.configured);
+        setDiscoverItems(res.items);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDiscover(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGenreId, genreMediaFilter, isKidsProfile]);
+
+  // Local addon shelf genre fallback when TMDB key isn't set or returns empty
+  const activeGenreItems = useMemo(() => {
+    if (activeGenreId === 'all') return [];
+    const cat = getGenreCategoryById(activeGenreId);
+    if (!cat) return [];
+
+    if (discoverItems.length > 0) {
+      return discoverItems.filter(filterItem);
+    }
+
+    const seen = new Set<string>();
+    const localHits: StremioMeta[] = [];
+    for (const sh of visibleShelves) {
+      for (const item of sh.items) {
+        if (seen.has(item.id)) continue;
+        if (genreMediaFilter !== 'all' && item.type !== genreMediaFilter) continue;
+        const hay = `${item.name} ${item.description ?? ''} ${(item.genres ?? []).join(' ')}`.toLowerCase();
+        const matches =
+          cat.matchTerms.some((t) => hay.includes(t)) || hay.includes(cat.label.toLowerCase());
+        if (matches) {
+          seen.add(item.id);
+          localHits.push(item);
+        }
+      }
+    }
+    return localHits;
+  }, [activeGenreId, genreMediaFilter, discoverItems, visibleShelves, controlCenter, isKidsProfile]);
+
+  // Customizable Hero Items List (up to 10 titles)
+  const heroItems = useMemo(() => {
+    const mode: HeroSourceMode = appearance.heroSource ?? 'popular_mixed';
+    const seen = new Set<string>();
+    const pool: StremioMeta[] = [];
+    const pushItem = (item: StremioMeta) => {
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
+      pool.push(item);
+    };
+
+    if (mode === 'watchlist' && watchlist.length > 0) {
+      watchlist.filter(filterItem).forEach(pushItem);
+    } else if (mode === 'custom_catalog' && appearance.heroCustomCatalogKey) {
+      const target = visibleShelves.find((s) => s.key === appearance.heroCustomCatalogKey);
+      target?.items.forEach(pushItem);
+    } else if (mode === 'popular_movies') {
+      visibleShelves
+        .filter((s) => s.type === 'movie')
+        .forEach((s) => s.items.forEach(pushItem));
+    } else if (mode === 'popular_series') {
+      visibleShelves
+        .filter((s) => s.type === 'series')
+        .forEach((s) => s.items.forEach(pushItem));
+    } else {
+      // Interleave top movies & series across shelves for rich variety
+      for (let idx = 0; idx < 10 && pool.length < 10; idx++) {
+        for (const sh of visibleShelves) {
+          const cand = sh.items[idx];
+          if (cand) pushItem(cand);
+          if (pool.length >= 10) break;
+        }
+      }
+    }
+
+    if (pool.length === 0) {
+      visibleShelves.forEach((s) => s.items.forEach(pushItem));
+    }
+    if (pool.length === 0) {
+      DEMO_CATALOG.forEach(pushItem);
+    }
+    return pool.slice(0, 10);
+  }, [
+    appearance.heroSource,
+    appearance.heroCustomCatalogKey,
+    visibleShelves,
+    watchlist,
+    controlCenter,
+    isKidsProfile,
+  ]);
+
+  useEffect(() => {
+    if (heroIndex >= heroItems.length) {
+      setHeroIndex(0);
+    }
+  }, [heroItems.length, heroIndex]);
+
+  // Hero Auto-Cycle Timer
+  const heroCycleSec = appearance.heroCycleSec ?? 8;
+  useEffect(() => {
+    if (selectedTitle || libraryTab !== 'discover' || heroPaused || heroCycleSec <= 0 || heroItems.length <= 1) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setHeroIndex((idx) => (idx + 1) % heroItems.length);
+    }, heroCycleSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [selectedTitle, libraryTab, heroPaused, heroCycleSec, heroItems.length]);
+
+  // Unified Autoplay Handler (never uses stale streams across titles)
+  const handlePlayTitle = async (
+    meta: StremioMeta,
+    explicitStream?: ResolvedStream,
+    episodeIdx = 0,
+    resumeEntry?: WatchHistoryEntry,
+    imdbOverride?: string,
+  ) => {
+    if (!explicitStream && playback.autoPlayBestStream === false) {
+      openTitleDetail(meta);
+      return;
+    }
+
+    const cleanName = optimizeTitle(meta.name, titleOptimizer).cleanTitle;
+    if (!explicitStream) {
+      setResolvingPlaybackMsg(`Finding best stream for ${cleanName}...`);
+    }
+
+    try {
+      let resolvedMeta = meta;
+      let resolvedImdb =
+        imdbOverride ||
+        meta.imdbId ||
+        (meta.id.startsWith('tt') ? meta.id.split(':')[0] : undefined);
+
+      // Resolve TMDB IDs -> IMDb ID + details so Stremio/AIOStreams/Debrid addons can stream TMDB Discover items
+      if (!resolvedImdb && meta.id.startsWith('tmdb:')) {
+        const tmdbDetails = await fetchTitleDetails(meta.type, meta.id).catch(() => null);
+        if (tmdbDetails) {
+          resolvedImdb = tmdbDetails.imdbId;
+          resolvedMeta = {
+            ...resolvedMeta,
+            name: tmdbDetails.title || resolvedMeta.name,
+            poster: tmdbDetails.poster || resolvedMeta.poster,
+            background: tmdbDetails.backdrop || resolvedMeta.background,
+            imdbId: tmdbDetails.imdbId,
+            tmdbId: tmdbDetails.tmdbId,
+          };
+        }
+      }
+
+      const addonLookupId = resolvedImdb || resolvedMeta.id;
+      let preloadedSeriesStreams: ResolvedStream[] | null = null;
+
+      if (resolvedMeta.type === 'series' && !resolvedMeta.videos?.length) {
+        const enabledAddons = addons.filter((a) => a.enabled);
+        const metaAddon =
+          enabledAddons.find((a) => addonHasResource(a, 'meta')) ?? enabledAddons[0];
+        const targetSeason = resumeEntry?.season ?? 1;
+        const targetEpisode = resumeEntry?.episode ?? 1;
+        const parallelStreamId = `${addonLookupId}:${targetSeason}:${targetEpisode}`;
+
+        if (!explicitStream) {
+          const [fullMeta, parallelStreams] = await Promise.all([
+            metaAddon
+              ? fetchAddonMeta(metaAddon.manifestUrl, resolvedMeta.type, addonLookupId).catch(() => null)
+              : Promise.resolve(null),
+            fetchStreamsForTitle(addons, resolvedMeta.type, parallelStreamId, titleOptimizer).catch(
+              () => [] as ResolvedStream[],
+            ),
+          ]);
+          if (fullMeta) {
+            resolvedMeta = { ...resolvedMeta, ...fullMeta };
+          }
+          if (parallelStreams.length > 0) {
+            preloadedSeriesStreams = parallelStreams;
+          }
+        } else if (metaAddon) {
+          try {
+            const fullMeta = await fetchAddonMeta(metaAddon.manifestUrl, resolvedMeta.type, addonLookupId);
+            if (fullMeta) {
+              resolvedMeta = { ...resolvedMeta, ...fullMeta };
+            }
+          } catch {
+            // Keep partial meta
+          }
+        }
+      }
+
+      const epList = resolvedMeta.videos ?? [];
+      let resolvedEpIdx = episodeIdx;
+      if (resumeEntry && resumeEntry.season !== undefined && epList.length > 0) {
+        const foundIdx = epList.findIndex(
+          (v) => v.season === resumeEntry.season && v.episode === resumeEntry.episode,
+        );
+        if (foundIdx >= 0) resolvedEpIdx = foundIdx;
+      }
+
+      const ep = epList[resolvedEpIdx];
+      let rawStreams: ResolvedStream[] = explicitStream
+        ? [explicitStream]
+        : (preloadedSeriesStreams ?? []);
+
+      if (!explicitStream && rawStreams.length === 0) {
+        let streamTargetId = addonLookupId;
+        if (resolvedMeta.type === 'series') {
+          const targetSeason = ep?.season ?? resumeEntry?.season ?? 1;
+          const targetEpisode = ep?.episode ?? resumeEntry?.episode ?? 1;
+          streamTargetId =
+            ep?.id && !ep.id.startsWith('tmdb:')
+              ? ep.id
+              : `${addonLookupId}:${targetSeason}:${targetEpisode}`;
+        }
+
+        try {
+          rawStreams = await fetchStreamsForTitle(
+            addons,
+            resolvedMeta.type,
+            streamTargetId,
+            titleOptimizer,
+          );
+        } catch {
+          rawStreams = [];
+        }
+
+        if (rawStreams.length === 0 && resolvedMeta.id.startsWith('tt-')) {
+          rawStreams = DEMO_SAMPLE_STREAMS[resolvedMeta.id] ?? DEMO_SAMPLE_STREAMS['tt-northbound'] ?? [];
+        }
+      }
+
+      const onWeb = !isNativeAndroidTv();
+      const isIos = isIosDevice();
+      const locale = getDeviceLocale();
+      const caps = detectBrowserAudioCapabilities();
+      const availableStreams = explicitStream
+        ? [explicitStream]
+        : [...rawStreams].sort(
+            (a, b) =>
+              scoreStreamForPlayback(b, { onWeb, isIos, caps, playback, deviceLocale: locale }) -
+              scoreStreamForPlayback(a, { onWeb, isIos, caps, playback, deviceLocale: locale }),
+          );
+
+      const chosen = explicitStream ?? availableStreams[0];
+      if (!chosen) {
+        openTitleDetail(resolvedMeta);
+        return;
+      }
+
+      // Start playback immediately without blocking on credits; VideoPlayerModal fetches cast on pause if needed
+      const finalCast = resolvedMeta.id.startsWith('tt-')
+        ? (DEMO_CAST_BY_TITLE[resolvedMeta.id] ?? DEMO_CAST_BY_TITLE['tt-northbound'] ?? [])
+        : [];
+
+      const historyMatch =
+        resumeEntry ??
+        profileHistory.find(
+          (h) =>
+            (h.mediaId === resolvedMeta.id || (resolvedImdb && h.mediaId === resolvedImdb)) &&
+            (!ep || (h.season === ep.season && h.episode === ep.episode)),
+        );
+
+      startPlayback({
+        mediaId: resolvedMeta.id,
+        imdbId: resolvedImdb,
+        mediaType: resolvedMeta.type === 'series' ? 'series' : 'movie',
+        title: cleanName,
+        releaseYear: resolvedMeta.releaseInfo,
+        poster: resolvedMeta.poster,
+        backdrop: ep?.thumbnail || resolvedMeta.background || resolvedMeta.poster,
+        season: ep?.season ?? resumeEntry?.season,
+        episode: ep?.episode ?? resumeEntry?.episode,
+        episodeTitle: ep?.title ?? resumeEntry?.episodeTitle,
+        currentStream: chosen,
+        versions: availableStreams,
+        cast: finalCast,
+        initialPositionSec: historyMatch?.positionSec ?? 0,
+        isLive: false,
+        episodesList: epList.length > 0 ? epList : undefined,
+        currentEpisodeIndex: epList.length > 0 ? resolvedEpIdx : undefined,
+      });
+    } finally {
+      setResolvingPlaybackMsg(null);
+    }
+  };
+
+  // Filtered & Sorted Watchlist
+  const filteredWatchlist = useMemo(() => {
+    const base = watchlist.filter((item) => {
+      if (!filterItem(item)) return false;
+      if (wlTypeFilter === 'movie') return item.type === 'movie';
+      if (wlTypeFilter === 'series') return item.type === 'series';
+      if (wlTypeFilter === 'watched') return watchedIds.includes(item.id);
+      if (wlTypeFilter === 'unwatched') return !watchedIds.includes(item.id);
+      return true;
+    });
+    if (wlSort === 'alpha') {
+      return [...base].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    if (wlSort === 'rating') {
+      return [...base].sort(
+        (a, b) => (Number(b.imdbRating) || 0) - (Number(a.imdbRating) || 0),
+      );
+    }
+    if (wlSort === 'newest') {
+      return [...base].sort(
+        (a, b) =>
+          (parseInt((b.releaseInfo ?? '').slice(0, 4), 10) || 0) -
+          (parseInt((a.releaseInfo ?? '').slice(0, 4), 10) || 0),
+      );
+    }
+    return base;
+  }, [watchlist, wlTypeFilter, wlSort, watchedIds, controlCenter, isKidsProfile]);
+
+  if (selectedTitle) {
+    return (
+      <TitleDetailView
+        selectedTitle={selectedTitle}
+        addons={addons}
+        titleOptimizer={titleOptimizer}
+        playback={playback}
+        profileHistory={profileHistory}
+        watchlist={watchlist}
+        watchedIds={watchedIds}
+        onBack={() => openTitleDetail(null)}
+        onOpenTitle={(meta) => openTitleDetail(meta)}
+        onUpdateTitleMeta={(meta) => openTitleDetail(meta)}
+        onOpenActor={(id, name) => openActorProfile(id, name)}
+        onToggleWatchlist={(item) => toggleWatchlist(item)}
+        onToggleWatched={(id) => toggleWatched(id)}
+        onPlayTitle={handlePlayTitle}
+      />
+    );
+  }
+
+  const cardScale: CardScale = appearance.cardScale ?? 'md';
+  const cardStyle = appearance.cardStyle ?? 'poster';
+  const rowGap = appearance.rowGap ?? 'normal';
+  const layoutMode = appearance.layoutMode ?? 'row';
+  const showHero = appearance.showHero !== false && appearance.heroStyle !== 'hidden';
+  const showCw =
+    appearance.showContinueWatching !== false &&
+    profileHistory.length > 0 &&
+    !controlCenter.movies.hiddenRows.includes('Continue Watching');
+  const showSearchBar = appearance.showSearchBar !== false;
+  const showGenreBar = appearance.showGenreBar !== false && enabledGenreList.length > 0;
+  const showCardTitles = appearance.showCardTitles !== false;
+  const showMediaTypeBadge = appearance.showMediaTypeBadge !== false;
+  const showWatchlistRow = appearance.showWatchlistRow !== false;
+
+  const gapClass =
+    rowGap === 'tight' ? 'gap-2.5' : rowGap === 'spacious' ? 'gap-6' : 'gap-4';
+
+  const gridColsClass =
+    cardStyle === 'landscape'
+      ? cardScale === 'xs' || cardScale === 'sm'
+        ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
+        : cardScale === 'lg' || cardScale === 'xl'
+          ? 'grid-cols-1 sm:grid-cols-2'
+          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+      : cardScale === 'xs'
+        ? 'grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8'
+        : cardScale === 'sm' || appearance.posterDensity === 'compact'
+          ? 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6'
+          : cardScale === 'lg'
+            ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4'
+            : cardScale === 'xl' || appearance.posterDensity === 'large'
+              ? 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3'
+              : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5';
+
+  const rowCardWidthClass =
+    cardStyle === 'landscape'
+      ? cardScale === 'xs'
+        ? 'w-44 sm:w-48'
+        : cardScale === 'sm'
+          ? 'w-52 sm:w-56'
+          : cardScale === 'lg'
+            ? 'w-72 sm:w-80'
+            : cardScale === 'xl'
+              ? 'w-80 sm:w-96'
+              : 'w-60 sm:w-68'
+      : cardScale === 'xs'
+        ? 'w-28 sm:w-32'
+        : cardScale === 'sm'
+          ? 'w-32 sm:w-36'
+          : cardScale === 'lg'
+            ? 'w-44 sm:w-52'
+            : cardScale === 'xl'
+              ? 'w-52 sm:w-64'
+              : 'w-36 sm:w-44';
+
+  const heroMinHeightClass =
+    appearance.heroStyle === 'compact' || appearance.heroHeight === 'compact'
+      ? 'min-h-[54vh]'
+      : appearance.heroHeight === 'cinema'
+        ? 'min-h-[82vh]'
+        : 'min-h-[70vh] sm:min-h-[76vh]';
+
+  const resolveWatchTargetMeta = (item: WatchHistoryEntry): StremioMeta => {
+    for (const shelf of liveShelves) {
+      const hit = shelf.items.find((m) => m.id === item.mediaId);
+      if (hit) return hit;
+    }
+    const demoHit = DEMO_CATALOG.find((c) => c.id === item.mediaId);
+    if (demoHit) return demoHit;
+    return {
+      id: item.mediaId,
+      type: item.mediaType === 'series' ? 'series' : 'movie',
+      name: item.title,
+      poster: item.poster,
+      background: item.backdrop || item.poster,
+    };
+  };
+
+  /** Renders catalog items split into Movies and TV Series sub-rows when both exist. */
+  const renderCatalogItemsGrouped = (items: StremioMetaPreview[], keyPrefix: string) => {
+    const movies = items.filter((item) => item.type === 'movie');
+    const series = items.filter((item) => item.type !== 'movie');
+    const gridClass =
+      layoutMode === 'row'
+        ? `flex ${gapClass} overflow-x-auto pb-3`
+        : `grid ${gapClass} ${gridColsClass}`;
+
+    if (movies.length === 0 || series.length === 0) {
+      return (
+        <div className={gridClass}>
+          {items.map((item) => renderMediaCard(item, keyPrefix))}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            <span>Movies</span>
+            <span className="rounded-full bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-500">
+              {movies.length}
+            </span>
+          </div>
+          <div className={gridClass}>
+            {movies.map((item) => renderMediaCard(item, `${keyPrefix}-movie`))}
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            <span>TV Series</span>
+            <span className="rounded-full bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-500">
+              {series.length}
+            </span>
+          </div>
+          <div className={gridClass}>
+            {series.map((item) => renderMediaCard(item, `${keyPrefix}-series`))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderMediaCard = (item: StremioMetaPreview, keyPrefix: string) => {
+    const clean = optimizeTitle(item.name, titleOptimizer).cleanTitle;
+    const saved = watchlist.some((w) => w.id === item.id);
+    const thumbUrl =
+      cardStyle === 'landscape' ? item.background || item.poster : item.poster || item.background;
+
+    return (
+      <div
+        key={`${keyPrefix}-${item.id}`}
+        className={`tv-panel group relative flex shrink-0 flex-col overflow-hidden rounded-2xl transition duration-200 hover:-translate-y-0.5 hover:border-white/40 ${
+          layoutMode === 'row' ? rowCardWidthClass : ''
+        }`}
+      >
+        <button
+          type="button"
+          data-focusable="true"
+          onClick={() => openTitleDetail(item)}
+          className="flex flex-1 flex-col text-left"
+        >
+          <div
+            className={`relative w-full overflow-hidden bg-zinc-900 ${
+              cardStyle === 'landscape' ? 'aspect-video' : 'aspect-[2/3]'
+            }`}
+          >
+            {thumbUrl ? (
+              <img
+                src={thumbUrl}
+                alt={clean}
+                className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-zinc-600">
+                <Film className="h-8 w-8" />
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-80" />
+
+            {showMediaTypeBadge && (
+              <span className="absolute left-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-200">
+                {formatMediaTypeLabel(item.type)}
+              </span>
+            )}
+            {appearance.showRatings && item.imdbRating && (
+              <span className="absolute right-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold accent-text">
+                ★ {item.imdbRating}
+              </span>
+            )}
+          </div>
+
+          {showCardTitles && (
+            <div className="p-2.5 sm:p-3">
+              <div className="truncate text-sm font-semibold text-white">{clean}</div>
+              <div className="mt-0.5 truncate text-xs text-zinc-400">
+                {appearance.showReleaseYear ? `${item.releaseInfo ?? '—'} · ` : ''}
+                {formatMediaTypeLabel(item.type)}
+              </div>
+            </div>
+          )}
+        </button>
+
+        {/* Subtle Hover Quick Actions: Instant Autoplay + Watchlist Toggle */}
+        <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+          <button
+            type="button"
+            title={`Play ${clean}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handlePlayTitle(item);
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-full accent-bg shadow-lg transition hover:scale-105"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+          </button>
+          <button
+            type="button"
+            title={saved ? 'Remove from Watchlist' : 'Add to Watchlist'}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleWatchlist(item);
+            }}
+            className={`flex h-8 w-8 items-center justify-center rounded-full border shadow-lg transition ${
+              saved
+                ? 'border-white/50 bg-white text-black'
+                : 'border-white/20 bg-black/80 text-white hover:bg-black'
+            }`}
+          >
+            <Bookmark className={`h-3.5 w-3.5 ${saved ? 'fill-current' : ''}`} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const featured = heroItems[heroIndex % Math.max(1, heroItems.length)] ?? DEMO_CATALOG[0];
+  const featuredSaved = featured ? watchlist.some((w) => w.id === featured.id) : false;
+  const featuredCleanTitle = featured ? optimizeTitle(featured.name, titleOptimizer).cleanTitle : '';
+  const featuredMetaParts = featured
+    ? [
+        formatMediaTypeLabel(featured.type),
+        ...(featured.genres?.slice(0, 1) ?? []),
+        featured.runtime,
+        featured.releaseInfo,
+      ].filter((p): p is string => Boolean(p && p.trim()))
+    : [];
+
+  const heroSectionEl =
+    showHero && featured ? (
+      <section
+        key="hero"
+        onMouseEnter={() => setHeroPaused(true)}
+        onMouseLeave={() => setHeroPaused(false)}
+        className={`relative w-full overflow-hidden bg-[#09090b] ${heroMinHeightClass}`}
+      >
+        {(featured.background || featured.poster) && (
+          <img
+            src={featured.background || featured.poster}
+            alt={featuredCleanTitle}
+            className="absolute inset-0 h-full w-full object-cover object-center sm:object-[65%_20%] opacity-100 brightness-[1.12] contrast-[1.03] saturate-[1.06] transition-all duration-700"
+          />
+        )}
+        {/* Brighter directional contrast scrims keeping artwork vivid while text stays crisp */}
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#09090b]/80 via-[#09090b]/32 via-40% to-transparent" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#09090b] via-[#09090b]/8 to-transparent" />
+
+        <div
+          className={`relative z-10 flex ${heroMinHeightClass} flex-col justify-end px-5 pb-12 pt-24 sm:px-10 md:pl-24 md:pr-14`}
+        >
+          <div className="max-w-xl">
+            {featured.logo && failedLogoId !== featured.id ? (
+              <img
+                src={featured.logo}
+                alt={featuredCleanTitle}
+                onError={() => setFailedLogoId(featured.id)}
+                className="mb-3 max-h-20 w-auto max-w-[min(420px,78vw)] object-contain object-left drop-shadow-[0_6px_24px_rgba(0,0,0,0.85)] sm:max-h-24"
+              />
+            ) : (
+              <h1 className="text-4xl font-black tracking-tight text-white drop-shadow-[0_4px_20px_rgba(0,0,0,0.85)] sm:text-5xl lg:text-6xl">
+                {featuredCleanTitle}
+              </h1>
+            )}
+
+            {featuredMetaParts.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm font-semibold text-zinc-100">
+                {featuredMetaParts.map((part, i) => (
+                  <React.Fragment key={`${part}-${i}`}>
+                    {i > 0 && <span className="text-zinc-400">&bull;</span>}
+                    <span>{part}</span>
+                  </React.Fragment>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-wrap items-center gap-2.5">
+              <span className="rounded-md border border-white/25 bg-black/35 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-zinc-100 backdrop-blur-sm">
+                {featured.certification || formatMediaTypeLabel(featured.type).toUpperCase()}
+              </span>
+              {featured.imdbRating && (
+                <>
+                  <span className="text-zinc-400">&bull;</span>
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="rounded bg-[#f5c518] px-1.5 py-0.5 text-[10px] font-black tracking-tight text-black">
+                      IMDb
+                    </span>
+                    <span className="text-sm font-bold text-[#f5c518]">
+                      {featured.imdbRating}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {featured.description && (
+              <p className="mt-3.5 line-clamp-3 max-w-lg text-sm leading-relaxed text-zinc-200/95 drop-shadow sm:text-[15px]">
+                {featured.description}
+              </p>
+            )}
+
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => openTitleDetail(featured)}
+                className="inline-flex items-center justify-center rounded-full bg-white px-7 py-3 text-sm font-bold text-zinc-950 shadow-xl transition hover:bg-zinc-200"
+              >
+                View Details
+              </button>
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => void handlePlayTitle(featured)}
+                className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/12 px-5 py-3 text-sm font-bold text-white backdrop-blur-md transition hover:bg-white/20"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>Play Now</span>
+              </button>
+              <button
+                type="button"
+                data-focusable="true"
+                title={featuredSaved ? 'Remove from Watchlist' : 'Add to Watchlist'}
+                aria-label={featuredSaved ? 'Remove from Watchlist' : 'Add to Watchlist'}
+                onClick={() => toggleWatchlist(featured)}
+                className={`flex h-11 w-11 items-center justify-center rounded-full border backdrop-blur-md transition ${
+                  featuredSaved
+                    ? 'accent-bg border-transparent shadow-lg'
+                    : 'border-white/20 bg-black/40 text-white hover:bg-white/20'
+                }`}
+              >
+                <Bookmark className={`h-4 w-4 ${featuredSaved ? 'fill-current' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom-Right Nuvio Carousel Pagination Dots */}
+          {heroItems.length > 1 && (
+            <div className="mt-6 flex items-center justify-end gap-2 sm:absolute sm:bottom-9 sm:right-10 sm:mt-0">
+              <div className="flex items-center gap-1.5">
+                {heroItems.map((hItem, idx) => (
+                  <button
+                    key={hItem.id}
+                    type="button"
+                    aria-label={`Show featured slide ${idx + 1}`}
+                    onClick={() => setHeroIndex(idx)}
+                    className={`h-2 rounded-full transition-all ${
+                      idx === heroIndex
+                        ? 'w-7 bg-white shadow'
+                        : 'w-2 bg-white/40 hover:bg-white/75'
+                    }`}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                data-focusable="true"
+                aria-label="Previous featured title"
+                onClick={() =>
+                  setHeroIndex((idx) => (idx - 1 + heroItems.length) % heroItems.length)
+                }
+                className="ml-1 hidden rounded-full border border-white/15 bg-black/45 p-1.5 text-zinc-200 backdrop-blur-sm hover:bg-white/20 sm:inline-flex"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-focusable="true"
+                aria-label="Next featured title"
+                onClick={() => setHeroIndex((idx) => (idx + 1) % heroItems.length)}
+                className="hidden rounded-full border border-white/15 bg-black/45 p-1.5 text-zinc-200 backdrop-blur-sm hover:bg-white/20 sm:inline-flex"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    ) : null;
+
+  const continueSectionEl = showCw ? (
+    <section key="continue_watching">
+      <h2 className="mb-3 text-base font-semibold text-white">Continue Watching</h2>
+      <div className="flex gap-4 overflow-x-auto pb-2 sm:grid sm:grid-cols-2 sm:overflow-visible lg:grid-cols-4">
+        {profileHistory.map((item) => {
+          const pct =
+            item.durationSec > 0
+              ? Math.min(100, Math.round((item.positionSec / item.durationSec) * 100))
+              : 15;
+          const thumb = item.backdrop || item.poster;
+          const target = resolveWatchTargetMeta(item);
+          return (
+            <div
+              key={`${item.mediaId}-${item.season ?? 0}-${item.episode ?? 0}`}
+              className="tv-panel group relative w-64 shrink-0 overflow-hidden rounded-2xl transition hover:-translate-y-0.5 hover:border-white/40 sm:w-auto"
+            >
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  if (playback.autoPlayBestStream !== false) {
+                    void handlePlayTitle(target, undefined, 0, item);
+                  } else {
+                    openTitleDetail(target);
+                  }
+                }}
+                className="w-full text-left"
+              >
+                <div className="relative aspect-video w-full overflow-hidden bg-zinc-900">
+                  {thumb ? (
+                    <img
+                      src={thumb}
+                      alt={item.title}
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-zinc-800 to-zinc-950 text-zinc-500">
+                      <Film className="h-7 w-7" />
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
+                  {item.season !== undefined && item.episode !== undefined && (
+                    <span className="absolute left-2.5 top-2.5 rounded-md bg-black/75 px-2 py-0.5 text-[10px] font-bold text-white">
+                      S{String(item.season).padStart(2, '0')}E{String(item.episode).padStart(2, '0')}
+                    </span>
+                  )}
+                  <span className="absolute bottom-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full accent-bg shadow">
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                  </span>
+                </div>
+                <div className="p-3">
+                  <div className="truncate text-sm font-semibold text-white">{item.title}</div>
+                  <div className="mt-0.5 truncate text-xs text-zinc-400">
+                    {item.episodeTitle
+                      ? `S${item.season ?? 1}E${item.episode ?? 1} · ${item.episodeTitle}`
+                      : `Resume · ${pct}%`}
+                  </div>
+                  <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      style={{ width: `${pct}%`, backgroundColor: 'var(--accent)' }}
+                      className="h-full transition-all"
+                    />
+                  </div>
+                </div>
+              </button>
+              <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
+                <button
+                  type="button"
+                  title="Title Details & Episodes"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openTitleDetail(target);
+                  }}
+                  className="rounded-full bg-black/70 p-1 text-zinc-300 hover:bg-black hover:text-white"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Remove from Continue Watching"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeWatchProgress(item.mediaId, item.season, item.episode);
+                  }}
+                  className="rounded-full bg-black/70 p-1 text-zinc-300 hover:bg-black hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  ) : null;
+
+  const baseOrder = appearance.homeSectionOrder ?? ['hero', 'continue_watching'];
+  const showFullBleedTopHero =
+    libraryTab === 'discover' &&
+    Boolean(heroSectionEl) &&
+    !librarySearchOpen &&
+    !searchQuery.trim() &&
+    activeGenreId === 'all' &&
+    baseOrder[0] !== 'continue_watching';
+
+  const orderedContentBlocks: React.ReactNode[] = [];
+  for (const key of baseOrder) {
+    if (key === 'hero' && heroSectionEl && !showFullBleedTopHero) {
+      orderedContentBlocks.push(heroSectionEl);
+    }
+    if (key === 'continue_watching' && continueSectionEl) {
+      orderedContentBlocks.push(continueSectionEl);
+    }
+  }
+  if (!baseOrder.includes('continue_watching') && continueSectionEl) {
+    orderedContentBlocks.push(continueSectionEl);
+  }
+
+  const activeCategoryObj = activeGenreId !== 'all' ? getGenreCategoryById(activeGenreId) : undefined;
+  const searchActive = librarySearchOpen || searchQuery.trim().length > 0;
+
+  return (
+    <div className="pb-16">
+      {/* Floating Glass Search Overlay (opened via Left Rail Search icon or active query) */}
+      {searchActive && (
+        <div className="sticky top-14 z-20 mx-auto max-w-2xl px-4 pt-3 sm:px-6 md:top-4 md:pl-[92px]">
+          <div className="tv-glass flex items-center gap-2 rounded-full border border-white/20 px-4 py-2.5 shadow-2xl">
+            <Search className="h-4 w-4 shrink-0 text-zinc-300" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search catalogs, genres..."
+              className="w-full bg-transparent text-sm text-white placeholder:text-zinc-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              aria-label="Close search"
+              onClick={() => {
+                setSearchQuery('');
+                setLibrarySearchOpen(false);
+              }}
+              className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Bleed Nuvio Hero when Discover Top Hero is active */}
+      {showFullBleedTopHero && heroSectionEl}
+
+      <div
+        className={`mx-auto max-w-[1600px] space-y-6 px-4 sm:px-8 md:pl-[92px] md:pr-10 ${
+          showFullBleedTopHero ? 'pt-6' : searchActive ? 'pt-6' : 'pt-16'
+        }`}
+      >
+        {/* Subtle Library Utility Bar (Search Pill / Genre Quick Action / Customize View) */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {showSearchBar && !searchActive ? (
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => setLibrarySearchOpen(true)}
+              className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/75 px-4 py-2 text-xs font-medium text-zinc-300 transition hover:border-white/30 hover:text-white"
+            >
+              <Search className="h-3.5 w-3.5 text-zinc-400" />
+              <span>Search catalogs, genres...</span>
+            </button>
+          ) : (
+            <div />
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isActualKidsProfile ? (
+              <div className="inline-flex items-center gap-2 rounded-full border border-sky-400/30 bg-sky-500/15 px-3.5 py-1.5 text-xs font-semibold text-sky-200">
+                <ShieldAlert className="h-3.5 w-3.5" />
+                Kids Profile Safe
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => {
+                  setKidsModeOverride(!kidsModeOverride);
+                  setActiveGenreId('all');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                  kidsModeOverride
+                    ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                    : 'border-white/10 bg-zinc-900/80 text-zinc-300 hover:border-white/30 hover:text-white'
+                }`}
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                <span>Kids Mode: {kidsModeOverride ? 'On' : 'Off'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => setShowQuickCustomize((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium transition ${
+                showQuickCustomize
+                  ? 'border-white/40 bg-white/15 text-white'
+                  : 'border-white/10 bg-zinc-900/80 text-zinc-300 hover:border-white/30 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Customize View</span>
+            </button>
+          </div>
+        </div>
+
+      {/* Matching Genre Pills when typing a genre in search */}
+      {matchingSearchGenres.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-zinc-400">Matching genres:</span>
+          {matchingSearchGenres.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => {
+                setLibraryTab('discover');
+                setActiveGenreId(g.id);
+                setGenreMediaFilter('all');
+                setSearchQuery('');
+                setLibrarySearchOpen(false);
+              }}
+              className="rounded-full border border-white/20 bg-white/10 px-3 py-1 font-semibold text-white hover:bg-white hover:text-black"
+            >
+              {g.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Nuvio-Style Inline Quick Customize Popover */}
+      {showQuickCustomize && (
+        <div className="tv-panel rounded-2xl p-4 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-white">Library Layout &amp; Scaling</span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className="text-xs font-semibold accent-text hover:underline"
+            >
+              All Appearance &amp; Category Settings &rarr;
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <div className="mb-1.5 text-[11px] text-zinc-400">Poster Scale</div>
+              <div className="flex gap-1">
+                {(['xs', 'sm', 'md', 'lg', 'xl'] as CardScale[]).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setAppearance({ ...appearance, cardScale: sz })}
+                    className={`flex-1 rounded-lg py-1.5 font-bold uppercase ${
+                      cardScale === sz ? 'accent-bg' : 'bg-white/5 text-zinc-300'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] text-zinc-400">Layout &amp; Card Style</div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAppearance({
+                      ...appearance,
+                      layoutMode: layoutMode === 'row' ? 'grid' : 'row',
+                    })
+                  }
+                  className="flex-1 rounded-lg bg-white/10 py-1.5 font-semibold text-white"
+                >
+                  {layoutMode === 'row' ? 'Rows' : 'Grid'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAppearance({
+                      ...appearance,
+                      cardStyle: cardStyle === 'poster' ? 'landscape' : 'poster',
+                    })
+                  }
+                  className="flex-1 rounded-lg bg-white/10 py-1.5 font-semibold text-white"
+                >
+                  {cardStyle === 'poster' ? 'Poster 2:3' : 'Wide 16:9'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] text-zinc-400">Hero Source</div>
+              <select
+                value={appearance.heroSource ?? 'popular_mixed'}
+                onChange={(e) =>
+                  setAppearance({
+                    ...appearance,
+                    heroSource: e.target.value as HeroSourceMode,
+                  })
+                }
+                className="w-full rounded-lg border border-white/15 bg-zinc-950 px-2.5 py-1.5 text-white"
+              >
+                <option value="popular_mixed">Popular Movies &amp; TV</option>
+                <option value="popular_movies">Popular Movies</option>
+                <option value="popular_series">Popular TV Series</option>
+                <option value="watchlist">My Watchlist</option>
+                <option value="custom_catalog">Custom Catalog Shelf</option>
+              </select>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] text-zinc-400">Hero Cycle Interval</div>
+              <select
+                value={String(heroCycleSec)}
+                onChange={(e) =>
+                  setAppearance({ ...appearance, heroCycleSec: Number(e.target.value) })
+                }
+                className="w-full rounded-lg border border-white/15 bg-zinc-950 px-2.5 py-1.5 text-white"
+              >
+                <option value="0">Manual Only</option>
+                <option value="6">Every 6s</option>
+                <option value="8">Every 8s</option>
+                <option value="12">Every 12s</option>
+                <option value="18">Every 18s</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Discover Tab */}
+      {libraryTab === 'discover' && (
+        <>
+          {orderedContentBlocks}
+
+          {/* Toggleable Content Filter Categories Bar */}
+          {showGenreBar && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex max-w-full gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setActiveGenreId('all')}
+                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                    activeGenreId === 'all'
+                      ? 'accent-bg'
+                      : 'border border-white/10 bg-zinc-900/70 text-zinc-300 hover:bg-white/10'
+                  }`}
+                >
+                  All Catalogs
+                </button>
+                {enabledGenreList.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => {
+                      setActiveGenreId(cat.id);
+                      setGenreMediaFilter('all');
+                    }}
+                    className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                      activeGenreId === cat.id
+                        ? 'accent-bg'
+                        : 'border border-white/10 bg-zinc-900/70 text-zinc-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Active Category Showcase */}
+          {activeCategoryObj && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-lg font-bold text-white">{activeCategoryObj.label}</h2>
+                  {!discoverConfigured && (
+                    <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                      Local Shelf Filter (add TMDB key for full Discover)
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'movie', label: 'Movies' },
+                      { id: 'series', label: 'TV Series' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setGenreMediaFilter(f.id)}
+                      className={`rounded-full px-3 py-1 font-semibold ${
+                        genreMediaFilter === f.id
+                          ? 'bg-white text-black'
+                          : 'bg-white/10 text-zinc-300 hover:bg-white/15'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {loadingDiscover ? (
+                <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-zinc-900/50 p-6 text-xs text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Loading {activeCategoryObj.label} titles...</span>
+                </div>
+              ) : activeGenreItems.length === 0 ? (
+                <div className="rounded-2xl border border-white/10 bg-zinc-900/50 p-6 text-xs text-zinc-400">
+                  No titles matched {activeCategoryObj.label} yet.
+                </div>
+              ) : (
+                <div className={`grid ${gapClass} ${gridColsClass}`}>
+                  {activeGenreItems.map((item) => renderMediaCard(item, `cat-${activeGenreId}`))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TMDB Popular Movies / TV Shows (extra catalog source beside addons) */}
+          {activeGenreId === 'all' &&
+            [
+              { id: 'popular-movies', title: 'Popular Movies', items: popularMovies },
+              { id: 'popular-tv', title: 'Popular TV Shows', items: popularSeries },
+            ]
+              .filter((row) => row.items.length > 0)
+              .map((row) => (
+                <section key={row.id}>
+                  <div className="mb-3 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base font-semibold text-white">{row.title}</h2>
+                      <span className="text-xs text-zinc-500">TMDB</span>
+                    </div>
+                  </div>
+                  <div
+                    className={
+                      layoutMode === 'row'
+                        ? `flex ${gapClass} overflow-x-auto pb-3`
+                        : `grid ${gapClass} ${gridColsClass}`
+                    }
+                  >
+                    {row.items
+                      .filter(filterItem)
+                      .map((item) => renderMediaCard(item, row.id))}
+                  </div>
+                </section>
+              ))}
+
+          {/* Optional Watchlist Shelf in Discover */}
+          {showWatchlistRow && watchlist.length > 0 && activeGenreId === 'all' && (
+            <section>
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-semibold text-white">Watchlist</h2>
+                  <span className="text-xs text-zinc-500">{watchlist.length} saved</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLibraryTab('watchlist')}
+                  className="text-xs font-semibold accent-text hover:underline"
+                >
+                  Filter &amp; Manage &rarr;
+                </button>
+              </div>
+              <div
+                className={
+                  layoutMode === 'row'
+                    ? `flex ${gapClass} overflow-x-auto pb-3`
+                    : `grid ${gapClass} ${gridColsClass}`
+                }
+              >
+                {watchlist.filter(filterItem).map((item) => renderMediaCard(item, 'wl-row'))}
+              </div>
+            </section>
+          )}
+
+          {/* Streaming Service Catalog Shelves (TMDB watch providers) */}
+          {activeGenreId === 'all' && !isKidsProfile && (
+            loadingStreaming && streamingShelves.length === 0 ? (
+              <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-zinc-900/40 p-4 text-xs text-zinc-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading streaming service catalogs...</span>
+              </div>
+            ) : displayedStreamingShelves.length > 0 ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-white">Streaming Services</h2>
+                    <p className="text-[11px] text-zinc-500">
+                      Popular movies &amp; series available on your selected services (
+                      {streamingServiceRegion})
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setActiveTab('settings')}
+                    className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+                  >
+                    Manage Services
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+                  {displayedStreamingShelves.map((shelf) => {
+                    const open = isStreamingCatalogOpen(shelf.serviceId);
+                    const pinned = alwaysOpenStreamingIds.has(shelf.serviceId);
+                    return (
+                      <button
+                        key={`streaming-tile-${shelf.serviceId}`}
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => toggleStreamingCatalogOpen(shelf.serviceId)}
+                        title={pinned ? 'Always open (unpin in Settings)' : open ? 'Hide catalog' : 'Open catalog'}
+                        className={`group relative flex h-28 flex-col justify-between overflow-hidden rounded-2xl border p-3.5 text-left transition ${
+                          open
+                            ? 'border-white/40 bg-white/[0.07]'
+                            : 'border-white/10 bg-zinc-950/70 hover:border-white/30 hover:bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className="pointer-events-none absolute -bottom-5 -right-1 text-6xl font-black leading-none opacity-10"
+                          style={{ color: shelf.color }}
+                        >
+                          {catalogInitials(shelf.name)}
+                        </span>
+                        <span className="relative flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: shelf.color }}
+                          />
+                          {pinned ? 'Pinned' : open ? 'Open' : 'Streaming'}
+                        </span>
+                        <span className="relative text-sm font-bold leading-tight text-white">
+                          {shelf.name}
+                        </span>
+                        <span className="relative text-[10px] text-zinc-500">
+                          {shelf.items.length} titles · {open ? 'Hide' : 'Browse'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {displayedStreamingShelves
+                  .filter((shelf) => isStreamingCatalogOpen(shelf.serviceId))
+                  .map((shelf) => {
+                    const pinned = alwaysOpenStreamingIds.has(shelf.serviceId);
+                    return (
+                      <section key={`streaming-open-${shelf.serviceId}`} className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className="h-3 w-3 rounded-full ring-2 ring-white/10"
+                              style={{ backgroundColor: shelf.color }}
+                            />
+                            <h3 className="text-base font-semibold text-white">{shelf.name}</h3>
+                            <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[10px] font-medium text-zinc-300">
+                              Streaming Catalog
+                            </span>
+                            {pinned && (
+                              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                                Always open
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-zinc-500">{shelf.items.length} titles</span>
+                            {!pinned && (
+                              <button
+                                type="button"
+                                data-focusable="true"
+                                onClick={() => toggleStreamingCatalogOpen(shelf.serviceId)}
+                                className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+                              >
+                                Collapse
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {renderCatalogItemsGrouped(shelf.items, `stream-${shelf.serviceId}`)}
+                        {shelf.hasMore && (
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={loadingMoreCatalogId === `stream-${shelf.serviceId}`}
+                            onClick={() =>
+                              void loadStreamingCatalogPages(
+                                shelf.serviceId,
+                                (streamingMorePages[shelf.serviceId] ?? 1) + 1,
+                              )
+                            }
+                            className="rounded-full border border-white/10 bg-white/5 px-4 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                          >
+                            {loadingMoreCatalogId === `stream-${shelf.serviceId}`
+                              ? 'Loading more...'
+                              : 'Load more titles'}
+                          </button>
+                        )}
+                      </section>
+                    );
+                  })}
+              </div>
+            ) : null
+          )}
+
+          {/* Studio Catalog Shelves (TMDB companies/networks) */}
+          {activeGenreId === 'all' && (
+            loadingStudios && studioShelves.length === 0 ? (
+              <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-zinc-900/40 p-4 text-xs text-zinc-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading studio catalogs...</span>
+              </div>
+            ) : displayedStudioShelves.length > 0 ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-white">Studios</h2>
+                    <p className="text-[11px] text-zinc-500">
+                      Popular films &amp; series from Marvel, DC, Studio Ghibli and more
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setActiveTab('settings')}
+                    className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+                  >
+                    Manage Studios
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                  {displayedStudioShelves.map((shelf) => {
+                    const open = isStudioCatalogOpen(shelf.studioId);
+                    const pinned = alwaysOpenStudioIds.has(shelf.studioId);
+                    return (
+                      <button
+                        key={`studio-tile-${shelf.studioId}`}
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => toggleStudioCatalogOpen(shelf.studioId)}
+                        title={pinned ? 'Always open (unpin in Settings)' : open ? 'Hide catalog' : 'Open catalog'}
+                        className={`group relative flex h-28 flex-col justify-between overflow-hidden rounded-2xl border p-3.5 text-left transition ${
+                          open
+                            ? 'border-white/40 bg-white/[0.07]'
+                            : 'border-white/10 bg-zinc-950/70 hover:border-white/30 hover:bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className="pointer-events-none absolute -bottom-5 -right-1 text-6xl font-black leading-none opacity-10"
+                          style={{ color: shelf.color }}
+                        >
+                          {catalogInitials(shelf.name)}
+                        </span>
+                        <span className="relative flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: shelf.color }}
+                          />
+                          {pinned ? 'Pinned' : open ? 'Open' : 'Studio'}
+                        </span>
+                        <span className="relative text-sm font-bold leading-tight text-white">
+                          {shelf.name}
+                        </span>
+                        <span className="relative text-[10px] text-zinc-500">
+                          {shelf.items.length} titles · {open ? 'Hide' : 'Browse'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {displayedStudioShelves
+                  .filter((shelf) => isStudioCatalogOpen(shelf.studioId))
+                  .map((shelf) => {
+                    const pinned = alwaysOpenStudioIds.has(shelf.studioId);
+                    return (
+                      <section key={`studio-open-${shelf.studioId}`} className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className="h-3 w-3 rounded-full ring-2 ring-white/10"
+                              style={{ backgroundColor: shelf.color }}
+                            />
+                            <h3 className="text-base font-semibold text-white">{shelf.name}</h3>
+                            <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[10px] font-medium text-zinc-300">
+                              Studio Catalog
+                            </span>
+                            {pinned && (
+                              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                                Always open
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-zinc-500">{shelf.items.length} titles</span>
+                            {!pinned && (
+                              <button
+                                type="button"
+                                data-focusable="true"
+                                onClick={() => toggleStudioCatalogOpen(shelf.studioId)}
+                                className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+                              >
+                                Collapse
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {renderCatalogItemsGrouped(shelf.items, `studio-${shelf.studioId}`)}
+                        {shelf.hasMore && (
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={loadingMoreCatalogId === `studio-${shelf.studioId}`}
+                            onClick={() =>
+                              void loadStudioCatalogPages(
+                                shelf.studioId,
+                                (studioMorePages[shelf.studioId] ?? 1) + 1,
+                              )
+                            }
+                            className="rounded-full border border-white/10 bg-white/5 px-4 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                          >
+                            {loadingMoreCatalogId === `studio-${shelf.studioId}`
+                              ? 'Loading more...'
+                              : 'Load more titles'}
+                          </button>
+                        )}
+                      </section>
+                    );
+                  })}
+              </div>
+            ) : null
+          )}
+
+          {/* Live Multi-Addon Catalog Shelves */}
+          {activeGenreId === 'all' &&
+            visibleShelves.map((shelf) => (
+              <section key={shelf.key}>
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <h2 className="text-base font-semibold text-white">{shelf.title}</h2>
+                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-zinc-300">
+                      {shelf.addonName}
+                    </span>
+                  </div>
+                  <span className="text-xs text-zinc-500">{shelf.items.length} titles</span>
+                </div>
+
+                <div
+                  className={
+                    layoutMode === 'row'
+                      ? `flex ${gapClass} overflow-x-auto pb-3`
+                      : `grid ${gapClass} ${gridColsClass}`
+                  }
+                >
+                  {shelf.items.map((item) => renderMediaCard(item, shelf.key))}
+                </div>
+              </section>
+            ))}
+        </>
+      )}
+
+      {/* Dedicated Filterable Watchlist View */}
+      {libraryTab === 'watchlist' && (
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-bold text-white">Watchlist</h1>
+              <p className="text-xs text-zinc-400">
+                Filter your saved Movies &amp; TV Series ({filteredWatchlist.length} shown)
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {filteredWatchlist.length > 0 && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    const pick =
+                      filteredWatchlist[Math.floor(Math.random() * filteredWatchlist.length)];
+                    if (pick) openTitleDetail(pick);
+                  }}
+                  className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-white/10 hover:text-white"
+                >
+                  🎲 Pick something
+                </button>
+              )}
+              {watchedIds.length > 0 && watchlist.some((w) => watchedIds.includes(w.id)) && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    for (const item of watchlist) {
+                      if (watchedIds.includes(item.id)) toggleWatchlist(item);
+                    }
+                  }}
+                  className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-white/10 hover:text-white"
+                >
+                  Remove watched
+                </button>
+              )}
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'movie', label: 'Movies' },
+                    { id: 'series', label: 'TV Series' },
+                    { id: 'unwatched', label: 'Unwatched' },
+                    { id: 'watched', label: 'Watched' },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setWlTypeFilter(chip.id)}
+                    className={`rounded-full px-3.5 py-1.5 font-semibold transition ${
+                      wlTypeFilter === chip.id
+                        ? 'accent-bg'
+                        : 'border border-white/10 bg-zinc-900/80 text-zinc-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={wlSort}
+                onChange={(e) =>
+                  setWlSort(e.target.value as 'recent' | 'alpha' | 'rating' | 'newest')
+                }
+                aria-label="Sort watchlist"
+                className="rounded-full border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200"
+              >
+                <option value="recent">Recently Added</option>
+                <option value="alpha">Title (A–Z)</option>
+                <option value="rating">Highest Rated</option>
+                <option value="newest">Newest Year</option>
+              </select>
+            </div>
+          </div>
+
+          {filteredWatchlist.length === 0 ? (
+            <div className="tv-panel rounded-3xl p-10 text-center">
+              <Bookmark className="mx-auto h-8 w-8 text-zinc-500" />
+              <div className="mt-3 text-sm font-semibold text-white">
+                {watchlist.length === 0
+                  ? 'Your Watchlist is empty'
+                  : 'No titles match this Watchlist filter'}
+              </div>
+              <p className="mt-1 text-xs text-zinc-400">
+                Click the bookmark icon on any Movie or TV Series to save it here.
+              </p>
+            </div>
+          ) : (
+            <div className={`grid ${gapClass} ${gridColsClass}`}>
+              {filteredWatchlist.map((item) => renderMediaCard(item, 'wl-grid'))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Autoplay Stream Resolving Indicator Pill */}
+      {resolvingPlaybackMsg && (
+        <div className="tv-glass fixed bottom-5 right-5 z-40 flex items-center gap-2.5 rounded-full border border-white/20 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl">
+          <Loader2 className="h-4 w-4 animate-spin accent-text" />
+          <span>{resolvingPlaybackMsg}</span>
+        </div>
+      )}
+      </div>
+    </div>
+  );
+};

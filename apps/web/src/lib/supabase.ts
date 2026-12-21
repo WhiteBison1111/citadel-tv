@@ -1,0 +1,432 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type {
+  AppearanceSettings,
+  CatalogPrefEntry,
+  ControlCenterConfig,
+  CustomCatalogConfig,
+  EpgSourceConfig,
+  InstalledAddon,
+  M3UPlaylistConfig,
+  PlaybackSettings,
+  SportKey,
+  StremioMetaPreview,
+  SubtitleStyleSettings,
+  TitleOptimizerConfig,
+  UserProfile,
+  WatchHistoryEntry,
+  WeTubeCardScale,
+  WeTubeChannelRef,
+  WeTubeLayoutMode,
+  WeTubePlaylistRef,
+} from '@normandy/shared';
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+export const supabase: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(supabaseUrl!, supabaseAnonKey!, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    })
+  : null;
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(id: string | null | undefined): boolean {
+  return Boolean(id && UUID_REGEX.test(id));
+}
+
+export interface CloudProfileSettingsPayload {
+  titleOptimizer: TitleOptimizerConfig;
+  controlCenter: ControlCenterConfig;
+  addons: InstalledAddon[];
+  playlists: M3UPlaylistConfig[];
+  epgSources?: EpgSourceConfig[];
+  favoriteChannels?: string[];
+  favoriteLiveGroups?: string[];
+  hiddenLiveGroups?: string[];
+  includePublicLiveTv?: boolean;
+  enabledPublicLivePresets?: string[];
+  wetubeSubscriptions?: WeTubeChannelRef[];
+  wetubePlaylists?: WeTubePlaylistRef[];
+  wetubeSponsorBlock?: boolean;
+  kidsModeOverride?: boolean;
+  wetubeKidsMode?: boolean;
+  wetubeAutoplayNext?: boolean;
+  wetubeCardScale?: WeTubeCardScale;
+  wetubeLayout?: WeTubeLayoutMode;
+  followedTeams: string[];
+  favoriteSports: SportKey[];
+  favoriteLeagues: string[];
+  appearance: AppearanceSettings;
+  playback: PlaybackSettings;
+  subtitleStyle: SubtitleStyleSettings;
+  catalogPrefs?: Record<string, CatalogPrefEntry>;
+  customCatalogs?: CustomCatalogConfig[];
+  watchlist?: StremioMetaPreview[];
+  watchedIds?: string[];
+  profileOrder?: string[];
+  includeFtaFallback: boolean;
+  autoProxyWebStreams: boolean;
+}
+
+export interface CloudAccountSnapshot {
+  profiles: UserProfile[];
+  settingsByProfileId: Record<string, Partial<CloudProfileSettingsPayload>>;
+  watchHistoryByProfileId: Record<string, WatchHistoryEntry[]>;
+}
+
+export async function sha256Pin(pin: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`normandy-pin:${pin}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function syncProfilesToCloud(
+  userId: string,
+  profiles: UserProfile[],
+): Promise<void> {
+  if (!supabase || !isValidUuid(userId)) return;
+  const rows = profiles
+    .filter((p) => isValidUuid(p.id))
+    .map((p) => ({
+      id: p.id,
+      user_id: userId,
+      name: p.name,
+      avatar_id: p.avatarId,
+      custom_avatar_url: p.customAvatarUrl ?? null,
+      profile_type: p.type,
+      pin_hash: p.pinHash ?? null,
+      has_pin: p.hasPin,
+      language: p.language,
+      max_rating: p.maxRating,
+      updated_at: new Date().toISOString(),
+    }));
+  if (rows.length === 0) return;
+  const { error } = await supabase.from('profiles').upsert(rows, { onConflict: 'id' });
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteProfileFromCloud(profileId: string): Promise<void> {
+  if (!supabase || !isValidUuid(profileId)) return;
+  const { error } = await supabase.from('profiles').delete().eq('id', profileId);
+  if (error) throw new Error(error.message);
+}
+
+export async function syncProfileSettingsToCloud(
+  profileId: string,
+  payload: CloudProfileSettingsPayload,
+): Promise<void> {
+  if (!supabase || !isValidUuid(profileId)) return;
+  const { error } = await supabase.from('profile_settings').upsert(
+    {
+      profile_id: profileId,
+      title_optimizer_json: payload.titleOptimizer,
+      control_center_json: payload.controlCenter,
+      addons_json: payload.addons,
+      playlists_json: payload.playlists,
+      followed_teams_json: payload.followedTeams,
+      // Legacy column kept empty on purpose: Debrid/BYOK credentials must stay device-local.
+      debrid_json: {},
+      appearance_json: payload.appearance,
+      playback_json: payload.playback,
+      subtitle_style_json: payload.subtitleStyle,
+      catalogs_json: {
+        prefs: payload.catalogPrefs ?? {},
+        customCatalogs: payload.customCatalogs ?? [],
+        watchlist: payload.watchlist ?? [],
+        watchedIds: payload.watchedIds ?? [],
+        profileOrder: payload.profileOrder ?? [],
+        favoriteSports: payload.favoriteSports ?? [],
+        favoriteLeagues: payload.favoriteLeagues ?? [],
+        includePublicLiveTv: payload.includePublicLiveTv,
+        enabledPublicLivePresets: payload.enabledPublicLivePresets,
+        wetubeSubscriptions: payload.wetubeSubscriptions,
+        wetubePlaylists: payload.wetubePlaylists,
+        wetubeSponsorBlock: payload.wetubeSponsorBlock,
+        kidsModeOverride: payload.kidsModeOverride,
+        wetubeKidsMode: payload.wetubeKidsMode,
+        wetubeAutoplayNext: payload.wetubeAutoplayNext,
+        wetubeCardScale: payload.wetubeCardScale,
+        wetubeLayout: payload.wetubeLayout,
+      },
+      include_fta_fallback: payload.includeFtaFallback,
+      auto_proxy_web_streams: payload.autoProxyWebStreams,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'profile_id' },
+  );
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteWatchHistoryFromCloud(
+  profileId: string,
+  mediaId: string,
+  season?: number,
+  episode?: number,
+): Promise<void> {
+  if (!supabase || !isValidUuid(profileId)) return;
+  let query = supabase
+    .from('watch_history')
+    .delete()
+    .eq('profile_id', profileId)
+    .eq('media_id', mediaId);
+  query = season !== undefined ? query.eq('season', season) : query.is('season', null);
+  query = episode !== undefined ? query.eq('episode', episode) : query.is('episode', null);
+  const { error } = await query;
+  if (error) throw new Error(error.message);
+}
+
+function toWatchHistoryRow(profileId: string, entry: WatchHistoryEntry) {
+  return {
+    profile_id: profileId,
+    media_id: entry.mediaId,
+    media_type: entry.mediaType,
+    title: entry.title,
+    poster: entry.poster ?? null,
+    backdrop: entry.backdrop ?? null,
+    season: entry.season ?? null,
+    episode: entry.episode ?? null,
+    episode_title: entry.episodeTitle ?? null,
+    position_sec: Math.round(entry.positionSec),
+    duration_sec: Math.round(entry.durationSec),
+    updated_at: entry.updatedAt,
+  };
+}
+
+export async function syncWatchHistoryToCloud(
+  profileId: string,
+  entry: WatchHistoryEntry,
+): Promise<void> {
+  if (!supabase || !isValidUuid(profileId)) return;
+  const { error } = await supabase
+    .from('watch_history')
+    .upsert(toWatchHistoryRow(profileId, entry), {
+      onConflict: 'profile_id,media_id,season,episode',
+    });
+  if (error) throw new Error(error.message);
+}
+
+export async function syncWatchHistoryBatchToCloud(
+  profileId: string,
+  entries: WatchHistoryEntry[],
+): Promise<void> {
+  if (!supabase || !isValidUuid(profileId) || entries.length === 0) return;
+  const chunkSize = 40;
+  for (let i = 0; i < entries.length; i += chunkSize) {
+    const chunk = entries.slice(i, i + chunkSize).map((e) => toWatchHistoryRow(profileId, e));
+    const { error } = await supabase.from('watch_history').upsert(chunk, {
+      onConflict: 'profile_id,media_id,season,episode',
+    });
+    if (error) throw new Error(error.message);
+  }
+}
+
+interface RawSettingsRow {
+  profile_id: string;
+  title_optimizer_json?: TitleOptimizerConfig | null;
+  control_center_json?: ControlCenterConfig | null;
+  addons_json?: InstalledAddon[] | null;
+  playlists_json?: M3UPlaylistConfig[] | null;
+  followed_teams_json?: string[] | null;
+  appearance_json?: AppearanceSettings | null;
+  playback_json?: PlaybackSettings | null;
+  subtitle_style_json?: SubtitleStyleSettings | null;
+  catalogs_json?: {
+    prefs?: Record<string, CatalogPrefEntry>;
+    customCatalogs?: CustomCatalogConfig[];
+    watchlist?: StremioMetaPreview[];
+    watchedIds?: string[];
+    profileOrder?: string[];
+    favoriteSports?: SportKey[];
+    favoriteLeagues?: string[];
+    includePublicLiveTv?: boolean;
+    enabledPublicLivePresets?: string[];
+    wetubeSubscriptions?: WeTubeChannelRef[];
+    wetubePlaylists?: WeTubePlaylistRef[];
+    wetubeSponsorBlock?: boolean;
+    kidsModeOverride?: boolean;
+    wetubeKidsMode?: boolean;
+    wetubeAutoplayNext?: boolean;
+    wetubeCardScale?: WeTubeCardScale;
+    wetubeLayout?: WeTubeLayoutMode;
+  } | null;
+  include_fta_fallback?: boolean | null;
+  auto_proxy_web_streams?: boolean | null;
+}
+
+function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayload> {
+  const result: Partial<CloudProfileSettingsPayload> = {};
+  if (row.title_optimizer_json && Object.keys(row.title_optimizer_json).length > 0) {
+    result.titleOptimizer = row.title_optimizer_json;
+  }
+  if (row.control_center_json && Object.keys(row.control_center_json).length > 0) {
+    result.controlCenter = row.control_center_json;
+  }
+  if (Array.isArray(row.addons_json)) {
+    result.addons = row.addons_json;
+  }
+  if (Array.isArray(row.playlists_json)) {
+    result.playlists = row.playlists_json;
+  }
+  if (Array.isArray(row.followed_teams_json)) {
+    result.followedTeams = row.followed_teams_json;
+  }
+  if (row.appearance_json && Object.keys(row.appearance_json).length > 0) {
+    result.appearance = row.appearance_json;
+  }
+  if (row.playback_json && Object.keys(row.playback_json).length > 0) {
+    result.playback = row.playback_json;
+  }
+  if (row.subtitle_style_json && Object.keys(row.subtitle_style_json).length > 0) {
+    result.subtitleStyle = row.subtitle_style_json;
+  }
+  if (row.catalogs_json) {
+    if (row.catalogs_json.prefs) result.catalogPrefs = row.catalogs_json.prefs;
+    if (Array.isArray(row.catalogs_json.customCatalogs)) {
+      result.customCatalogs = row.catalogs_json.customCatalogs;
+    }
+    if (Array.isArray(row.catalogs_json.watchlist)) {
+      result.watchlist = row.catalogs_json.watchlist;
+    }
+    if (Array.isArray(row.catalogs_json.watchedIds)) {
+      result.watchedIds = row.catalogs_json.watchedIds;
+    }
+    if (Array.isArray(row.catalogs_json.profileOrder)) {
+      result.profileOrder = row.catalogs_json.profileOrder;
+    }
+    if (Array.isArray(row.catalogs_json.favoriteSports)) {
+      result.favoriteSports = row.catalogs_json.favoriteSports;
+    }
+    if (Array.isArray(row.catalogs_json.favoriteLeagues)) {
+      result.favoriteLeagues = row.catalogs_json.favoriteLeagues;
+    }
+    if (typeof row.catalogs_json.includePublicLiveTv === 'boolean') {
+      result.includePublicLiveTv = row.catalogs_json.includePublicLiveTv;
+    }
+    if (Array.isArray(row.catalogs_json.enabledPublicLivePresets)) {
+      result.enabledPublicLivePresets = row.catalogs_json.enabledPublicLivePresets;
+    }
+    if (Array.isArray(row.catalogs_json.wetubeSubscriptions)) {
+      result.wetubeSubscriptions = row.catalogs_json.wetubeSubscriptions;
+    }
+    if (Array.isArray(row.catalogs_json.wetubePlaylists)) {
+      result.wetubePlaylists = row.catalogs_json.wetubePlaylists;
+    }
+    if (typeof row.catalogs_json.wetubeSponsorBlock === 'boolean') {
+      result.wetubeSponsorBlock = row.catalogs_json.wetubeSponsorBlock;
+    }
+    if (typeof row.catalogs_json.kidsModeOverride === 'boolean') {
+      result.kidsModeOverride = row.catalogs_json.kidsModeOverride;
+    }
+    if (typeof row.catalogs_json.wetubeKidsMode === 'boolean') {
+      result.wetubeKidsMode = row.catalogs_json.wetubeKidsMode;
+    }
+    if (typeof row.catalogs_json.wetubeAutoplayNext === 'boolean') {
+      result.wetubeAutoplayNext = row.catalogs_json.wetubeAutoplayNext;
+    }
+    if (row.catalogs_json.wetubeCardScale) {
+      result.wetubeCardScale = row.catalogs_json.wetubeCardScale;
+    }
+    if (row.catalogs_json.wetubeLayout) {
+      result.wetubeLayout = row.catalogs_json.wetubeLayout;
+    }
+  }
+  if (typeof row.include_fta_fallback === 'boolean') {
+    result.includeFtaFallback = row.include_fta_fallback;
+  }
+  if (typeof row.auto_proxy_web_streams === 'boolean') {
+    result.autoProxyWebStreams = row.auto_proxy_web_streams;
+  }
+  return result;
+}
+
+export async function pullSingleProfileSettings(
+  profileId: string,
+): Promise<Partial<CloudProfileSettingsPayload> | null> {
+  if (!supabase || !isValidUuid(profileId)) return null;
+  const { data, error } = await supabase
+    .from('profile_settings')
+    .select('*')
+    .eq('profile_id', profileId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? mapSettingsRow(data as RawSettingsRow) : null;
+}
+
+export async function pullCloudAccountState(userId: string): Promise<CloudAccountSnapshot> {
+  if (!supabase || !isValidUuid(userId)) {
+    return { profiles: [], settingsByProfileId: {}, watchHistoryByProfileId: {} };
+  }
+
+  const { data: profileRows, error: profErr } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: true });
+  if (profErr) throw new Error(profErr.message);
+
+  const profiles: UserProfile[] = (profileRows ?? []).map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    avatarId: String(row.avatar_id || 'popcorn'),
+    customAvatarUrl: row.custom_avatar_url ? String(row.custom_avatar_url) : undefined,
+    type: row.profile_type === 'kids' ? 'kids' : 'normal',
+    pinHash: row.pin_hash ? String(row.pin_hash) : undefined,
+    hasPin: Boolean(row.has_pin),
+    language: String(row.language || 'system'),
+    maxRating: String(row.max_rating || 'NC-17'),
+  }));
+
+  if (profiles.length === 0) {
+    return { profiles: [], settingsByProfileId: {}, watchHistoryByProfileId: {} };
+  }
+
+  const profileIds = profiles.map((p) => p.id);
+
+  const [{ data: settingsRows, error: setErr }, { data: historyRows, error: histErr }] =
+    await Promise.all([
+      supabase.from('profile_settings').select('*').in('profile_id', profileIds),
+      supabase
+        .from('watch_history')
+        .select('*')
+        .in('profile_id', profileIds)
+        .order('updated_at', { ascending: false })
+        .limit(300),
+    ]);
+
+  if (setErr) throw new Error(setErr.message);
+  if (histErr) throw new Error(histErr.message);
+
+  const settingsByProfileId: Record<string, Partial<CloudProfileSettingsPayload>> = {};
+  for (const row of (settingsRows ?? []) as RawSettingsRow[]) {
+    settingsByProfileId[row.profile_id] = mapSettingsRow(row);
+  }
+
+  const watchHistoryByProfileId: Record<string, WatchHistoryEntry[]> = {};
+  for (const row of historyRows ?? []) {
+    const pid = String(row.profile_id);
+    if (!watchHistoryByProfileId[pid]) watchHistoryByProfileId[pid] = [];
+    watchHistoryByProfileId[pid].push({
+      mediaId: String(row.media_id),
+      mediaType: row.media_type as WatchHistoryEntry['mediaType'],
+      title: String(row.title),
+      poster: row.poster ? String(row.poster) : undefined,
+      backdrop: row.backdrop ? String(row.backdrop) : undefined,
+      season: typeof row.season === 'number' ? row.season : undefined,
+      episode: typeof row.episode === 'number' ? row.episode : undefined,
+      episodeTitle: row.episode_title ? String(row.episode_title) : undefined,
+      positionSec: Number(row.position_sec || 0),
+      durationSec: Number(row.duration_sec || 0),
+      updatedAt: String(row.updated_at),
+    });
+  }
+
+  return { profiles, settingsByProfileId, watchHistoryByProfileId };
+}

@@ -1,0 +1,1327 @@
+import type {
+  ActorProfile,
+  ByokBackendConfig,
+  CastMember,
+  DebridConfig,
+  EpgProgram,
+  ExternalSubtitleTrack,
+  InstalledAddon,
+  KidsCatalogShelf,
+  M3UChannel,
+  M3UPlaylistConfig,
+  MatchedSportStream,
+  MediaSegments,
+  PublicIptvPreset,
+  ResolvedStream,
+  ScannedSportsAddonSummary,
+  SportKey,
+  SportLeague,
+  SportMatch,
+  SportMatchSummary,
+  SportsAddonCatalogGroup,
+  SportsAddonPreset,
+  StreamingServiceShelf,
+  StudioCatalogShelf,
+  StremioManifest,
+  StremioMeta,
+  StremioMetaPreview,
+  TitleOptimizerConfig,
+  TmdbSeasonDetails,
+  TmdbTitleDetails,
+  TransferImportCandidate,
+  WeTubeStreamResponse,
+  WeTubeVideo,
+  WorkedWithCoStar,
+  XRayResponse,
+  XtreamSeriesSeason,
+  XtreamVodCategory,
+  XtreamVodItem,
+} from '@normandy/shared';
+
+export const DEFAULT_WORKER_BASE = (
+  (import.meta.env.VITE_WORKER_URL as string | undefined) || 'http://127.0.0.1:8787'
+).replace(/\/+$/, '');
+
+function readStoredByok(): Partial<ByokBackendConfig> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem('normandy-tv-storage-v1');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as { state?: { byok?: Partial<ByokBackendConfig> } };
+    return parsed.state?.byok ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export function getWorkerBase(): string {
+  const custom = readStoredByok().customWorkerUrl?.trim();
+  if (custom && /^https?:\/\//i.test(custom)) {
+    return custom.replace(/\/+$/, '');
+  }
+  return DEFAULT_WORKER_BASE;
+}
+
+export const WORKER_BASE = DEFAULT_WORKER_BASE;
+
+function sanitizeKey(raw?: string): string {
+  return (raw ?? '').trim().replace(/^['"]+|['"]+$/g, '');
+}
+
+export interface DesktopMpvTrack {
+  id: string;
+  label: string;
+  lang?: string;
+  codec?: string;
+  selected?: boolean;
+}
+
+export interface DesktopMpvBridge {
+  available: boolean;
+  embedded?: boolean;
+  play: (opts: {
+    url: string;
+    title?: string;
+    startSec?: number;
+    audioLang?: string;
+    volume?: number;
+    muted?: boolean;
+    speed?: number;
+    aspectMode?: 'contain' | 'cover' | 'fill';
+  }) => Promise<{ ok: boolean; error?: string }>;
+  pause?: () => Promise<{ ok: boolean }>;
+  resume?: () => Promise<{ ok: boolean }>;
+  seek?: (sec: number) => Promise<{ ok: boolean }>;
+  setVolume?: (volume: number) => Promise<{ ok: boolean }>;
+  setMuted?: (muted: boolean) => Promise<{ ok: boolean }>;
+  setSpeed?: (speed: number) => Promise<{ ok: boolean }>;
+  setAspectMode?: (mode: 'contain' | 'cover' | 'fill') => Promise<{ ok: boolean }>;
+  setAudioTrack?: (id: string) => Promise<{ ok: boolean }>;
+  setSubtitleTrack?: (id: string) => Promise<{ ok: boolean }>;
+  addExternalSubtitle?: (url: string) => Promise<{ ok: boolean }>;
+  setSubtitleDelay?: (sec: number) => Promise<{ ok: boolean }>;
+  stop: () => Promise<{ ok: boolean }>;
+  getStatus: () => Promise<{
+    active: boolean;
+    positionSec: number;
+    durationSec: number;
+    paused: boolean;
+    buffering?: boolean;
+    volume?: number;
+    muted?: boolean;
+    audioTracks?: DesktopMpvTrack[];
+    subtitleTracks?: DesktopMpvTrack[];
+  }>;
+  captureFrame: () => Promise<{ ok: boolean; base64?: string; error?: string }>;
+}
+
+export interface DesktopBridgeInfo {
+  isDesktop?: boolean;
+  embeddedMpv?: boolean;
+  transmuxUrl?: string;
+  version?: string;
+  platform?: string;
+  window?: {
+    toggleFullscreen: () => Promise<{ fullscreen: boolean }>;
+    isFullscreen: () => Promise<boolean>;
+  };
+  mpv?: DesktopMpvBridge;
+}
+
+export function getDesktopBridgeInfo(): DesktopBridgeInfo | null {
+  if (typeof window === 'undefined') return null;
+  const info = (window as Window & { __CITADEL_DESKTOP__?: DesktopBridgeInfo }).__CITADEL_DESKTOP__;
+  if (info && (info.isDesktop || info.embeddedMpv || info.transmuxUrl)) {
+    return info;
+  }
+  return null;
+}
+
+export function isEmbeddedMpvShell(): boolean {
+  const info = getDesktopBridgeInfo();
+  return Boolean(info?.embeddedMpv && info?.mpv?.available);
+}
+
+export function getByokHeaders(override?: Partial<ByokBackendConfig>): Record<string, string> {
+  const byok = { ...readStoredByok(), ...(override ?? {}) };
+  const headers: Record<string, string> = {};
+  const tmdbKey = sanitizeKey(byok.tmdbApiKey);
+  if (tmdbKey) headers['X-TMDB-Key'] = tmdbKey;
+  headers['X-Vision-Provider'] = byok.visionProvider || 'auto';
+  const geminiKey = sanitizeKey(byok.geminiApiKey);
+  if (geminiKey) headers['X-Gemini-Key'] = geminiKey;
+  const groqKey = sanitizeKey(byok.groqApiKey);
+  if (groqKey) headers['X-Groq-Key'] = groqKey;
+  if (byok.customAiBaseUrl?.trim()) headers['X-Custom-AI-Url'] = byok.customAiBaseUrl.trim();
+  const customKey = sanitizeKey(byok.customAiApiKey);
+  if (customKey) headers['X-Custom-AI-Key'] = customKey;
+  if (byok.customAiModel?.trim()) headers['X-Custom-AI-Model'] = byok.customAiModel.trim();
+  return headers;
+}
+
+export function buildProxyStreamUrl(rawUrl: string): string {
+  if (!rawUrl) return rawUrl;
+  const base = getWorkerBase();
+  if (rawUrl.startsWith(base) || rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) {
+    return rawUrl;
+  }
+  return `${base}/api/proxy?url=${encodeURIComponent(rawUrl)}`;
+}
+
+export async function resolveStreamUrlForWeb(rawUrl: string): Promise<{
+  playableUrl: string;
+  resolvedUrl: string;
+  corsAllowed: boolean;
+  usedProxy: boolean;
+}> {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+    return { playableUrl: rawUrl, resolvedUrl: rawUrl, corsAllowed: true, usedProxy: false };
+  }
+  const base = getWorkerBase();
+  if (rawUrl.startsWith(base)) {
+    return { playableUrl: rawUrl, resolvedUrl: rawUrl, corsAllowed: true, usedProxy: true };
+  }
+  try {
+    const res = await fetch(
+      `${base}/api/proxy/resolve?url=${encodeURIComponent(rawUrl)}`,
+      { signal: AbortSignal.timeout(6500) },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        resolvedUrl?: string;
+        corsAllowed?: boolean;
+      };
+      const resolvedUrl = data.resolvedUrl || rawUrl;
+      if (data.corsAllowed === true) {
+        return { playableUrl: resolvedUrl, resolvedUrl, corsAllowed: true, usedProxy: false };
+      }
+      return {
+        playableUrl: buildProxyStreamUrl(resolvedUrl),
+        resolvedUrl,
+        corsAllowed: false,
+        usedProxy: true,
+      };
+    }
+  } catch {
+    // Fall back to proxy URL
+  }
+  return {
+    playableUrl: buildProxyStreamUrl(rawUrl),
+    resolvedUrl: rawUrl,
+    corsAllowed: false,
+    usedProxy: true,
+  };
+}
+
+async function getJson<T>(
+  path: string,
+  headers?: Record<string, string>,
+  options?: { timeoutMs?: number; signal?: AbortSignal },
+): Promise<T> {
+  const res = await fetch(`${getWorkerBase()}${path}`, {
+    method: 'GET',
+    headers: { ...getByokHeaders(), ...headers },
+    signal: options?.signal ?? (options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined),
+  });
+  if (!res.ok) {
+    throw new Error(`Worker HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+async function postJson<T>(
+  path: string,
+  body: unknown,
+  headers?: Record<string, string>,
+  options?: { timeoutMs?: number; signal?: AbortSignal },
+): Promise<T> {
+  const res = await fetch(`${getWorkerBase()}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getByokHeaders(), ...headers },
+    body: JSON.stringify(body),
+    signal: options?.signal ?? (options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined),
+  });
+  if (!res.ok) {
+    throw new Error(`Worker HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export async function fetchAddonManifest(manifestUrl: string): Promise<StremioManifest> {
+  const res = await postJson<{ manifest: StremioManifest }>('/api/addons/manifest', { manifestUrl });
+  return res.manifest;
+}
+
+export async function fetchAddonCatalog(
+  manifestUrl: string,
+  type: string,
+  catalogId: string,
+  optimizerConfig: TitleOptimizerConfig,
+  search?: string,
+): Promise<StremioMetaPreview[]> {
+  const res = await postJson<{ metas: StremioMetaPreview[] }>('/api/addons/catalog', {
+    manifestUrl,
+    type,
+    catalogId,
+    search,
+    optimizerConfig,
+  });
+  return res.metas ?? [];
+}
+
+export async function fetchAddonMeta(
+  manifestUrl: string,
+  type: string,
+  id: string,
+): Promise<StremioMeta | null> {
+  const res = await postJson<{ meta: StremioMeta | null }>('/api/addons/meta', {
+    manifestUrl,
+    type,
+    id,
+  });
+  return res.meta ?? null;
+}
+
+const streamResultCache = new Map<string, { expiresAt: number; streams: ResolvedStream[] }>();
+const STREAM_CACHE_TTL_MS = 90_000;
+
+export async function fetchStreamsForTitle(
+  addons: InstalledAddon[],
+  type: string,
+  id: string,
+  optimizerConfig: TitleOptimizerConfig,
+): Promise<ResolvedStream[]> {
+  const enabledUrls = addons
+    .filter((a) => a.enabled)
+    .map((a) => a.manifestUrl)
+    .sort()
+    .join(',');
+  const cacheKey = `${type}|${id}|${enabledUrls}`;
+  const hit = streamResultCache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.streams;
+  }
+
+  const res = await postJson<{ streams: ResolvedStream[] }>('/api/addons/streams', {
+    addons,
+    type,
+    id,
+    optimizerConfig,
+  });
+  const streams = res.streams ?? [];
+  if (streams.length > 0) {
+    if (streamResultCache.size >= 30) {
+      const oldestKey = streamResultCache.keys().next().value;
+      if (oldestKey) streamResultCache.delete(oldestKey);
+    }
+    streamResultCache.set(cacheKey, {
+      expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
+      streams,
+    });
+  }
+  return streams;
+}
+
+export async function verifyDebridKey(
+  provider: DebridConfig['provider'],
+  apiKey: string,
+): Promise<{ valid: boolean; username?: string; expiresAt?: string; error?: string }> {
+  return postJson('/api/debrid/verify', { provider, apiKey });
+}
+
+export async function resolveDebridStream(
+  debrid: DebridConfig,
+  stream: ResolvedStream,
+): Promise<string | null> {
+  const headers: Record<string, string> = {};
+  if (debrid.provider === 'real-debrid') headers['X-RD-Token'] = debrid.apiKey;
+  else headers['X-TorBox-Token'] = debrid.apiKey;
+
+  const res = await postJson<{ url?: string }>(
+    '/api/debrid/resolve',
+    {
+      provider: debrid.provider,
+      infoHash: stream.infoHash,
+      link: stream.url,
+      fileIdx: stream.fileIdx,
+    },
+    headers,
+  );
+  return res.url ?? null;
+}
+
+const actorProfileCache = new Map<string, { expiresAt: number; actor: ActorProfile }>();
+const actorCoStarsCache = new Map<string, { expiresAt: number; coStars: WorkedWithCoStar[] }>();
+const ACTOR_CACHE_TTL_MS = 10 * 60_000;
+
+export async function fetchActorProfile(actorId: number): Promise<ActorProfile | null> {
+  if (!Number.isFinite(actorId) || actorId <= 0) return null;
+  const cacheKey = `${actorId}|${JSON.stringify(getByokHeaders())}`;
+  const hit = actorProfileCache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) return hit.actor;
+  const res = await fetch(`${getWorkerBase()}/api/actors/${actorId}`, {
+    headers: getByokHeaders(),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { actor?: ActorProfile | null };
+  if (data.actor) {
+    if (actorProfileCache.size >= 60) {
+      const oldest = actorProfileCache.keys().next().value;
+      if (oldest) actorProfileCache.delete(oldest);
+    }
+    actorProfileCache.set(cacheKey, {
+      expiresAt: Date.now() + ACTOR_CACHE_TTL_MS,
+      actor: data.actor,
+    });
+  }
+  return data.actor ?? null;
+}
+
+export async function fetchActorWorkedWith(actorId: number): Promise<WorkedWithCoStar[]> {
+  if (!Number.isFinite(actorId) || actorId <= 0) return [];
+  const cacheKey = `${actorId}|${JSON.stringify(getByokHeaders())}`;
+  const hit = actorCoStarsCache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) return hit.coStars;
+  const res = await fetch(`${getWorkerBase()}/api/actors/${actorId}/worked-with`, {
+    headers: getByokHeaders(),
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { coStars?: WorkedWithCoStar[] };
+  const coStars = data.coStars ?? [];
+  if (coStars.length > 0) {
+    if (actorCoStarsCache.size >= 40) {
+      const oldest = actorCoStarsCache.keys().next().value;
+      if (oldest) actorCoStarsCache.delete(oldest);
+    }
+    actorCoStarsCache.set(cacheKey, {
+      expiresAt: Date.now() + ACTOR_CACHE_TTL_MS,
+      coStars,
+    });
+  }
+  return coStars;
+}
+
+export async function fetchTitleCredits(type: string, id: string): Promise<CastMember[]> {
+  const res = await fetch(
+    `${getWorkerBase()}/api/title/${encodeURIComponent(type)}/${encodeURIComponent(id)}/credits`,
+    { headers: getByokHeaders(), signal: AbortSignal.timeout(5000) },
+  );
+  if (!res.ok) return [];
+  const data = (await res.json()) as { cast?: CastMember[] };
+  return data.cast ?? [];
+}
+
+const segmentsResultCache = new Map<string, MediaSegments | null>();
+
+export async function fetchMediaSegments(params: {
+  id: string;
+  type: 'movie' | 'series';
+  season?: number;
+  episode?: number;
+}): Promise<MediaSegments | null> {
+  const key = `${params.type}|${params.id}|${params.season ?? 0}|${params.episode ?? 0}`;
+  if (segmentsResultCache.has(key)) {
+    return segmentsResultCache.get(key) ?? null;
+  }
+  try {
+    const qs = new URLSearchParams({
+      id: params.id,
+      type: params.type,
+    });
+    if (params.season !== undefined) qs.set('season', String(params.season));
+    if (params.episode !== undefined) qs.set('episode', String(params.episode));
+    const res = await fetch(`${getWorkerBase()}/api/segments?${qs.toString()}`, {
+      headers: getByokHeaders(),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as MediaSegments;
+    segmentsResultCache.set(key, data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchTitleDetails(
+  type: string,
+  id: string,
+): Promise<TmdbTitleDetails | null> {
+  try {
+    const res = await fetch(
+      `${getWorkerBase()}/api/title/${encodeURIComponent(type)}/${encodeURIComponent(id)}/details`,
+      { headers: getByokHeaders(), signal: AbortSignal.timeout(10000) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { details?: TmdbTitleDetails | null };
+    return data.details ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchSeasonDetails(
+  id: string,
+  season: number,
+): Promise<TmdbSeasonDetails | null> {
+  try {
+    const res = await fetch(
+      `${getWorkerBase()}/api/title/tv/${encodeURIComponent(id)}/season/${encodeURIComponent(String(season))}`,
+      { headers: getByokHeaders(), signal: AbortSignal.timeout(10000) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { season?: TmdbSeasonDetails | null };
+    return data.season ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchDiscoverCategory(
+  categoryId: string,
+  type: 'all' | 'movie' | 'series' = 'all',
+  page = 1,
+  kids = false,
+): Promise<{ items: StremioMetaPreview[]; configured: boolean }> {
+  try {
+    const params = new URLSearchParams({
+      category: categoryId,
+      type,
+      page: String(page),
+    });
+    if (kids) params.set('kids', '1');
+    const res = await fetch(`${getWorkerBase()}/api/tmdb/discover?${params.toString()}`, {
+      headers: getByokHeaders(),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return { items: [], configured: false };
+    const data = (await res.json()) as { items?: StremioMetaPreview[]; configured?: boolean };
+    return { items: data.items ?? [], configured: data.configured !== false };
+  } catch {
+    return { items: [], configured: false };
+  }
+}
+
+export async function fetchPopularCatalog(
+  type: 'movie' | 'series',
+  kids = false,
+): Promise<{ items: StremioMetaPreview[]; configured: boolean }> {
+  try {
+    const params = new URLSearchParams({ type: type === 'series' ? 'tv' : 'movie' });
+    if (kids) params.set('kids', '1');
+    const res = await getJson<{ items?: StremioMetaPreview[]; configured?: boolean }>(
+      `/api/tmdb/popular?${params.toString()}`,
+      undefined,
+      { timeoutMs: 15_000 },
+    );
+    return { items: res.items ?? [], configured: res.configured !== false };
+  } catch {
+    return { items: [], configured: false };
+  }
+}
+
+export async function fetchKidsCatalogs(): Promise<{
+  shelves: KidsCatalogShelf[];
+  configured: boolean;
+}> {
+  try {
+    const res = await getJson<{ shelves?: KidsCatalogShelf[]; configured?: boolean }>(
+      '/api/tmdb/kids-catalogs',
+      undefined,
+      { timeoutMs: 15_000 },
+    );
+    return { shelves: res.shelves ?? [], configured: res.configured !== false };
+  } catch {
+    return { shelves: [], configured: false };
+  }
+}
+
+export async function analyzeXRayFrame(
+  payload: {
+    mediaId: string;
+    title: string;
+    releaseYear?: number | string;
+    mediaType: 'movie' | 'series' | 'sports' | 'channel';
+    season?: number;
+    episode?: number;
+    timestampSec: number;
+    frameBase64?: string;
+    previousFrameBase64?: string;
+    previousFrameDeltaSec?: number;
+    zoomCropBase64?: string;
+    castSheetBase64?: string;
+    castSheetCount?: number;
+    dialogueContext?: string;
+    forceRescan?: boolean;
+    cast: CastMember[];
+  },
+  options?: { timeoutMs?: number; signal?: AbortSignal },
+): Promise<XRayResponse> {
+  return postJson<XRayResponse>('/api/xray/analyze', payload, undefined, {
+    timeoutMs: options?.timeoutMs ?? 35000,
+    signal: options?.signal,
+  });
+}
+
+export async function fetchSportsScoreboard(
+  sport: SportKey,
+  league = 'all',
+): Promise<{ leagues: SportLeague[]; matches: SportMatch[] }> {
+  const res = await fetch(
+    `${getWorkerBase()}/api/sports/scoreboard?sport=${encodeURIComponent(sport)}&league=${encodeURIComponent(league)}`,
+    { headers: getByokHeaders(), signal: AbortSignal.timeout(12000) },
+  );
+  if (!res.ok) throw new Error('Scoreboard fetch failed');
+  return (await res.json()) as { leagues: SportLeague[]; matches: SportMatch[] };
+}
+
+export async function testWorkerHealth(customUrl?: string): Promise<{
+  ok: boolean;
+  service?: string;
+  visionProvider?: string;
+  hasTmdbKey?: boolean;
+  supportsByok?: boolean;
+  error?: string;
+}> {
+  const base =
+    customUrl?.trim() && /^https?:\/\//i.test(customUrl.trim())
+      ? customUrl.trim().replace(/\/+$/, '')
+      : getWorkerBase();
+  try {
+    const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return (await res.json()) as {
+      ok: boolean;
+      service?: string;
+      visionProvider?: string;
+      hasTmdbKey?: boolean;
+      supportsByok?: boolean;
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Connection failed' };
+  }
+}
+
+export async function testTmdbByokKey(apiKey: string): Promise<{ ok: boolean; error?: string }> {
+  const trimmed = apiKey.trim();
+  if (!trimmed) return { ok: false, error: 'Enter a TMDB v3 API key first' };
+  try {
+    const res = await fetch(`${getWorkerBase()}/api/title/movie/550/credits`, {
+      headers: { 'X-TMDB-Key': trimmed },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) return { ok: false, error: `Worker returned HTTP ${res.status}` };
+    const data = (await res.json()) as { cast?: CastMember[] };
+    if ((data.cast ?? []).length === 0) {
+      return { ok: false, error: 'Key rejected or returned empty TMDB credits' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'TMDB test failed' };
+  }
+}
+
+export async function parseM3uPlaylistWithMeta(
+  playlist: M3UPlaylistConfig,
+  optimizerConfig: TitleOptimizerConfig,
+): Promise<{ channels: M3UChannel[]; total: number; embeddedEpgUrls: string[] }> {
+  const res = await postJson<{
+    channels: M3UChannel[];
+    total?: number;
+    embeddedEpgUrls?: string[];
+  }>('/api/sports/m3u/parse', {
+    playlist,
+    optimizerConfig,
+  });
+  return {
+    channels: res.channels ?? [],
+    total: res.total ?? (res.channels?.length ?? 0),
+    embeddedEpgUrls: res.embeddedEpgUrls ?? [],
+  };
+}
+
+export async function parseM3uPlaylist(
+  playlist: M3UPlaylistConfig,
+  optimizerConfig: TitleOptimizerConfig,
+): Promise<M3UChannel[]> {
+  const res = await parseM3uPlaylistWithMeta(playlist, optimizerConfig);
+  return res.channels;
+}
+
+export async function fetchLiveTvEpg(payload: {
+  epgUrls: Array<{ url: string; shiftMinutes?: number }>;
+  channelIds?: string[];
+  channelNames?: string[];
+  windowHours?: number;
+  compact?: boolean;
+}): Promise<{
+  programsByChannel: Record<string, EpgProgram[]>;
+  channelDisplayNames: Record<string, string>;
+  totalPrograms: number;
+  sourcesLoaded: number;
+  errors: string[];
+  nowPlayingByChannel?: Record<string, { now?: EpgProgram; next?: EpgProgram }>;
+}> {
+  return postJson('/api/livetv/epg', payload, undefined, { timeoutMs: 25_000 });
+}
+
+export async function fetchXtreamCatalog(payload: {
+  server: string;
+  username: string;
+  password: string;
+  kind: 'movie' | 'series';
+  categoryId?: string;
+  optimizerConfig?: TitleOptimizerConfig;
+}): Promise<{
+  categories: XtreamVodCategory[];
+  items: XtreamVodItem[];
+  total: number;
+}> {
+  return postJson('/api/livetv/xtream/catalog', payload, undefined, { timeoutMs: 20_000 });
+}
+
+export async function fetchXtreamSeriesInfo(payload: {
+  server: string;
+  username: string;
+  password: string;
+  seriesId: string;
+}): Promise<{
+  name?: string;
+  plot?: string;
+  backdrop?: string;
+  seasons: XtreamSeriesSeason[];
+}> {
+  return postJson('/api/livetv/xtream/series-info', payload, undefined, { timeoutMs: 20_000 });
+}
+
+export async function fetchPublicLiveTvPresets(): Promise<{
+  presets: PublicIptvPreset[];
+  verifiedCount: number;
+  source?: 'kv' | 'defaults';
+}> {
+  return getJson('/api/livetv/public/presets');
+}
+
+export async function fetchRecommendedSportsAddons(): Promise<{
+  addons: SportsAddonPreset[];
+  source?: 'kv' | 'defaults';
+}> {
+  return getJson('/api/config/sports-addons', undefined, { timeoutMs: 10_000 });
+}
+
+export async function fetchStreamingServiceShelves(options: {
+  serviceIds: string[];
+  region?: string;
+  kids?: boolean;
+  page?: number;
+  exclusive?: boolean;
+}): Promise<{
+  shelves: StreamingServiceShelf[];
+  configured?: boolean;
+  region?: string;
+  page?: number;
+  exclusive?: boolean;
+}> {
+  const params = new URLSearchParams();
+  if (options.serviceIds.length > 0) params.set('services', options.serviceIds.join(','));
+  if (options.region) params.set('region', options.region);
+  if (options.kids) params.set('kids', '1');
+  if (options.page && options.page > 1) params.set('page', String(options.page));
+  if (options.exclusive === false) params.set('exclusive', '0');
+  return getJson(`/api/tmdb/streaming-shelves?${params.toString()}`, undefined, {
+    timeoutMs: 25_000,
+  });
+}
+
+export async function fetchStudioShelves(options: {
+  studioIds: string[];
+  kids?: boolean;
+  page?: number;
+}): Promise<{ shelves: StudioCatalogShelf[]; configured?: boolean; page?: number }> {
+  const params = new URLSearchParams();
+  if (options.studioIds.length > 0) params.set('studios', options.studioIds.join(','));
+  if (options.kids) params.set('kids', '1');
+  if (options.page && options.page > 1) params.set('page', String(options.page));
+  return getJson(`/api/tmdb/studio-shelves?${params.toString()}`, undefined, {
+    timeoutMs: 25_000,
+  });
+}
+
+export async function fetchPublicLiveTvChannels(presets: string[]): Promise<{
+  channels: M3UChannel[];
+  loadedPresets: string[];
+  epgUrls?: string[];
+  nowPlayingByChannel?: Record<string, { now?: EpgProgram; next?: EpgProgram }>;
+  errors: string[];
+}> {
+  const param = presets.length > 0 ? presets.join(',') : 'bundle';
+  return getJson(`/api/livetv/public/channels?preset=${encodeURIComponent(param)}`, undefined, {
+    timeoutMs: 25_000,
+  });
+}
+
+export async function fetchSportMatchSummary(
+  sport: SportKey,
+  leagueId: string,
+  eventId: string,
+): Promise<SportMatchSummary | null> {
+  try {
+    const res = await getJson<{ parsed: SportMatchSummary | null; hasData?: boolean }>(
+      `/api/sports/match/${encodeURIComponent(sport)}/${encodeURIComponent(leagueId)}/${encodeURIComponent(eventId)}`,
+      undefined,
+      { timeoutMs: 12_000 },
+    );
+    return res.parsed ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchWeTubeTrending(
+  category = 'all',
+  kids = false,
+): Promise<{
+  videos: WeTubeVideo[];
+  category: string;
+  source: string;
+}> {
+  const qs = `category=${encodeURIComponent(category)}${kids ? '&kids=1' : ''}`;
+  return getJson(`/api/wetube/trending?${qs}`, undefined, {
+    timeoutMs: 18_000,
+  });
+}
+
+export async function searchWeTube(
+  query: string,
+  kids = false,
+): Promise<{
+  videos: WeTubeVideo[];
+  source: string;
+}> {
+  const qs = `q=${encodeURIComponent(query)}${kids ? '&kids=1' : ''}`;
+  return getJson(`/api/wetube/search?${qs}`, undefined, {
+    timeoutMs: 18_000,
+  });
+}
+
+export async function fetchWeTubeChannel(channelId: string): Promise<{
+  channelId: string;
+  channelName: string;
+  videos: WeTubeVideo[];
+}> {
+  return getJson(`/api/wetube/channel/${encodeURIComponent(channelId)}`, undefined, {
+    timeoutMs: 15_000,
+  });
+}
+
+export async function fetchWeTubePlaylist(playlistId: string): Promise<{
+  playlistId: string;
+  title: string;
+  videos: WeTubeVideo[];
+}> {
+  return getJson(`/api/wetube/playlist/${encodeURIComponent(playlistId)}`, undefined, {
+    timeoutMs: 15_000,
+  });
+}
+
+export async function fetchWeTubeStream(
+  videoId: string,
+  kids = false,
+): Promise<WeTubeStreamResponse> {
+  const qs = kids ? '?kids=1' : '';
+  return getJson(`/api/wetube/stream/${encodeURIComponent(videoId)}${qs}`, undefined, {
+    timeoutMs: 22_000,
+  });
+}
+
+export async function fetchMatchedSportStreams(payload: {
+  match: SportMatch;
+  addons: InstalledAddon[];
+  byoChannels: M3UChannel[];
+  includeFallback: boolean;
+  optimizerConfig: TitleOptimizerConfig;
+}): Promise<{ streams: MatchedSportStream[]; scannedAddons: ScannedSportsAddonSummary[] }> {
+  const res = await postJson<{
+    streams: MatchedSportStream[];
+    scannedAddons?: ScannedSportsAddonSummary[];
+  }>('/api/sports/streams', payload);
+  return { streams: res.streams ?? [], scannedAddons: res.scannedAddons ?? [] };
+}
+
+export async function fetchSportsAddonCatalogs(
+  addons: InstalledAddon[],
+  optimizerConfig: TitleOptimizerConfig,
+): Promise<{ groups: SportsAddonCatalogGroup[]; scannedAddons: ScannedSportsAddonSummary[] }> {
+  const res = await postJson<{
+    groups: SportsAddonCatalogGroup[];
+    scannedAddons?: ScannedSportsAddonSummary[];
+  }>('/api/sports/addon-catalogs', { addons, optimizerConfig });
+  return { groups: res.groups ?? [], scannedAddons: res.scannedAddons ?? [] };
+}
+
+export async function fetchSportsAddonItemStreams(payload: {
+  manifestUrl: string;
+  type: string;
+  id: string;
+  addonId?: string;
+  addonName?: string;
+  itemName?: string;
+  poster?: string;
+  isReplay?: boolean;
+  optimizerConfig: TitleOptimizerConfig;
+}): Promise<{ streams: MatchedSportStream[]; reason?: string }> {
+  const res = await postJson<{
+    streams?: MatchedSportStream[];
+    diagnostics?: { attempted?: string[]; reason?: string };
+  }>('/api/sports/addon-stream', payload);
+  return {
+    streams: res.streams ?? [],
+    reason: res.diagnostics?.reason,
+  };
+}
+
+export function buildVttSubtitleProxyUrl(rawUrl: string, offsetSec = 0): string {
+  if (!rawUrl) return rawUrl;
+  const base = `${getWorkerBase()}/api/proxy/vtt?url=${encodeURIComponent(rawUrl)}`;
+  return offsetSec !== 0 ? `${base}&offset=${encodeURIComponent(String(offsetSec))}` : base;
+}
+
+export interface SubtitleSourceDiagnostic {
+  name: string;
+  count: number;
+  error?: string;
+}
+
+export async function fetchSubtitlesWithMeta(
+  addons: InstalledAddon[],
+  type: string,
+  id: string,
+  options?: { filename?: string; preferredLanguages?: string[] },
+): Promise<{ subtitles: ExternalSubtitleTrack[]; sources: SubtitleSourceDiagnostic[] }> {
+  try {
+    const res = await postJson<{
+      subtitles: ExternalSubtitleTrack[];
+      sources?: SubtitleSourceDiagnostic[];
+    }>(
+      '/api/addons/subtitles',
+      {
+        addons,
+        type,
+        id,
+        filename: options?.filename,
+        preferredLanguages: options?.preferredLanguages,
+      },
+      undefined,
+      { timeoutMs: 24_000 },
+    );
+    return { subtitles: res.subtitles ?? [], sources: res.sources ?? [] };
+  } catch {
+    return { subtitles: [], sources: [] };
+  }
+}
+
+export async function fetchSubtitlesForTitle(
+  addons: InstalledAddon[],
+  type: string,
+  id: string,
+  options?: { filename?: string; preferredLanguages?: string[] },
+): Promise<ExternalSubtitleTrack[]> {
+  const res = await fetchSubtitlesWithMeta(addons, type, id, options);
+  return res.subtitles;
+}
+
+export async function testVisionByokKey(override?: Partial<ByokBackendConfig>): Promise<{
+  ok: boolean;
+  provider?: string;
+  model?: string;
+  visionVerified?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${getWorkerBase()}/api/xray/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getByokHeaders(override) },
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(25000),
+    });
+    return (await res.json()) as {
+      ok: boolean;
+      provider?: string;
+      model?: string;
+      visionVerified?: boolean;
+      error?: string;
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Vision test failed' };
+  }
+}
+
+export async function importFromStremioAccount(payload: {
+  email?: string;
+  password?: string;
+  authKey?: string;
+}): Promise<TransferImportCandidate[]> {
+  const res = await postJson<{ addons: TransferImportCandidate[]; error?: string }>(
+    '/api/transfer/stremio',
+    payload,
+  );
+  return res.addons ?? [];
+}
+
+export interface TransmuxProbeResult {
+  ok: boolean;
+  durationSec?: number;
+  videoCodec?: string;
+  audioTracks?: Array<{
+    index: number;
+    audioIdx: number;
+    language?: string;
+    title?: string;
+    codec?: string;
+    channels?: number;
+  }>;
+  error?: string;
+}
+
+export function normalizeTransmuxBase(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '');
+}
+
+export async function testTransmuxServer(
+  baseUrl: string,
+  timeoutMs = 4500,
+): Promise<{
+  ok: boolean;
+  kind?: 'citadel' | 'stremio';
+  ffmpeg?: boolean;
+  hls?: boolean;
+  thumbs?: boolean;
+  hwEncoder?: string;
+  version?: string;
+  error?: string;
+}> {
+  const base = normalizeTransmuxBase(baseUrl);
+  if (!base) return { ok: false, error: 'Enter a server URL first.' };
+
+  try {
+    const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        ok?: boolean;
+        service?: string;
+        ffmpeg?: boolean;
+        hls?: boolean;
+        thumbs?: boolean;
+        hwEncoder?: string;
+        version?: string;
+      };
+      if (json.service === 'citadel-transmux') {
+        return {
+          ok: Boolean(json.ok),
+          kind: 'citadel',
+          ffmpeg: Boolean(json.ffmpeg),
+          hls: Boolean(json.hls),
+          thumbs: Boolean(json.thumbs),
+          hwEncoder: json.hwEncoder,
+          version: json.version,
+          error: json.ok ? undefined : 'Citadel Transmux responded, but FFmpeg was not found.',
+        };
+      }
+    }
+  } catch {
+    // Fall through to Stremio Server check
+  }
+
+  try {
+    const stRes = await fetch(`${base}/settings`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (stRes.ok) {
+      return { ok: true, kind: 'stremio', ffmpeg: true, version: 'Stremio Server' };
+    }
+    return { ok: false, error: `Server responded with HTTP ${stRes.status}` };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? `${err.message} (make sure apps/transmux or Stremio Server is running and reachable)`
+          : 'Could not reach transmux server',
+    };
+  }
+}
+
+async function probeQuickCitadel(serverUrl: string): Promise<{
+  serverUrl: string;
+  kind: 'citadel';
+  hls?: boolean;
+  thumbs?: boolean;
+  hwEncoder?: string;
+} | null> {
+  try {
+    const res = await fetch(`${serverUrl}/health`, { signal: AbortSignal.timeout(450) });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      ok?: boolean;
+      service?: string;
+      hls?: boolean;
+      thumbs?: boolean;
+      hwEncoder?: string;
+    };
+    return json.service === 'citadel-transmux' && json.ok
+      ? {
+          serverUrl,
+          kind: 'citadel',
+          hls: Boolean(json.hls),
+          thumbs: Boolean(json.thumbs),
+          hwEncoder: json.hwEncoder,
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeQuickStremio(serverUrl: string): Promise<{
+  serverUrl: string;
+  kind: 'stremio';
+  hls?: boolean;
+  thumbs?: boolean;
+  hwEncoder?: string;
+} | null> {
+  try {
+    const res = await fetch(`${serverUrl}/settings`, { signal: AbortSignal.timeout(450) });
+    return res.ok ? { serverUrl, kind: 'stremio' } : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface AutoDetectedTransmuxServer {
+  serverUrl: string;
+  kind: 'citadel' | 'stremio';
+  hls?: boolean;
+  thumbs?: boolean;
+  hwEncoder?: string;
+}
+
+/**
+ * Zero-setup bridge discovery: uses the embedded desktop FFmpeg engine immediately if running
+ * in the Citadel Desktop app, or probes local Citadel Transmux (11471) + Stremio Streaming Server
+ * (11470) in parallel with a 450ms timeout so stream startup is never delayed.
+ */
+export const AUTO_TRANSMUX_CANDIDATES = ['http://127.0.0.1:11471', 'http://127.0.0.1:11470'];
+const AUTO_TRANSMUX_CACHE_KEY = 'citadel.autoTransmux.v2';
+const AUTO_TRANSMUX_NEGATIVE_TTL_MS = 5 * 60 * 1000;
+let autoTransmuxInflight: Promise<AutoDetectedTransmuxServer | null> | null = null;
+
+export function autoDetectTransmuxServer(
+  force = false,
+): Promise<AutoDetectedTransmuxServer | null> {
+  if (
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+  ) {
+    return Promise.resolve(null);
+  }
+
+  const desktop = getDesktopBridgeInfo();
+  if (desktop?.embeddedMpv) {
+    return Promise.resolve(null);
+  }
+  if (desktop?.transmuxUrl) {
+    return Promise.resolve({
+      serverUrl: normalizeTransmuxBase(desktop.transmuxUrl),
+      kind: 'citadel',
+      hls: true,
+      thumbs: true,
+    });
+  }
+
+  if (!force) {
+    try {
+      const cached = sessionStorage.getItem(AUTO_TRANSMUX_CACHE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached) as AutoDetectedTransmuxServer & { missAt?: number };
+        if (parsed.serverUrl && parsed.kind) {
+          return Promise.resolve({
+            serverUrl: parsed.serverUrl,
+            kind: parsed.kind,
+            hls: parsed.hls,
+            thumbs: parsed.thumbs,
+            hwEncoder: parsed.hwEncoder,
+          });
+        }
+        if (parsed.missAt && Date.now() - parsed.missAt < AUTO_TRANSMUX_NEGATIVE_TTL_MS) {
+          return Promise.resolve(null);
+        }
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+    if (autoTransmuxInflight) return autoTransmuxInflight;
+  }
+
+  autoTransmuxInflight = (async () => {
+    const [citadel, stremio] = await Promise.all([
+      probeQuickCitadel(AUTO_TRANSMUX_CANDIDATES[0]),
+      probeQuickStremio(AUTO_TRANSMUX_CANDIDATES[1]),
+    ]);
+    const found: AutoDetectedTransmuxServer | null = citadel ?? stremio;
+    if (found) {
+      try {
+        sessionStorage.setItem(AUTO_TRANSMUX_CACHE_KEY, JSON.stringify(found));
+      } catch {
+        // ignore
+      }
+      return found;
+    }
+    try {
+      sessionStorage.setItem(AUTO_TRANSMUX_CACHE_KEY, JSON.stringify({ missAt: Date.now() }));
+    } catch {
+      // ignore
+    }
+    return null;
+  })().finally(() => {
+    autoTransmuxInflight = null;
+  });
+  return autoTransmuxInflight;
+}
+
+export async function probeTransmuxStream(
+  baseUrl: string,
+  rawUrl: string,
+): Promise<TransmuxProbeResult> {
+  const base = normalizeTransmuxBase(baseUrl);
+  if (!base || !rawUrl) return { ok: false };
+  try {
+    const res = await fetch(`${base}/probe?url=${encodeURIComponent(rawUrl)}`, {
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return (await res.json()) as TransmuxProbeResult;
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function buildTransmuxStreamUrl(
+  baseUrl: string,
+  kind: 'citadel' | 'stremio',
+  rawUrl: string,
+  opts?: { startSec?: number; audioIdx?: number; isHevc?: boolean; vcodec?: 'copy' | 'h264' },
+): string {
+  const base = normalizeTransmuxBase(baseUrl);
+  if (kind === 'stremio') {
+    let hash = 0;
+    for (let i = 0; i < rawUrl.length; i++) {
+      hash = (hash * 31 + rawUrl.charCodeAt(i)) >>> 0;
+    }
+    return `${base}/hlsv2/citadel-${hash.toString(36)}/master.m3u8?mediaURL=${encodeURIComponent(rawUrl)}`;
+  }
+  const params = new URLSearchParams({
+    url: rawUrl,
+    t: String(Math.max(0, Math.floor(opts?.startSec ?? 0))),
+    audio: String(Math.max(0, Math.floor(opts?.audioIdx ?? 0))),
+  });
+  if (opts?.isHevc) {
+    params.set('hevc', '1');
+  }
+  if (opts?.vcodec === 'h264') {
+    params.set('vcodec', 'h264');
+  }
+  return `${base}/play?${params.toString()}`;
+}
+
+export interface CitadelHlsSessionResult {
+  ok: boolean;
+  status?: number;
+  sessionId?: string;
+  playlistUrl?: string;
+  durationSec?: number;
+  effectiveStartSec?: number;
+  videoCodec?: string;
+  encoder?: string;
+  selectedAudioIdx?: number;
+  audioTracks?: TransmuxProbeResult['audioTracks'];
+  error?: string;
+}
+
+export async function startCitadelHlsSession(
+  baseUrl: string,
+  rawUrl: string,
+  opts?: {
+    startSec?: number;
+    audioIdx?: number;
+    forceTranscode?: boolean;
+    preferredLang?: string;
+    explicitAudio?: boolean;
+  },
+): Promise<CitadelHlsSessionResult> {
+  const base = normalizeTransmuxBase(baseUrl);
+  if (!base || !rawUrl) return { ok: false, error: 'Missing server or stream URL' };
+  const params = new URLSearchParams({
+    url: rawUrl,
+    t: String(Math.max(0, Math.floor(opts?.startSec ?? 0))),
+    audio: String(Math.max(0, Math.floor(opts?.audioIdx ?? 0))),
+  });
+  if (opts?.forceTranscode) {
+    params.set('forceTranscode', '1');
+  }
+  if (opts?.preferredLang) {
+    params.set('preferredLang', opts.preferredLang);
+  }
+  if (opts?.explicitAudio) {
+    params.set('explicitAudio', '1');
+  }
+  try {
+    const res = await fetch(`${base}/hls/start?${params.toString()}`, {
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = (await res.json().catch(() => ({}))) as CitadelHlsSessionResult;
+    return { ...data, ok: res.ok && Boolean(data.ok), status: res.status };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to start local HLS engine',
+    };
+  }
+}
+
+export function stopCitadelHlsSession(baseUrl: string): void {
+  const base = normalizeTransmuxBase(baseUrl);
+  if (!base) return;
+  void fetch(`${base}/hls/stop`, { signal: AbortSignal.timeout(2000) }).catch(() => {});
+}
+
+export function buildTransmuxThumbUrl(
+  baseUrl: string,
+  rawUrl: string,
+  sec: number,
+  opts?: { nearest?: boolean },
+): string {
+  const base = normalizeTransmuxBase(baseUrl);
+  const bucketSec = Math.max(0, Math.round(sec / 5) * 5);
+  const nearestPart = opts?.nearest ? '&nearest=1' : '';
+  return `${base}/thumb?url=${encodeURIComponent(rawUrl)}&t=${bucketSec}${nearestPart}`;
+}
+
+export function triggerThumbPrewarm(
+  baseUrl: string,
+  rawUrl: string,
+  durationSec: number,
+  focusSec?: number,
+): void {
+  const base = normalizeTransmuxBase(baseUrl);
+  if (!base || !rawUrl || !Number.isFinite(durationSec) || durationSec < 30) return;
+  const dur = Math.floor(durationSec);
+  const focusPart =
+    typeof focusSec === 'number' && Number.isFinite(focusSec)
+      ? `&focus=${Math.max(0, Math.floor(focusSec))}`
+      : '';
+  void fetch(
+    `${base}/thumbs/prewarm?url=${encodeURIComponent(rawUrl)}&duration=${dur}${focusPart}`,
+    { signal: AbortSignal.timeout(2500) },
+  ).catch(() => {});
+}

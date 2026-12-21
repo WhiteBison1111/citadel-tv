@@ -1,0 +1,420 @@
+import { Hono } from 'hono';
+import type { WorkerEnv } from '../env.js';
+
+export const proxyRoutes = new Hono<{ Bindings: WorkerEnv }>();
+
+function isBlockedIpv4Octets(octets: number[]): boolean {
+  if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+    return true;
+  }
+  const [a, b, c] = octets;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  );
+}
+
+function isBlockedIpv6(host: string): boolean {
+  const addr = host.replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!addr.includes(':')) return false;
+
+  const dottedTail = addr.match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (dottedTail) {
+    const octets = dottedTail[1].split('.').map(Number);
+    if (addr.startsWith('::ffff:') || addr.startsWith('::')) return isBlockedIpv4Octets(octets);
+  }
+
+  const halves = addr.split('::');
+  if (halves.length > 2) return true;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (missing < 0 || (halves.length === 1 && head.length !== 8)) return true;
+  const groups = [...head, ...Array<string>(missing).fill('0'), ...tail];
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return true;
+
+  const nums = groups.map((g) => parseInt(g, 16));
+  const [first, second] = nums;
+  const embeddedTail = (): number[] => [
+    nums[6] >> 8,
+    nums[6] & 0xff,
+    nums[7] >> 8,
+    nums[7] & 0xff,
+  ];
+
+  if (nums.every((n) => n === 0)) return true; // ::
+  if (nums.slice(0, 7).every((n) => n === 0) && nums[7] === 1) return true; // ::1
+  if ((first & 0xfe00) === 0xfc00) return true; // Unique local fc00::/7
+  if ((first & 0xffc0) === 0xfe80) return true; // Link-local fe80::/10
+  if ((first & 0xff00) === 0xff00) return true; // Multicast
+  if (first === 0x2001 && second === 0x0db8) return true; // Documentation
+  if (nums.slice(0, 5).every((n) => n === 0) && nums[5] === 0xffff) {
+    if (isBlockedIpv4Octets(embeddedTail())) return true; // IPv4-mapped ::ffff:0:0/96
+  }
+  if (nums.slice(0, 6).every((n) => n === 0) && (nums[6] !== 0 || nums[7] > 1)) {
+    if (isBlockedIpv4Octets(embeddedTail())) return true; // IPv4-compatible ::/96
+  }
+  if (first === 0x0064 && second === 0xff9b && nums.slice(2, 6).every((n) => n === 0)) {
+    if (isBlockedIpv4Octets(embeddedTail())) return true; // NAT64 64:ff9b::/96
+  }
+  return false;
+}
+
+export function isSafeExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const bareHost = host.replace(/^\[|\]$/g, '');
+    if (
+      !bareHost ||
+      bareHost === 'localhost' ||
+      bareHost === 'metadata' ||
+      bareHost === 'instance-data' ||
+      bareHost.endsWith('.local') ||
+      bareHost.endsWith('.internal') ||
+      bareHost.endsWith('.localhost') ||
+      bareHost.endsWith('.home.arpa')
+    ) {
+      return false;
+    }
+
+    if (bareHost.includes(':')) {
+      return !isBlockedIpv6(host);
+    }
+
+    const ipv4Match = bareHost.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+      const octets = ipv4Match.slice(1).map(Number);
+      return !isBlockedIpv4Octets(octets);
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface SafeFetchResult {
+  response: Response;
+  finalUrl: string;
+}
+
+/**
+ * Fetch an external URL while validating every redirect hop before it is requested.
+ * Workers' default `redirect: "follow"` would contact the redirect target before we can inspect it.
+ */
+export async function fetchSafeExternal(
+  rawUrl: string,
+  init: RequestInit = {},
+  maxRedirects = 5,
+): Promise<SafeFetchResult> {
+  let currentUrl = rawUrl;
+  for (let redirects = 0; redirects <= maxRedirects; redirects++) {
+    if (!isSafeExternalUrl(currentUrl)) {
+      throw new Error('Blocked unsafe external URL');
+    }
+    const response = await fetch(currentUrl, { ...init, redirect: 'manual' });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) return { response, finalUrl: currentUrl };
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore body cancel error
+      }
+      if (redirects === maxRedirects) {
+        throw new Error('Too many redirects');
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return { response, finalUrl: currentUrl };
+  }
+  throw new Error('Too many redirects');
+}
+
+export function rewriteHlsPlaylist(
+  playlistText: string,
+  baseUrl: string,
+  proxyEndpointBase: string,
+): string {
+  const wrapProxy = (target: string): string => {
+    try {
+      const resolved = new URL(target, baseUrl).toString();
+      if (!isSafeExternalUrl(resolved)) return target;
+      return `${proxyEndpointBase}?url=${encodeURIComponent(resolved)}`;
+    } catch {
+      return target;
+    }
+  };
+
+  return playlistText
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+
+      // Rewrite URI="..." inside #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA, etc.
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/g, (_m, uri: string) => `URI="${wrapProxy(uri)}"`);
+      }
+
+      return wrapProxy(trimmed);
+    })
+    .join('\n');
+}
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+proxyRoutes.options('/', (c) => {
+  return c.body(null, 204, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range, Content-Type, Accept',
+  });
+});
+
+proxyRoutes.options('/resolve', (c) => {
+  return c.body(null, 204, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept',
+  });
+});
+
+proxyRoutes.get('/resolve', async (c) => {
+  const targetUrl = c.req.query('url');
+  if (!targetUrl || !isSafeExternalUrl(targetUrl)) {
+    return c.json({ error: 'Invalid or blocked target URL' }, 403);
+  }
+
+  try {
+    const upstreamResult = await fetchSafeExternal(targetUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Range: 'bytes=0-0',
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    const upstream = upstreamResult.response;
+
+    try {
+      await upstream.body?.cancel();
+    } catch {
+      // ignore body cancel error
+    }
+
+    const resolvedUrl = upstreamResult.finalUrl;
+
+    const acao = (upstream.headers.get('access-control-allow-origin') || '').trim();
+    const corsAllowed = acao === '*' || acao.length > 0;
+    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    const acceptRanges =
+      upstream.headers.get('accept-ranges') || (upstream.status === 206 ? 'bytes' : '');
+
+    return c.json(
+      {
+        ok: upstream.ok || upstream.status === 206,
+        status: upstream.status,
+        resolvedUrl,
+        corsAllowed,
+        contentType,
+        acceptRanges,
+      },
+      200,
+      {
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      },
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    const blocked = message.includes('Blocked unsafe external URL') || message.includes('Too many redirects');
+    return c.json(
+      { error: blocked ? 'Redirect target blocked' : 'Upstream resolve error', detail: message },
+      blocked ? 403 : 502,
+      {
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+      },
+    );
+  }
+});
+
+proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
+  const targetUrl = c.req.query('url');
+  if (!targetUrl || !isSafeExternalUrl(targetUrl)) {
+    return c.json({ error: 'Invalid or blocked target URL' }, 403);
+  }
+
+  const upstreamHeaders = new Headers();
+  const range = c.req.header('Range');
+  if (range) upstreamHeaders.set('Range', range);
+  upstreamHeaders.set('User-Agent', BROWSER_UA);
+
+  try {
+    const upstreamResult = await fetchSafeExternal(targetUrl, {
+      method: c.req.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers: upstreamHeaders,
+    });
+    const upstream = upstreamResult.response;
+    const upstreamUrl = upstreamResult.finalUrl;
+
+    const contentType = upstream.headers.get('content-type') ?? 'application/octet-stream';
+    const isHls =
+      targetUrl.toLowerCase().includes('.m3u8') ||
+      contentType.toLowerCase().includes('mpegurl') ||
+      contentType.toLowerCase().includes('x-mpegurl');
+
+    const responseHeaders = new Headers();
+    responseHeaders.set('Access-Control-Allow-Origin', '*');
+    responseHeaders.set(
+      'Access-Control-Expose-Headers',
+      'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+    );
+    responseHeaders.set('Content-Type', isHls ? 'application/vnd.apple.mpegurl; charset=utf-8' : contentType);
+
+    if (isHls && c.req.method !== 'HEAD') {
+      const text = await upstream.text();
+      const requestUrl = new URL(c.req.url);
+      const proxyEndpointBase = `${requestUrl.origin}/api/proxy`;
+      const rewritten = rewriteHlsPlaylist(text, upstreamUrl, proxyEndpointBase);
+      return new Response(rewritten, {
+        status: upstream.status,
+        headers: responseHeaders,
+      });
+    }
+
+    for (const h of ['content-length', 'content-range', 'accept-ranges', 'cache-control']) {
+      const val = upstream.headers.get(h);
+      if (val) responseHeaders.set(h, val);
+    }
+
+    if (c.req.method === 'HEAD') {
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      return new Response(null, {
+        status: upstream.status,
+        headers: responseHeaders,
+      });
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: responseHeaders,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    const blocked = message.includes('Blocked unsafe external URL') || message.includes('Too many redirects');
+    return c.json(
+      { error: blocked ? 'Redirect target blocked' : 'Upstream proxy error', detail: message },
+      blocked ? 403 : 502,
+    );
+  }
+});
+
+function formatVttTimestamp(msTotal: number): string {
+  const clamped = Math.max(0, Math.round(msTotal));
+  const hrs = Math.floor(clamped / 3600000);
+  const mins = Math.floor((clamped % 3600000) / 60000);
+  const secs = Math.floor((clamped % 60000) / 1000);
+  const ms = clamped % 1000;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+}
+
+export function srtToWebVtt(rawText: string, offsetSec = 0): string {
+  const clean = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  const safeOffsetMs = Math.max(-10000, Math.min(10000, Math.round((offsetSec || 0) * 1000)));
+  const normalized = /^WEBVTT/i.test(clean)
+    ? clean
+    : (() => {
+        const lines = clean.split('\n').map((line) =>
+          line.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2'),
+        );
+        const converted = lines.filter((line, idx) => {
+          if (/^\d+$/.test(line.trim())) {
+            const next = lines[idx + 1] ?? '';
+            if (/\d{2}:\d{2}:\d{2}\.\d{3}\s*-->/.test(next)) return false;
+          }
+          return true;
+        });
+        return `WEBVTT\n\n${converted.join('\n')}\n`;
+      })();
+
+  if (safeOffsetMs === 0) return normalized;
+
+  return normalized.replace(
+    /(\d{2}):(\d{2}):(\d{2})\.(\d{3})/g,
+    (_m, hh: string, mm: string, ss: string, mmm: string) => {
+      const totalMs =
+        Number(hh) * 3600000 + Number(mm) * 60000 + Number(ss) * 1000 + Number(mmm) + safeOffsetMs;
+      return formatVttTimestamp(totalMs);
+    },
+  );
+}
+
+proxyRoutes.get('/vtt', async (c) => {
+  const targetUrl = c.req.query('url');
+  if (!targetUrl || !isSafeExternalUrl(targetUrl)) {
+    return c.json({ error: 'Invalid or blocked subtitle URL' }, 403);
+  }
+  const offsetRaw = Number(c.req.query('offset') ?? '0');
+  const offsetSec = Number.isFinite(offsetRaw) ? offsetRaw : 0;
+
+  try {
+    const { response: res } = await fetchSafeExternal(targetUrl, {
+      headers: {
+        'User-Agent': 'Stremio/4.4 CitadelTV/1.0',
+        Accept: 'text/vtt, text/plain, application/x-subrip, application/gzip, */*',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) return c.json({ error: `Subtitle upstream HTTP ${res.status}` }, 502);
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let text: string;
+    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      const stream = new Response(bytes).body?.pipeThrough(new DecompressionStream('gzip'));
+      if (!stream) return c.json({ error: 'Gzip decompression unavailable' }, 502);
+      text = await new Response(stream).text();
+    } else {
+      text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    }
+    const vtt = srtToWebVtt(text, offsetSec);
+    return new Response(vtt, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/vtt; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Subtitle proxy failed';
+    const blocked = message.includes('Blocked unsafe external URL') || message.includes('Too many redirects');
+    return c.json(
+      { error: blocked ? 'Redirect target blocked' : message },
+      blocked ? 403 : 502,
+    );
+  }
+});

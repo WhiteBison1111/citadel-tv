@@ -1,0 +1,12 @@
+services:
+  citadel-transmux:
+    build: .
+    container_name: citadel-transmux
+    restart: unless-stopped
+    ports:
+      # Loopback-only by default. For remote access, bind 0.0.0.0 only behind an authenticated HTTPS reverse proxy.
+      - "127.0.0.1:11471:11471"
+    environment:
+      - PORT=11471
+      - HOST=0.0.0.0
+      - ALLOW_PRIVATE_URLS=0

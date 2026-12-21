@@ -1,0 +1,4990 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FastForward,
+  Gauge,
+  Layers,
+  ListVideo,
+  Maximize,
+  Maximize2,
+  Minimize,
+  Moon,
+  Pause,
+  PictureInPicture2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  SkipForward,
+  Sparkles,
+  Subtitles,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  buildExternalPlayerUrl,
+  getStreamLanguages,
+  resolvePreferredLanguage,
+  scoreStreamForPlayback,
+  type CastMember,
+  type ExternalSubtitleTrack,
+  type MediaSegments,
+  type ResolvedStream,
+  type XRayResponse,
+} from '@normandy/shared';
+import { useAppStore } from '../store/useAppStore';
+import {
+  autoSelectEmbeddedAudioByLang,
+  captureCurrentVideoFrame,
+  captureProxiedVideoFrame,
+  captureZoomCropFromVideo,
+  checkVideoHasAudioDecoded,
+  destroyActiveWebPlayer,
+  detectBrowserAudioCapabilities,
+  getActivePlayerPosition,
+  getActivePlayerPositionSync,
+  getDeviceLocale,
+  getPlayerTracks,
+  isIosDevice,
+  isLikelyBrowserSilentCodec,
+  isNativeAndroidTv,
+  isTransmuxActive,
+  mountSinglePlayer,
+  pauseActivePlayer,
+  resumeActivePlayer,
+  seekActivePlayer,
+  selectPlayerTrack,
+  setActivePlayerSpeed,
+  setActivePlayerVolume,
+  setTransmuxProbedInfo,
+  stopActivePlayer,
+  switchActiveSource,
+  syncActivePlayerToLiveEdge,
+  type TransmuxPlayerOption,
+} from '../lib/playerBridge';
+import { extractDialogueWindow, parseVttCues, type VttCue } from '../lib/vttDialogue';
+import { buildCastContactSheet, type CastContactSheetResult } from '../lib/castContactSheet';
+import { prepareCastFaceEmbeddings, scanFrameWithFaceId } from '../lib/faceXRay';
+import {
+  cleanTrackLabel,
+  getLanguageMeta,
+  getTrackQualities,
+  groupTracksByLanguage,
+  matchesPreferredLanguages,
+} from '../lib/trackLabels';
+import {
+  analyzeXRayFrame,
+  autoDetectTransmuxServer,
+  buildVttSubtitleProxyUrl,
+  fetchMediaSegments,
+  fetchStreamsForTitle,
+  fetchSubtitlesWithMeta,
+  fetchTitleCredits,
+  type SubtitleSourceDiagnostic,
+  getDesktopBridgeInfo,
+  isEmbeddedMpvShell,
+  probeTransmuxStream,
+  resolveDebridStream,
+  resolveStreamUrlForWeb,
+  testTransmuxServer,
+} from '../lib/api';
+import {
+  captureMoviFrame,
+  destroyMoviPlayer,
+  isMoviWebCodecsSupported,
+  mountMoviPlayer,
+  pauseMoviPlayer,
+  resumeMoviPlayer,
+  seekMoviPlayer,
+  selectMoviAudioTrack,
+  selectMoviSubtitleTrack,
+  setMoviFitMode,
+  setMoviSpeed,
+  setMoviSubtitleDelay,
+  setMoviVolume,
+} from '../lib/moviBridge';
+import { XRayOverlay } from './XRayOverlay';
+import { OtherVersionsDrawer } from './OtherVersionsDrawer';
+import { SeekPreviewCard } from './SeekPreviewCard';
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(fallback);
+    }, ms);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+function downscaleFrameBase64(
+  dataUrl: string,
+  maxWidth = 960,
+  quality = 0.78,
+): Promise<string> {
+  if (!dataUrl || dataUrl.length < 90_000 || typeof Image === 'undefined') {
+    return Promise.resolve(dataUrl);
+  }
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h || w <= maxWidth) {
+          resolve(dataUrl);
+          return;
+        }
+        const scale = maxWidth / w;
+        const targetW = Math.round(w * scale);
+        const targetH = Math.round(h * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const out = canvas.toDataURL('image/jpeg', quality);
+        resolve(out && out.length < dataUrl.length ? out : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+const ASPECT_CYCLE: Array<'contain' | 'cover' | 'fill'> = ['contain', 'cover', 'fill'];
+const ASPECT_LABELS: Record<'contain' | 'cover' | 'fill', string> = {
+  contain: 'Fit',
+  cover: 'Zoom',
+  fill: 'Stretch',
+};
+
+const LANG_SHORT_CODES: Record<string, string> = {
+  English: 'en',
+  Spanish: 'es',
+  French: 'fr',
+  German: 'de',
+  Italian: 'it',
+  Portuguese: 'pt',
+  Japanese: 'ja',
+  Korean: 'ko',
+  Hindi: 'hi',
+  Russian: 'ru',
+  Polish: 'pl',
+  Dutch: 'nl',
+  Turkish: 'tr',
+  Arabic: 'ar',
+  Chinese: 'zh',
+  Ukrainian: 'uk',
+};
+
+export const VideoPlayerModal: React.FC = () => {
+  const {
+    activePlayback,
+    selectedTitle,
+    startPlayback,
+    closePlayback,
+    switchPlaybackVersion,
+    openActorProfile,
+    recordWatchProgress,
+    autoProxyWebStreams,
+    setAutoProxyWebStreams,
+    debrid,
+    playback,
+    setPlayback,
+    byok,
+    addons,
+    titleOptimizer,
+    subtitleStyle,
+    setSubtitleStyle,
+    playerVolume,
+    playerMuted,
+    setPlayerAudio,
+  } = useAppStore();
+
+  const nativeAndroid = isNativeAndroidTv();
+  const embeddedMpv = isEmbeddedMpvShell();
+  const isIos = isIosDevice();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const moviCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const posRef = useRef({ currentTime: 0, duration: 0 });
+  const triedStreamIdsRef = useRef<Set<string>>(new Set());
+  const autoSkipCountRef = useRef(0);
+  const activePlayableUrlRef = useRef<string>('');
+  const xrayRunSeqRef = useRef(0);
+  const xrayAbortRef = useRef<AbortController | null>(null);
+  const xrayCacheRef = useRef<Map<string, XRayResponse>>(new Map());
+  useEffect(() => () => {
+    xrayAbortRef.current?.abort();
+  }, []);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const skipPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const preloadedNextRef = useRef<{
+    episodeIdx: number;
+    stream: ResolvedStream;
+    versions: ResolvedStream[];
+    playableUrl: string;
+  } | null>(null);
+  const preloadingNextRef = useRef<number | null>(null);
+  const preloadVideoRef = useRef<HTMLVideoElement | null>(null);
+  const lastUiTimeUpdateRef = useRef(0);
+  const seekDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSeekTargetRef = useRef<number | null>(null);
+  const transmuxKindCacheRef = useRef<Map<string, 'citadel' | 'stremio'>>(new Map());
+  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const vttCuesCacheRef = useRef<{ cacheKey: string; cues: VttCue[] } | null>(null);
+  const creditsCacheRef = useRef<Map<string, CastMember[]>>(new Map());
+  const castSheetCacheRef = useRef<Map<string, CastContactSheetResult>>(new Map());
+  const mpvLoadedSubKeyRef = useRef<string | null>(null);
+  const h264FallbackTriedRef = useRef(false);
+  const iosFallbackCountRef = useRef(0);
+  const resumePosOverrideRef = useRef<number | null>(null);
+
+  const [isPaused, setIsPaused] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [playbackError, setPlaybackError] = useState<{
+    message: string;
+    isIosMkv?: boolean;
+  } | null>(null);
+  const [droppedFramesBanner, setDroppedFramesBanner] = useState(false);
+  const [nativeMpvActive, setNativeMpvActive] = useState(false);
+  const [mpvBuffering, setMpvBuffering] = useState(false);
+  const [moviActive, setMoviActive] = useState(false);
+  const [moviBuffering, setMoviBuffering] = useState(false);
+  const [moviSubtitleCue, setMoviSubtitleCue] = useState('');
+  const [moviExtSubCues, setMoviExtSubCues] = useState<VttCue[]>([]);
+  const [moviSoftwareDecode, setMoviSoftwareDecode] = useState<{
+    software: boolean;
+    reason: string | null;
+  } | null>(null);
+  const [swDecodeBannerDismissed, setSwDecodeBannerDismissed] = useState(false);
+  const [iosExternalLaunched, setIosExternalLaunched] = useState<{
+    appName: string;
+    deepLink: string;
+    rawUrl: string;
+  } | null>(null);
+  const [iosBypassExternalOnce, setIosBypassExternalOnce] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [showVersions, setShowVersions] = useState(false);
+  const [showSubtitlesDrawer, setShowSubtitlesDrawer] = useState(false);
+  const [trackDrawerTab, setTrackDrawerTab] = useState<'subtitles' | 'audio' | 'style'>('subtitles');
+  const [showEpisodesDrawer, setShowEpisodesDrawer] = useState(false);
+  const [showXRay, setShowXRay] = useState(false);
+  const [xrayLoading, setXrayLoading] = useState(false);
+  const [xrayData, setXrayData] = useState<XRayResponse | null>(null);
+  const [frameTainted, setFrameTainted] = useState(false);
+  const [zoomPickMode, setZoomPickMode] = useState(false);
+  const [zoomReticle, setZoomReticle] = useState<{ xPct: number; yPct: number } | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [codecWarningDismissed, setCodecWarningDismissed] = useState(false);
+  const [runtimeAudioSilent, setRuntimeAudioSilent] = useState(false);
+  const [transmuxBridgeActive, setTransmuxBridgeActive] = useState(false);
+  const [activeTransmuxServerUrl, setActiveTransmuxServerUrl] = useState('');
+  const [activeEncoderLabel, setActiveEncoderLabel] = useState('');
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [playableStreamUrl, setPlayableStreamUrl] = useState('');
+  const [hoverSec, setHoverSec] = useState<number | null>(null);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
+  const [skipPreview, setSkipPreview] = useState<{ sec: number; delta: number } | null>(null);
+  const [segments, setSegments] = useState<MediaSegments | null>(null);
+  const [dismissedSegmentKey, setDismissedSegmentKey] = useState<string | null>(null);
+  const [sponsorToast, setSponsorToast] = useState<string | null>(null);
+  const skippedSponsorKeysRef = useRef<Set<string>>(new Set());
+  const [nextEpisodePreloaded, setNextEpisodePreloaded] = useState(false);
+
+  // Nuvio + Mtivi player controls state
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(playback.defaultPlaybackSpeed ?? 1);
+  const [aspectMode, setAspectMode] = useState<'contain' | 'cover' | 'fill'>(
+    playback.defaultAspectRatio ?? 'contain',
+  );
+  const [sleepMinutes, setSleepMinutes] = useState<number | null>(null);
+  const [subtitleOffsetSec, setSubtitleOffsetSec] = useState<number>(0);
+
+  // Autoplay Up Next overlay
+  const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+  const [upNextDismissed, setUpNextDismissed] = useState(false);
+  const [loadingNextEp, setLoadingNextEp] = useState(false);
+
+  // Subtitles & Audio tracks state
+  const [externalSubs, setExternalSubs] = useState<ExternalSubtitleTrack[]>([]);
+  const [externalSubSources, setExternalSubSources] = useState<SubtitleSourceDiagnostic[]>([]);
+  const [loadingExternalSubs, setLoadingExternalSubs] = useState(false);
+  const [syncingLiveEdge, setSyncingLiveEdge] = useState(false);
+  const [embeddedTracks, setEmbeddedTracks] = useState<{
+    audio: Array<{ id: string; label: string; lang?: string }>;
+    subtitles: Array<{ id: string; label: string; lang?: string }>;
+  }>({ audio: [], subtitles: [] });
+  const [activeExternalSubId, setActiveExternalSubId] = useState<string | null>(null);
+  const [activeEmbeddedSubId, setActiveEmbeddedSubId] = useState<string | null>(null);
+  const [activeAudioTrackId, setActiveAudioTrackId] = useState<string | null>(null);
+  const [showAllSubsOverride, setShowAllSubsOverride] = useState(false);
+  const [showAllAudioOverride, setShowAllAudioOverride] = useState(false);
+
+  const preferredSubLangs = useMemo(() => {
+    if (subtitleStyle.preferredLanguages && subtitleStyle.preferredLanguages.length > 0) {
+      return subtitleStyle.preferredLanguages;
+    }
+    return subtitleStyle.language && subtitleStyle.language !== 'Off'
+      ? [subtitleStyle.language]
+      : [];
+  }, [subtitleStyle.preferredLanguages, subtitleStyle.language]);
+
+  const preferredAudioLangs = useMemo(() => {
+    if (playback.preferredAudioLanguages && playback.preferredAudioLanguages.length > 0) {
+      return playback.preferredAudioLanguages;
+    }
+    return [resolvePreferredLanguage(playback.preferredAudioLang, getDeviceLocale())];
+  }, [playback.preferredAudioLanguages, playback.preferredAudioLang]);
+
+  const filterSubsActive =
+    Boolean(subtitleStyle.onlyShowPreferredLanguages) &&
+    preferredSubLangs.length > 0 &&
+    !showAllSubsOverride;
+
+  const filterAudioActive =
+    Boolean(playback.onlyShowPreferredAudioLanguages) &&
+    preferredAudioLangs.length > 0 &&
+    !showAllAudioOverride;
+
+  const visibleEmbeddedSubs = useMemo(() => {
+    if (!filterSubsActive) return embeddedTracks.subtitles;
+    return embeddedTracks.subtitles.filter(
+      (t) => t.id === activeEmbeddedSubId || matchesPreferredLanguages(t.lang, t.label, preferredSubLangs, false),
+    );
+  }, [embeddedTracks.subtitles, filterSubsActive, activeEmbeddedSubId, preferredSubLangs]);
+
+  const visibleExternalSubs = useMemo(() => {
+    if (!filterSubsActive) return externalSubs;
+    return externalSubs.filter(
+      (s) => s.id === activeExternalSubId || matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
+    );
+  }, [externalSubs, filterSubsActive, activeExternalSubId, preferredSubLangs]);
+
+  const hiddenSubCount = Math.max(
+    0,
+    embeddedTracks.subtitles.length + externalSubs.length - (visibleEmbeddedSubs.length + visibleExternalSubs.length),
+  );
+
+  const visibleEmbeddedAudio = useMemo(() => {
+    if (!filterAudioActive) return embeddedTracks.audio;
+    return embeddedTracks.audio.filter(
+      (a) => a.id === activeAudioTrackId || matchesPreferredLanguages(a.lang, a.label, preferredAudioLangs, true),
+    );
+  }, [embeddedTracks.audio, filterAudioActive, activeAudioTrackId, preferredAudioLangs]);
+
+  const hiddenAudioCount = Math.max(0, embeddedTracks.audio.length - visibleEmbeddedAudio.length);
+
+  useEffect(() => {
+    setShowAllSubsOverride(false);
+    setShowAllAudioOverride(false);
+  }, [activePlayback?.mediaId]);
+
+  const supportsXRay = Boolean(
+    activePlayback &&
+      activePlayback.mediaType !== 'sports' &&
+      activePlayback.mediaType !== 'channel' &&
+      activePlayback.mediaType !== 'wetube' &&
+      !activePlayback.isLive,
+  );
+
+  const clearXRayState = useCallback(() => {
+    xrayRunSeqRef.current++;
+    xrayAbortRef.current?.abort();
+    xrayAbortRef.current = null;
+    setShowXRay(false);
+    setXrayLoading(false);
+    setXrayData(null);
+    setZoomPickMode(false);
+    setZoomReticle(null);
+  }, []);
+
+  // Automatically clear stale actor results whenever playback resumes so the next
+  // pause starts clean instead of flashing the previous scene's actor.
+  useEffect(() => {
+    if (!isPaused) {
+      clearXRayState();
+    }
+  }, [isPaused, clearXRayState]);
+
+  // Pre-fetch & cache full TMDB credits + Face ID embeddings (or contact sheet for Vision LLM)
+  // on title open so pausing for X-Ray hits 0ms cache.
+  useEffect(() => {
+    if (!activePlayback || !supportsXRay) return;
+    const key = `${activePlayback.mediaType}:${activePlayback.mediaId}`;
+    const prefEngine = playback.xrayEngine ?? 'hybrid_face_id';
+    const isAnimated = Boolean(selectedTitle?.genres?.some((g) => /animation|anime/i.test(g)));
+    const preloadFaceId = prefEngine !== 'vision_llm' && !(prefEngine === 'hybrid_face_id' && isAnimated);
+    let cancelled = false;
+    const warmCastModels = (list: CastMember[]) => {
+      if (list.length === 0) return;
+      if (preloadFaceId) {
+        void prepareCastFaceEmbeddings(list, 24).catch(() => {});
+      } else if (!castSheetCacheRef.current.has(key)) {
+        void buildCastContactSheet(list, 16)
+          .then((sheet) => {
+            if (!cancelled && sheet) {
+              castSheetCacheRef.current.set(key, sheet);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    const existing = creditsCacheRef.current.get(key);
+    if (existing) {
+      warmCastModels(existing);
+      return;
+    }
+
+    if (activePlayback.cast.length > 0) {
+      warmCastModels(activePlayback.cast);
+    }
+
+    void fetchTitleCredits(activePlayback.mediaType, activePlayback.mediaId)
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          creditsCacheRef.current.set(key, list);
+          castSheetCacheRef.current.delete(key);
+          warmCastModels(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activePlayback?.mediaId, activePlayback?.mediaType, supportsXRay, playback.xrayEngine, selectedTitle?.genres]);
+
+  const episodesList = activePlayback?.episodesList ?? [];
+  const currentEpisodeIndex = activePlayback?.currentEpisodeIndex ?? -1;
+  const nextEpisode = useMemo(() => {
+    if (!activePlayback || activePlayback.isLive || episodesList.length === 0) return null;
+    if (currentEpisodeIndex >= 0 && currentEpisodeIndex + 1 < episodesList.length) {
+      return { ep: episodesList[currentEpisodeIndex + 1], idx: currentEpisodeIndex + 1 };
+    }
+    return null;
+  }, [activePlayback, episodesList, currentEpisodeIndex]);
+
+  const getDialogueContext = useCallback(
+    async (timestampSec: number): Promise<string | undefined> => {
+      const selected = externalSubs.find((s) => s.id === activeExternalSubId) ?? null;
+      const preferredTrack =
+        selected ??
+        (preferredSubLangs.length > 0
+          ? externalSubs.find((s) => matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false))
+          : undefined) ??
+        externalSubs.find((s) => /^(en|eng|english)$/i.test(s.lang.trim())) ??
+        externalSubs[0] ??
+        null;
+
+      if (preferredTrack) {
+        const key = `${preferredTrack.id}:${subtitleOffsetSec}`;
+        let cues: VttCue[] | null =
+          vttCuesCacheRef.current?.cacheKey === key ? vttCuesCacheRef.current.cues : null;
+        if (!cues) {
+          try {
+            const res = await fetch(buildVttSubtitleProxyUrl(preferredTrack.url, subtitleOffsetSec), {
+              signal: AbortSignal.timeout(3000),
+            });
+            if (res.ok) {
+              const vtt = await res.text();
+              cues = parseVttCues(vtt);
+              vttCuesCacheRef.current = { cacheKey: key, cues };
+            }
+          } catch {
+            // Fall through to native textTracks
+          }
+        }
+        if (cues && cues.length > 0) {
+          const snippet = extractDialogueWindow(cues, timestampSec);
+          if (snippet) return snippet;
+        }
+      }
+
+      const v = videoRef.current;
+      if (v && v.textTracks && v.textTracks.length > 0) {
+        const minSec = Math.max(0, timestampSec - 45);
+        const maxSec = timestampSec + 15;
+        const collected: string[] = [];
+        for (let i = 0; i < v.textTracks.length; i++) {
+          const tt = v.textTracks[i];
+          if (!tt.cues || tt.cues.length === 0) continue;
+          for (let j = 0; j < tt.cues.length; j++) {
+            const cue = tt.cues[j] as VTTCue;
+            if (cue.endTime < minSec || cue.startTime > maxSec) continue;
+            const txt = String(cue.text ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+            if (txt) {
+              const safe = Math.max(0, Math.floor(cue.startTime));
+              collected.push(
+                `[${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}] ${txt}`,
+              );
+            }
+          }
+          if (collected.length > 0) break;
+        }
+        if (collected.length > 0) {
+          return collected.join('\n').slice(-1000);
+        }
+      }
+
+      return undefined;
+    },
+    [externalSubs, activeExternalSubId, subtitleOffsetSec, preferredSubLangs],
+  );
+
+  const runXRayAnalysis = useCallback(
+    async (
+      timestampSec: number,
+      options?: {
+        crop?: { x: number; y: number };
+        forceRescan?: boolean;
+        forceEngine?: 'face_id' | 'vision_llm';
+      },
+    ) => {
+      if (!activePlayback) return;
+      if (
+        activePlayback.mediaType === 'sports' ||
+        activePlayback.mediaType === 'channel' ||
+        activePlayback.mediaType === 'wetube' ||
+        activePlayback.isLive
+      ) {
+        return;
+      }
+
+      const mySeq = ++xrayRunSeqRef.current;
+      xrayAbortRef.current?.abort();
+      const controller = new AbortController();
+      xrayAbortRef.current = controller;
+      const isStale = () => mySeq !== xrayRunSeqRef.current;
+
+      const prefEngine = playback.xrayEngine ?? 'hybrid_face_id';
+      const isAnimatedTitle = Boolean(
+        selectedTitle?.genres?.some((g) => /animation|anime/i.test(g)),
+      );
+      const useFaceIdEngine =
+        options?.forceEngine === 'face_id' ||
+        (options?.forceEngine !== 'vision_llm' &&
+          prefEngine !== 'vision_llm' &&
+          !(prefEngine === 'hybrid_face_id' && isAnimatedTitle));
+      const engineTag = useFaceIdEngine ? 'face' : 'llm';
+
+      const bucketSec = Math.floor(Math.max(0, timestampSec) / 2) * 2;
+      const cropKey = options?.crop
+        ? `:crop:${Math.round(options.crop.x * 100)}:${Math.round(options.crop.y * 100)}`
+        : '';
+      const cacheKey = `xray:v9:${engineTag}:${activePlayback.mediaId}:${activePlayback.season ?? 0}:${activePlayback.episode ?? 0}:${bucketSec}${cropKey}`;
+      const canUseCache = !options?.forceRescan && !options?.crop;
+
+      setShowXRay(true);
+      if (canUseCache) {
+        const cached = xrayCacheRef.current.get(cacheKey);
+        if (cached) {
+          setXrayData(cached);
+          setXrayLoading(false);
+          setZoomReticle(null);
+          if (xrayAbortRef.current === controller) xrayAbortRef.current = null;
+          return;
+        }
+      }
+      // Clear any previous scene's actor immediately so the overlay never looks stuck on an old person.
+      setXrayData(null);
+      setXrayLoading(true);
+      setFrameTainted(false);
+      try {
+        const prevUrl = activePlayableUrlRef.current;
+        const desktopBridge = getDesktopBridgeInfo();
+        // Only the legacy Electron shell exposes a fast /direct stream endpoint.
+        // The Windows Rust shell hosts a thumbnail-only server and embedded MPV
+        // captures directly, so skip the wasted offscreen previous-frame capture there.
+        const canGrabLocalPrevFrame =
+          !nativeAndroid &&
+          !embeddedMpv &&
+          timestampSec > 4 &&
+          Boolean(desktopBridge?.transmuxUrl) &&
+          !desktopBridge?.mpv &&
+          Boolean(prevUrl) &&
+          !/\.m3u8(\?|$)/i.test(prevUrl);
+
+        const capturePromise: Promise<{ base64?: string; tainted?: boolean }> = moviActive
+          ? Promise.resolve(captureMoviFrame())
+          : nativeMpvActive && getDesktopBridgeInfo()?.mpv
+            ? getDesktopBridgeInfo()!
+                .mpv!.captureFrame()
+                .then((r) =>
+                  r.ok && r.base64
+                    ? { base64: r.base64, tainted: false }
+                    : { base64: undefined, tainted: false },
+                )
+                .catch(() => ({ base64: undefined, tainted: false }))
+            : captureCurrentVideoFrame(videoRef.current);
+
+        // Reuse pre-fetched full TMDB credits from cache (0ms on pause) instead of re-fetching every pause.
+        const creditsKey = `${activePlayback.mediaType}:${activePlayback.mediaId}`;
+        const cachedCredits = creditsCacheRef.current.get(creditsKey);
+        const castPromise = cachedCredits
+          ? Promise.resolve(cachedCredits)
+          : fetchTitleCredits(activePlayback.mediaType, activePlayback.mediaId)
+              .then((list) => {
+                if (list.length > 0) creditsCacheRef.current.set(creditsKey, list);
+                return list;
+              })
+              .catch(() => activePlayback.cast);
+
+        const [captureRes, castList, dialogueContext, localPrev] = await Promise.all([
+          capturePromise,
+          withTimeout(castPromise, 1800, cachedCredits ?? activePlayback.cast),
+          withTimeout<string | undefined>(
+            getDialogueContext(timestampSec).catch(() => undefined),
+            450,
+            undefined,
+          ),
+          canGrabLocalPrevFrame
+            ? withTimeout(
+                captureProxiedVideoFrame(prevUrl, Math.max(0, timestampSec - 3.5), 1600).catch(
+                  () => ({}) as { base64?: string },
+                ),
+                1800,
+                {} as { base64?: string },
+              )
+            : Promise.resolve({} as { base64?: string }),
+        ]);
+        if (isStale()) return;
+
+        let base64 = captureRes.base64 ? await downscaleFrameBase64(captureRes.base64, 960, 0.78) : undefined;
+        const tainted = Boolean(captureRes.tainted);
+
+        let previousFrameBase64: string | undefined = !tainted ? localPrev.base64 : undefined;
+        let previousFrameDeltaSec: number | undefined = previousFrameBase64 ? 3.5 : undefined;
+
+        let zoomCropBase64: string | undefined;
+        if (options?.crop && !tainted && !nativeAndroid) {
+          zoomCropBase64 = captureZoomCropFromVideo(
+            videoRef.current,
+            options.crop.x,
+            options.crop.y,
+          ).base64;
+        }
+
+        // Automatic zero-interruption fallback: if direct CDN canvas was tainted by upstream CORS headers,
+        // grab the paused frame (+ optional zoom crop and previous frame) offscreen via passthrough or Worker /api/proxy.
+        if (
+          (!base64 || (options?.crop && !zoomCropBase64)) &&
+          tainted &&
+          !nativeAndroid &&
+          activePlayableUrlRef.current
+        ) {
+          const proxied = await captureProxiedVideoFrame(
+            activePlayableUrlRef.current,
+            timestampSec,
+            5500,
+            {
+              prevDeltaSec: previousFrameBase64 ? undefined : 3.5,
+              crop: options?.crop,
+            },
+          );
+          if (isStale()) return;
+          if (proxied.base64) {
+            base64 = proxied.base64;
+          }
+          if (proxied.previousFrameBase64 && !previousFrameBase64) {
+            previousFrameBase64 = proxied.previousFrameBase64;
+            previousFrameDeltaSec = 3.5;
+          }
+          if (proxied.zoomCropBase64 && !zoomCropBase64) {
+            zoomCropBase64 = proxied.zoomCropBase64;
+          }
+        }
+
+        if (isStale()) return;
+        if (!base64 && tainted) {
+          setFrameTainted(true);
+        } else {
+          setFrameTainted(false);
+        }
+
+        // Primary path: 100% on-device 128-D face-embedding recognition (fast, deterministic,
+        // zero hallucinated cast guesses). Falls back to Vision LLM only for Animation or on click.
+        if (useFaceIdEngine && base64 && castList.length > 0) {
+          const faceRes = await scanFrameWithFaceId({
+            mediaId: activePlayback.mediaId,
+            title: activePlayback.title,
+            timestampSec,
+            frameBase64: base64,
+            zoomCropBase64,
+            cast: castList,
+          });
+          if (isStale()) return;
+          if (xrayCacheRef.current.size >= 24) {
+            const oldest = xrayCacheRef.current.keys().next().value;
+            if (oldest) xrayCacheRef.current.delete(oldest);
+          }
+          xrayCacheRef.current.set(cacheKey, faceRes);
+          setXrayData(faceRes);
+          return;
+        }
+
+        let castSheet = castSheetCacheRef.current.get(creditsKey) ?? null;
+        if (!castSheet && castList.length >= 2) {
+          castSheet = await withTimeout(
+            buildCastContactSheet(castList, 16).catch(() => null),
+            900,
+            null,
+          );
+          if (castSheet) {
+            castSheetCacheRef.current.set(creditsKey, castSheet);
+          }
+        }
+        if (isStale()) return;
+
+        const res = await analyzeXRayFrame(
+          {
+            mediaId: activePlayback.mediaId,
+            title: activePlayback.title,
+            releaseYear: activePlayback.releaseYear,
+            mediaType: activePlayback.mediaType,
+            season: activePlayback.season,
+            episode: activePlayback.episode,
+            timestampSec,
+            frameBase64: base64,
+            previousFrameBase64,
+            previousFrameDeltaSec,
+            zoomCropBase64,
+            castSheetBase64: castSheet?.dataUrl,
+            castSheetCount: castSheet?.count,
+            dialogueContext,
+            forceRescan: Boolean(options?.forceRescan || options?.crop),
+            cast: castList,
+          },
+          { signal: controller.signal, timeoutMs: 35000 },
+        );
+        if (isStale()) return;
+        if (res.provider !== 'cast-fallback' || res.frameCaptured !== false) {
+          if (xrayCacheRef.current.size >= 24) {
+            const oldest = xrayCacheRef.current.keys().next().value;
+            if (oldest) xrayCacheRef.current.delete(oldest);
+          }
+          xrayCacheRef.current.set(cacheKey, res);
+        }
+        setXrayData(res);
+      } catch (err) {
+        if (isStale()) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setXrayData({
+          mediaId: activePlayback.mediaId,
+          timestampSec,
+          provider: 'cast-fallback',
+          frameCaptured: false,
+          note: 'Could not reach Vision X-Ray worker. Showing cast list.',
+          actors: activePlayback.cast.map((c) => ({
+            id: c.id,
+            name: c.name,
+            character: c.character,
+            profilePath: c.profilePath,
+            roleKind: c.roleKind ?? 'live_action',
+            confidence: 0.85,
+            bio: `${c.name} portrays ${c.character} in ${activePlayback.title}.`,
+          })),
+        });
+      } finally {
+        if (!isStale()) {
+          setXrayLoading(false);
+          setZoomReticle(null);
+        }
+        if (xrayAbortRef.current === controller) {
+          xrayAbortRef.current = null;
+        }
+      }
+    },
+    [activePlayback, embeddedMpv, getDialogueContext, nativeAndroid, nativeMpvActive, moviActive, playback.xrayEngine, selectedTitle?.genres],
+  );
+
+  // Keep WebView2 / HTML root transparent whenever embedded Win32 MPV renders underneath
+  useEffect(() => {
+    if (!embeddedMpv) return;
+    document.documentElement.classList.add('native-video-active');
+    document.body.classList.add('native-video-active');
+    return () => {
+      document.documentElement.classList.remove('native-video-active');
+      document.body.classList.remove('native-video-active');
+    };
+  }, [embeddedMpv]);
+
+  // Sync volume/mute onto <video>, Movi WebCodecs, or embedded MPV
+  useEffect(() => {
+    setActivePlayerVolume(videoRef.current, playerVolume, playerMuted);
+    if (moviActive) {
+      setMoviVolume(playerVolume, playerMuted);
+    }
+    if (embeddedMpv && nativeMpvActive) {
+      const mpv = getDesktopBridgeInfo()?.mpv;
+      void mpv?.setVolume?.(playerVolume);
+      void mpv?.setMuted?.(playerMuted);
+    }
+  }, [playerVolume, playerMuted, embeddedMpv, nativeMpvActive, moviActive]);
+
+  // Sync speed onto <video>, Movi WebCodecs, or embedded MPV
+  useEffect(() => {
+    setActivePlayerSpeed(videoRef.current, playbackSpeed);
+    if (moviActive) {
+      setMoviSpeed(playbackSpeed);
+    }
+    if (embeddedMpv && nativeMpvActive) {
+      void getDesktopBridgeInfo()?.mpv?.setSpeed?.(playbackSpeed);
+    }
+  }, [playbackSpeed, embeddedMpv, nativeMpvActive, moviActive]);
+
+  // Sync aspect mode onto Movi WebCodecs or embedded MPV
+  useEffect(() => {
+    if (moviActive) {
+      setMoviFitMode(aspectMode);
+    }
+    if (embeddedMpv && nativeMpvActive) {
+      void getDesktopBridgeInfo()?.mpv?.setAspectMode?.(aspectMode);
+    }
+  }, [aspectMode, embeddedMpv, nativeMpvActive, moviActive]);
+
+  const destroyPreloadVideo = useCallback(() => {
+    const v = preloadVideoRef.current;
+    if (!v) return;
+    preloadVideoRef.current = null;
+    try {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    } catch {
+      // ignore cleanup error
+    }
+  }, []);
+
+  // Reset per-title tracking when media changes
+  useEffect(() => {
+    triedStreamIdsRef.current.clear();
+    autoSkipCountRef.current = 0;
+    setUpNextDismissed(false);
+    setUpNextCountdown(null);
+    setHoverSec(null);
+    setIsScrubbing(false);
+    setScrubSec(null);
+    setSkipPreview(null);
+    setSegments(null);
+    setDismissedSegmentKey(null);
+    preloadedNextRef.current = null;
+    preloadingNextRef.current = null;
+    setNextEpisodePreloaded(false);
+    destroyPreloadVideo();
+    lastUiTimeUpdateRef.current = 0;
+    pendingSeekTargetRef.current = null;
+    vttCuesCacheRef.current = null;
+    h264FallbackTriedRef.current = false;
+    iosFallbackCountRef.current = 0;
+    setPlaybackError(null);
+    setDroppedFramesBanner(false);
+    setNativeMpvActive(false);
+    destroyMoviPlayer();
+    setMoviActive(false);
+    setMoviBuffering(false);
+    setMoviSubtitleCue('');
+    setMoviSoftwareDecode(null);
+    setSwDecodeBannerDismissed(false);
+    setIosExternalLaunched(null);
+    setIosBypassExternalOnce(false);
+    setActiveTransmuxServerUrl('');
+    setActiveEncoderLabel('');
+    setControlsVisible(true);
+    setZoomPickMode(false);
+    setZoomReticle(null);
+    if (seekDebounceTimerRef.current) {
+      clearTimeout(seekDebounceTimerRef.current);
+      seekDebounceTimerRef.current = null;
+    }
+  }, [activePlayback?.mediaId, activePlayback?.season, activePlayback?.episode, destroyPreloadVideo]);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    hideControlsTimerRef.current = setTimeout(() => {
+      setControlsVisible(false);
+    }, 3000);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const bridgeWin = getDesktopBridgeInfo()?.window;
+    if (embeddedMpv && bridgeWin?.toggleFullscreen) {
+      void bridgeWin.toggleFullscreen().then((res) => {
+        if (typeof res?.fullscreen === 'boolean') {
+          setIsFullscreen(res.fullscreen);
+        }
+      });
+      return;
+    }
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+      if (doc.exitFullscreen) void doc.exitFullscreen().catch(() => {});
+      else if (doc.webkitExitFullscreen) void Promise.resolve(doc.webkitExitFullscreen()).catch(() => {});
+      return;
+    }
+    const el = containerRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    const vid = videoRef.current as
+      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+      | null;
+    if (el?.requestFullscreen) {
+      void el.requestFullscreen().catch(() => {
+        vid?.webkitEnterFullscreen?.();
+      });
+    } else if (el?.webkitRequestFullscreen) {
+      void Promise.resolve(el.webkitRequestFullscreen()).catch(() => {
+        vid?.webkitEnterFullscreen?.();
+      });
+    } else {
+      vid?.webkitEnterFullscreen?.();
+    }
+  }, [embeddedMpv]);
+
+  useEffect(() => {
+    return () => {
+      if (skipPreviewTimerRef.current) clearTimeout(skipPreviewTimerRef.current);
+      if (seekDebounceTimerRef.current) clearTimeout(seekDebounceTimerRef.current);
+      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+      if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+      destroyPreloadVideo();
+    };
+  }, [destroyPreloadVideo]);
+
+  // Mount single player instance & load subtitles on playback start
+  useEffect(() => {
+    if (!activePlayback) return;
+    let cancelled = false;
+    setCodecWarningDismissed(false);
+    setRuntimeAudioSilent(false);
+    setPlaybackError(null);
+    setDroppedFramesBanner(false);
+    h264FallbackTriedRef.current = false;
+    triedStreamIdsRef.current.add(activePlayback.currentStream.id);
+
+    const resolveTransmuxForStream = async (
+      stream: ResolvedStream,
+    ): Promise<TransmuxPlayerOption | undefined> => {
+      if (nativeAndroid || activePlayback.isLive || isIos) return undefined;
+      const configuredUrl = byok.transmuxServerUrl?.trim();
+      const mode = playback.transmuxMode ?? 'auto';
+      if (mode === 'off') return undefined;
+      const needsBridge =
+        mode === 'always' ||
+        isLikelyBrowserSilentCodec(stream) ||
+        /\.mkv(\?|$)/i.test(stream.url ?? '') ||
+        /\bmkv\b/i.test(stream.rawTitle);
+
+      const isHevc = /\b(hevc|h\.?265|x265)\b/i.test(
+        `${stream.rawTitle} ${stream.badges.codec ?? ''}`,
+      );
+      if (!configuredUrl) {
+        const auto = await autoDetectTransmuxServer();
+        if (!auto) return undefined;
+        // Prefer Citadel Local HLS Engine for all non-live streams when available (handles 0-CPU H.264 copy + NVENC HEVC/10-bit + instant HLS seek)
+        if (auto.kind === 'citadel' && auto.hls) {
+          return { serverUrl: auto.serverUrl, kind: 'citadel', audioIdx: 0, isHevc, useHls: true };
+        }
+        return needsBridge
+          ? { serverUrl: auto.serverUrl, kind: auto.kind, audioIdx: 0, isHevc, useHls: Boolean(auto.hls) }
+          : undefined;
+      }
+      const serverUrl = configuredUrl;
+
+      let kind = transmuxKindCacheRef.current.get(serverUrl);
+      let supportsHls = false;
+      const probe = await testTransmuxServer(serverUrl);
+      if (probe.ok && probe.kind) {
+        kind = probe.kind;
+        supportsHls = Boolean(probe.hls);
+        transmuxKindCacheRef.current.set(serverUrl, kind);
+      }
+      if (!kind) return undefined;
+      if (kind === 'citadel' && supportsHls) {
+        return { serverUrl, kind, audioIdx: 0, isHevc, useHls: true };
+      }
+      return needsBridge ? { serverUrl, kind, audioIdx: 0, isHevc, useHls: supportsHls } : undefined;
+    };
+
+    const init = async () => {
+      let playableUrl = activePlayback.currentStream.url ?? '';
+      if (!playableUrl && activePlayback.currentStream.infoHash && debrid.enabled && debrid.apiKey) {
+        setStatusMessage(`Resolving via ${debrid.provider}...`);
+        try {
+          playableUrl = (await resolveDebridStream(debrid, activePlayback.currentStream)) ?? '';
+        } catch {
+          setStatusMessage('Debrid resolution failed. Check your API key in Settings.');
+        }
+      }
+
+      if (cancelled) return;
+      if (!playableUrl) {
+        setStatusMessage(null);
+        setPlaybackError({
+          message:
+            'No playable stream URL could be resolved for this source (check your Real-Debrid/TorBox key or choose another version).',
+        });
+        return;
+      }
+      activePlayableUrlRef.current = playableUrl;
+      setPlayableStreamUrl(playableUrl);
+      setStatusMessage(null);
+      setIsPaused(false);
+      setShowXRay(false);
+
+      const resolvedLangName = resolvePreferredLanguage(
+        playback.preferredAudioLang,
+        getDeviceLocale(),
+      );
+      const preferredIsoLang =
+        resolvedLangName !== 'Original' ? LANG_SHORT_CODES[resolvedLangName] : undefined;
+
+      const requestedStartSec =
+        resumePosOverrideRef.current !== null
+          ? resumePosOverrideRef.current
+          : activePlayback.initialPositionSec;
+      resumePosOverrideRef.current = null;
+
+      // Mode 1 (Stremio v5 / Nuvio Desktop architecture): Play inside Embedded MPV Engine (or standalone Electron MPV)
+      const desktopBridge = getDesktopBridgeInfo();
+      const shouldUseEmbeddedMpv = embeddedMpv && Boolean(desktopBridge?.mpv?.available);
+      const shouldUseStandaloneMpv =
+        !embeddedMpv &&
+        !nativeAndroid &&
+        !isIos &&
+        !activePlayback.isLive &&
+        Boolean(desktopBridge?.mpv?.available) &&
+        playback.desktopPlayerEngine === 'native_mpv';
+
+      if (shouldUseEmbeddedMpv || shouldUseStandaloneMpv) {
+        destroyActiveWebPlayer();
+        if (embeddedMpv) {
+          document.documentElement.classList.add('native-video-active');
+          document.body.classList.add('native-video-active');
+        }
+        setTransmuxBridgeActive(false);
+        setActiveTransmuxServerUrl(desktopBridge?.transmuxUrl ?? '');
+        const epTitle = activePlayback.episodeTitle
+          ? `${activePlayback.title} - S${String(activePlayback.season ?? 1).padStart(2, '0')}E${String(activePlayback.episode ?? 1).padStart(2, '0')} - ${activePlayback.episodeTitle}`
+          : activePlayback.title;
+        const mpvRes = await desktopBridge!.mpv!.play({
+          url: playableUrl,
+          title: epTitle,
+          startSec: activePlayback.isLive ? 0 : requestedStartSec,
+          audioLang: preferredIsoLang,
+          volume: playerVolume,
+          muted: playerMuted,
+          speed: playbackSpeed,
+          aspectMode,
+        });
+        if (!cancelled) {
+          if (mpvRes.ok) {
+            setNativeMpvActive(true);
+            setIsPaused(false);
+            setPlaybackError(null);
+          } else {
+            setPlaybackError({ message: mpvRes.error || 'Native MPV failed to launch.' });
+          }
+        }
+        return;
+      }
+
+      // Mode 2 (Stremio Web architecture): Direct iOS External Player launch card with synchronous tap
+      if (
+        isIos &&
+        !activePlayback.isLive &&
+        !iosBypassExternalOnce &&
+        playback.externalPlayer &&
+        playback.externalPlayer !== 'builtin'
+      ) {
+        const deepLink = buildExternalPlayerUrl(playback.externalPlayer, playableUrl);
+        setIosExternalLaunched({
+          appName: playback.externalPlayer.toUpperCase(),
+          deepLink,
+          rawUrl: playableUrl,
+        });
+        return;
+      }
+
+      const transmuxOpt = await resolveTransmuxForStream(activePlayback.currentStream);
+      if (cancelled) return;
+      setTransmuxBridgeActive(Boolean(transmuxOpt));
+      setActiveTransmuxServerUrl(
+        transmuxOpt?.kind === 'citadel'
+          ? transmuxOpt.serverUrl
+          : getDesktopBridgeInfo()?.transmuxUrl ?? '',
+      );
+
+      // Mode 3 (Nuvio Web architecture): WebCodecs + FFmpeg WASM in-app canvas engine (iPad/iOS PWA & Desktop Web without transmux)
+      const canTryMovi =
+        !nativeAndroid &&
+        !embeddedMpv &&
+        !activePlayback.isLive &&
+        !/\.m3u8(\?|$)/i.test(playableUrl) &&
+        isMoviWebCodecsSupported() &&
+        !transmuxOpt &&
+        (!isIos ||
+          !playback.externalPlayer ||
+          playback.externalPlayer === 'builtin' ||
+          iosBypassExternalOnce);
+
+      let moviStarted = false;
+      if (canTryMovi && moviCanvasRef.current) {
+        setStatusMessage('Preparing WebCodecs stream...');
+        const resolved = await resolveStreamUrlForWeb(playableUrl);
+        if (cancelled) return;
+        setStatusMessage(null);
+        void stopActivePlayer();
+        setMoviActive(true);
+        setMoviBuffering(true);
+
+        const ok = await mountMoviPlayer(moviCanvasRef.current, resolved.playableUrl, {
+          startSec: requestedStartSec,
+          volume: playerVolume,
+          muted: playerMuted,
+          playbackRate: playbackSpeed,
+          fitMode: aspectMode,
+          preferredAudioLang: preferredIsoLang,
+          isMobile: isIos,
+          onDecodeMode: (info) => {
+            if (!cancelled) setMoviSoftwareDecode(info);
+          },
+          onTimeUpdate: (pos, dur) => {
+            if (cancelled) return;
+            posRef.current.currentTime = pos;
+            if (dur > 0) posRef.current.duration = dur;
+            if (pendingSeekTargetRef.current !== null) return;
+            const now = Date.now();
+            if (now - lastUiTimeUpdateRef.current >= 500) {
+              lastUiTimeUpdateRef.current = now;
+              setCurrentTime(pos);
+              if (dur > 0) setDuration(dur);
+            }
+          },
+          onStateChange: (st) => {
+            if (cancelled) return;
+            setIsPaused(st.paused);
+            setMoviBuffering(st.buffering);
+            if (!st.paused && !st.buffering) {
+              setPlaybackError(null);
+            }
+          },
+          onTracksReady: (tracks) => {
+            if (cancelled) return;
+            setEmbeddedTracks({
+              audio: tracks.audio.map((t) => ({ id: t.id, label: t.label, lang: t.lang })),
+              subtitles: tracks.subtitles.map((t) => ({ id: t.id, label: t.label, lang: t.lang })),
+            });
+            const selAud = tracks.audio.find((t) => t.selected);
+            if (selAud) setActiveAudioTrackId(selAud.id);
+          },
+          onSubtitleCue: (txt) => {
+            if (!cancelled) setMoviSubtitleCue(txt);
+          },
+          onAutoplayBlocked: () => {
+            if (!cancelled) {
+              setIsPaused(true);
+              setControlsVisible(true);
+            }
+          },
+          onError: (errMsg) => {
+            if (cancelled) return;
+            destroyMoviPlayer();
+            setMoviActive(false);
+            setMoviBuffering(false);
+            if (isIos) {
+              setPlaybackError({
+                isIosMkv: true,
+                message: `In-app WebCodecs could not decode this stream (${errMsg}). Tap Outplayer, VLC, Infuse, or VidHub below to open it natively.`,
+              });
+            } else {
+              setStatusMessage('Falling back to standard browser player...');
+              setTimeout(() => setStatusMessage(null), 3000);
+              void mountSinglePlayer(videoRef.current, playableUrl, {
+                title: activePlayback.title,
+                positionSec: posRef.current.currentTime || activePlayback.initialPositionSec,
+                isLive: activePlayback.isLive,
+                useCorsProxy: autoProxyWebStreams,
+                volume: playerVolume,
+                muted: playerMuted,
+                playbackRate: playbackSpeed,
+                preferredAudioLang: preferredIsoLang,
+                onAutoplayBlocked: () => {
+                  setIsPaused(true);
+                  setControlsVisible(true);
+                },
+              });
+            }
+          },
+        });
+        if (cancelled) {
+          destroyMoviPlayer();
+          return;
+        }
+        moviStarted = ok;
+      }
+
+      let sessionAudioHandled = false;
+
+      if (!moviStarted) {
+        setMoviActive(false);
+        setMoviBuffering(false);
+        await mountSinglePlayer(videoRef.current, playableUrl, {
+        title: activePlayback.title,
+        positionSec: requestedStartSec,
+        isLive: activePlayback.isLive,
+        useCorsProxy: autoProxyWebStreams,
+        volume: playerVolume,
+        muted: playerMuted,
+        playbackRate: playbackSpeed,
+        preferredAudioLang: preferredIsoLang,
+        transmux: transmuxOpt,
+        onAutoplayBlocked: () => {
+          setIsPaused(true);
+          setControlsVisible(true);
+        },
+        onTransmuxError: (errMsg) => {
+          if (cancelled || /superseded/i.test(errMsg)) return;
+          if (!h264FallbackTriedRef.current && !isIos) {
+            void triggerCompatibilityH264Transcode();
+            return;
+          }
+          setPlaybackError({ message: errMsg });
+        },
+        onTransmuxSessionReady: async (session) => {
+          if (cancelled) return;
+          sessionAudioHandled = true;
+          if (session.durationSec && session.durationSec > 0) {
+            posRef.current.duration = session.durationSec;
+            setDuration(session.durationSec);
+          }
+          if (typeof session.effectiveStartSec === 'number') {
+            posRef.current.currentTime = session.effectiveStartSec;
+            setCurrentTime(session.effectiveStartSec);
+          }
+          if (session.encoder) {
+            setActiveEncoderLabel(session.encoder);
+          }
+          const updated = await getPlayerTracks();
+          if (cancelled) return;
+          setEmbeddedTracks(updated);
+          const chosenId = `transmux-${session.selectedAudioIdx ?? 0}`;
+          setActiveAudioTrackId(chosenId);
+        },
+        });
+      }
+
+      // Fallback probe for external / non-HLS Citadel Transmux servers
+      if (transmuxOpt?.kind === 'citadel' && !sessionAudioHandled && !transmuxOpt.useHls) {
+        void probeTransmuxStream(transmuxOpt.serverUrl, playableUrl).then(async (info) => {
+          if (cancelled || !info.ok || sessionAudioHandled) return;
+          if (info.durationSec && info.durationSec > 0) {
+            posRef.current.duration = info.durationSec;
+            setDuration(info.durationSec);
+          }
+          const probedTracks = (info.audioTracks ?? []).map((t) => {
+            const nameParts = [
+              t.title || (t.language ? t.language.toUpperCase() : `Track ${t.audioIdx + 1}`),
+              t.codec ? t.codec.toUpperCase() : null,
+              t.channels ? `${t.channels}ch` : null,
+            ].filter(Boolean);
+            return {
+              audioIdx: t.audioIdx,
+              label: nameParts.join(' · '),
+              lang: t.language,
+            };
+          });
+          setTransmuxProbedInfo(info.durationSec, probedTracks);
+          const updated = await getPlayerTracks();
+          if (cancelled) return;
+          setEmbeddedTracks(updated);
+          const targetIdx = probedTracks.find((t) =>
+            preferredIsoLang
+              ? new RegExp(`\\b(${preferredIsoLang}|${resolvedLangName})\\b`, 'i').test(
+                  `${t.label} ${t.lang ?? ''}`,
+                )
+              : false,
+          );
+          if (targetIdx && targetIdx.audioIdx !== 0) {
+            setActiveAudioTrackId(`transmux-${targetIdx.audioIdx}`);
+            await selectPlayerTrack('audio', `transmux-${targetIdx.audioIdx}`);
+          } else if (updated.audio[0]) {
+            setActiveAudioTrackId(updated.audio[0].id);
+          }
+        });
+      }
+
+      // Fetch community IntroDB segment timestamps (Intro / Recap / Outro / Post-Credits) in parallel
+      if (!activePlayback.isLive) {
+        void fetchMediaSegments({
+          id: activePlayback.mediaId,
+          type: activePlayback.mediaType === 'series' ? 'series' : 'movie',
+          season: activePlayback.season,
+          episode: activePlayback.episode,
+        }).then((seg) => {
+          if (!cancelled && seg) {
+            setSegments(seg);
+          }
+        });
+      } else {
+        setSegments(null);
+      }
+
+      // Fetch external subtitles (unless live channel/sports).
+      // Prefer IMDb ID (`tt...`) so SubSense / SubDL / SubSource always resolve matches cleanly.
+      if (!activePlayback.isLive) {
+        const baseSubId = activePlayback.imdbId || activePlayback.mediaId;
+        const subId =
+          activePlayback.mediaType === 'series' &&
+          activePlayback.season !== undefined &&
+          activePlayback.episode !== undefined &&
+          !baseSubId.includes(':')
+            ? `${baseSubId}:${activePlayback.season}:${activePlayback.episode}`
+            : baseSubId;
+
+        setLoadingExternalSubs(true);
+        void fetchSubtitlesWithMeta(
+          addons,
+          activePlayback.mediaType === 'series' ? 'series' : 'movie',
+          subId,
+          {
+            filename: activePlayback.currentStream.rawTitle,
+            preferredLanguages: preferredSubLangs,
+          },
+        )
+          .then(({ subtitles: subs, sources }) => {
+            if (cancelled) return;
+            setExternalSubs(subs);
+            setExternalSubSources(sources);
+            if (preferredSubLangs.length > 0 && subtitleStyle.language !== 'Off') {
+              const matching = subs.filter((s) =>
+                matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
+              );
+              // Prefer user-installed subtitle aggregators (e.g. SubSense) over OpenSubtitles fallback
+              const preferredMatch =
+                matching.find((s) => !/opensubtitles v3/i.test(s.addonName)) ?? matching[0];
+              setActiveExternalSubId(preferredMatch?.id ?? null);
+            } else {
+              setActiveExternalSubId(null);
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setLoadingExternalSubs(false);
+          });
+      } else {
+        setExternalSubs([]);
+        setExternalSubSources([]);
+        setActiveExternalSubId(null);
+      }
+
+      // Refresh embedded tracks briefly after manifest settles & auto-select preferred audio language
+      setTimeout(() => {
+        if (!cancelled && !embeddedMpv && !nativeMpvActive && !moviStarted && !isTransmuxActive()) {
+          void getPlayerTracks().then(async (tracks) => {
+            if (cancelled || isTransmuxActive()) return;
+            setEmbeddedTracks(tracks);
+            const targetLang = resolvePreferredLanguage(
+              playback.preferredAudioLang,
+              getDeviceLocale(),
+            );
+            const chosenTrackId = await autoSelectEmbeddedAudioByLang(targetLang);
+            if (!cancelled && chosenTrackId) {
+              setActiveAudioTrackId(chosenTrackId);
+            }
+          });
+        }
+      }, 2200);
+    };
+
+    void init();
+    return () => {
+      cancelled = true;
+      activePlayableUrlRef.current = '';
+      setPlayableStreamUrl('');
+      setActiveTransmuxServerUrl('');
+      setActiveEncoderLabel('');
+      setNativeMpvActive(false);
+      destroyMoviPlayer();
+      setMoviActive(false);
+      setMoviBuffering(false);
+      setMoviSubtitleCue('');
+      setMoviExtSubCues([]);
+      mpvLoadedSubKeyRef.current = null;
+      setMoviSoftwareDecode(null);
+      setSwDecodeBannerDismissed(false);
+      setIosExternalLaunched(null);
+      if (getDesktopBridgeInfo()?.mpv?.available) {
+        void getDesktopBridgeInfo()!.mpv!.stop();
+      }
+      destroyPreloadVideo();
+      void stopActivePlayer();
+    };
+  }, [
+    activePlayback?.mediaId,
+    activePlayback?.season,
+    activePlayback?.episode,
+    activePlayback?.currentStream.id,
+    iosBypassExternalOnce,
+  ]);
+
+  // Browser Runtime Audio Watchdog: detects silent Dolby/MKV streams and auto-switches or offers VLC/Versions
+  useEffect(() => {
+    if (
+      !activePlayback ||
+      nativeAndroid ||
+      embeddedMpv ||
+      nativeMpvActive ||
+      moviActive ||
+      iosExternalLaunched ||
+      playerMuted
+    ) {
+      return;
+    }
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const inspectAudio = async () => {
+      if (cancelled || !videoRef.current) return;
+      const status = checkVideoHasAudioDecoded(videoRef.current);
+      if (status === 'silent') {
+        if (
+          playback.autoSkipSilentWebStreams !== false &&
+          autoSkipCountRef.current < 3
+        ) {
+          const caps = detectBrowserAudioCapabilities();
+          const locale = getDeviceLocale();
+          const untried = activePlayback.versions
+            .filter((v) => !triedStreamIdsRef.current.has(v.id))
+            .sort(
+              (a, b) =>
+                scoreStreamForPlayback(b, {
+                  onWeb: true,
+                  isIos,
+                  caps,
+                  playback,
+                  deviceLocale: locale,
+                }) -
+                scoreStreamForPlayback(a, {
+                  onWeb: true,
+                  isIos,
+                  caps,
+                  playback,
+                  deviceLocale: locale,
+                }),
+            );
+          const nextSafe =
+            untried.find((v) => !isLikelyBrowserSilentCodec(v)) ?? untried[0];
+          if (nextSafe) {
+            autoSkipCountRef.current += 1;
+            triedStreamIdsRef.current.add(nextSafe.id);
+            const posSec = videoRef.current.currentTime || 0;
+            let url = nextSafe.url ?? '';
+            if (!url && nextSafe.infoHash && debrid.enabled && debrid.apiKey) {
+              url = (await resolveDebridStream(debrid, nextSafe).catch(() => '')) ?? '';
+            }
+            if (!cancelled && url) {
+              activePlayableUrlRef.current = url;
+              setPlayableStreamUrl(url);
+              setStatusMessage(
+                `No browser audio on previous source — switched to ${nextSafe.audioTag || 'Web Audio'} version.`,
+              );
+              setTimeout(() => setStatusMessage(null), 4500);
+              switchPlaybackVersion(nextSafe);
+              await switchActiveSource(videoRef.current, url, {
+                title: activePlayback.title,
+                positionSec: posSec,
+                isLive: Boolean(activePlayback.isLive),
+                useCorsProxy: autoProxyWebStreams,
+                volume: playerVolume,
+                muted: playerMuted,
+                playbackRate: playbackSpeed,
+                onAutoplayBlocked: () => {
+                  setIsPaused(true);
+                  setControlsVisible(true);
+                },
+              });
+              return;
+            }
+          }
+        }
+        if (!cancelled) setRuntimeAudioSilent(true);
+      }
+    };
+
+    timerId = setTimeout(() => {
+      void inspectAudio();
+    }, 3200);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [activePlayback?.currentStream.id, nativeAndroid, playerMuted]);
+
+  // Sync playback clock from native Media3 ExoPlayer on Android TV (web uses throttled <video onTimeUpdate>)
+  useEffect(() => {
+    if (!activePlayback || !nativeAndroid) return;
+    const id = setInterval(() => {
+      void getActivePlayerPosition(null).then((pos) => {
+        posRef.current = { currentTime: pos.positionSec, duration: pos.durationSec };
+        setCurrentTime(pos.positionSec);
+        if (pos.durationSec > 0) setDuration(pos.durationSec);
+        setIsPaused(!pos.isPlaying);
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [activePlayback, nativeAndroid]);
+
+  // Poll Native MPV Engine IPC status (450ms for embedded Win32 MPV, 2500ms for external window)
+  useEffect(() => {
+    if (!nativeMpvActive || !activePlayback) return;
+    const mpv = getDesktopBridgeInfo()?.mpv;
+    if (!mpv?.available) return;
+    const pollMs = embeddedMpv ? 450 : 2500;
+    const id = setInterval(() => {
+      void mpv.getStatus().then((st) => {
+        if (st.durationSec > 0) {
+          posRef.current.duration = st.durationSec;
+          setDuration(st.durationSec);
+        }
+        if (st.positionSec >= 0) {
+          posRef.current.currentTime = st.positionSec;
+          setCurrentTime(st.positionSec);
+        }
+        setIsPaused(st.paused);
+        setMpvBuffering(Boolean(st.buffering));
+        if (Array.isArray(st.audioTracks) || Array.isArray(st.subtitleTracks)) {
+          const audList = (st.audioTracks ?? []).map((t) => ({
+            id: t.id,
+            label: t.label,
+            lang: t.lang,
+          }));
+          const subList = (st.subtitleTracks ?? []).map((t) => ({
+            id: t.id,
+            label: t.label,
+            lang: t.lang,
+          }));
+          setEmbeddedTracks({ audio: audList, subtitles: subList });
+          const selAud = (st.audioTracks ?? []).find((t) => t.selected);
+          if (selAud) setActiveAudioTrackId(selAud.id);
+          const selSub = (st.subtitleTracks ?? []).find((t) => t.selected);
+          if (selSub) setActiveEmbeddedSubId(selSub.id);
+        }
+      });
+    }, pollMs);
+    return () => clearInterval(id);
+  }, [nativeMpvActive, activePlayback, embeddedMpv]);
+
+  // Dropped-frame watchdog: detects GPU/codec frame drops via VideoPlaybackQuality API
+  useEffect(() => {
+    if (
+      !activePlayback ||
+      nativeAndroid ||
+      embeddedMpv ||
+      nativeMpvActive ||
+      moviActive ||
+      iosExternalLaunched ||
+      activePlayback.isLive ||
+      isPaused ||
+      playbackError
+    ) {
+      return;
+    }
+    let lastTotal = 0;
+    let lastDropped = 0;
+    let consecutiveBad = 0;
+
+    const id = setInterval(() => {
+      const v = videoRef.current as
+        | (HTMLVideoElement & {
+            getVideoPlaybackQuality?: () => { droppedVideoFrames: number; totalVideoFrames: number };
+          })
+        | null;
+      if (!v || v.paused || typeof v.getVideoPlaybackQuality !== 'function') return;
+      const q = v.getVideoPlaybackQuality();
+      const total = q.totalVideoFrames ?? 0;
+      const dropped = q.droppedVideoFrames ?? 0;
+      if (lastTotal > 0 && total > lastTotal) {
+        const deltaTotal = total - lastTotal;
+        const deltaDropped = Math.max(0, dropped - lastDropped);
+        if (deltaTotal >= 40 && deltaDropped / deltaTotal > 0.18) {
+          consecutiveBad += 1;
+          if (consecutiveBad >= 2) {
+            setDroppedFramesBanner(true);
+          }
+        } else {
+          consecutiveBad = 0;
+        }
+      }
+      lastTotal = total;
+      lastDropped = dropped;
+    }, 4000);
+
+    return () => clearInterval(id);
+  }, [activePlayback, nativeAndroid, isPaused, playbackError]);
+
+  // iOS Black-Video (Audio-Only) Watchdog: detects when Safari plays HEVC/DV audio with zero video pixels
+  useEffect(() => {
+    if (
+      !isIos ||
+      !activePlayback ||
+      nativeAndroid ||
+      moviActive ||
+      iosExternalLaunched ||
+      activePlayback.isLive ||
+      isPaused ||
+      playbackError
+    ) {
+      return;
+    }
+    let badVideoChecks = 0;
+    const id = setInterval(() => {
+      const v = videoRef.current;
+      if (!v || v.paused) return;
+      if (v.currentTime > 1.8 && v.videoWidth === 0) {
+        badVideoChecks += 1;
+        if (badVideoChecks >= 2) {
+          if (iosFallbackCountRef.current < 2) {
+            void handleVideoElementError(v);
+          } else {
+            setPlaybackError({
+              isIosMkv: true,
+              message:
+                'Audio is playing without video (this MP4 uses HEVC/Dolby Vision which iOS Safari often renders black). Tap Infuse, Outplayer, or VLC below, or choose an H.264 version.',
+            });
+          }
+        }
+      } else if (v.videoWidth > 0) {
+        badVideoChecks = 0;
+      }
+    }, 2000);
+    return () => clearInterval(id);
+  }, [isIos, activePlayback, nativeAndroid, isPaused, playbackError]);
+
+  // Periodically save watch history (including poster & episode backdrop thumbnails)
+  useEffect(() => {
+    if (!activePlayback || activePlayback.isLive || activePlayback.mediaType === 'wetube') return;
+    const savedMediaType = activePlayback.mediaType;
+    const id = setInterval(() => {
+      const posSec = posRef.current.currentTime || (videoRef.current?.currentTime ?? 0);
+      const durSec = posRef.current.duration || (videoRef.current?.duration || 0);
+      if (posSec < 3) return;
+      recordWatchProgress({
+        mediaId: activePlayback.mediaId,
+        mediaType: savedMediaType,
+        title: activePlayback.title,
+        poster: activePlayback.poster,
+        backdrop: activePlayback.backdrop,
+        season: activePlayback.season,
+        episode: activePlayback.episode,
+        episodeTitle: activePlayback.episodeTitle,
+        positionSec: posSec,
+        durationSec: durSec,
+        updatedAt: new Date().toISOString(),
+      });
+    }, 10_000);
+    return () => clearInterval(id);
+  }, [activePlayback, nativeAndroid, recordWatchProgress]);
+
+  // Sleep timer
+  useEffect(() => {
+    if (sleepMinutes === null) return;
+    const ms = sleepMinutes * 60_000;
+    const timer = setTimeout(() => {
+      setSleepMinutes(null);
+      void stopActivePlayer();
+      closePlayback();
+    }, ms);
+    return () => clearTimeout(timer);
+  }, [sleepMinutes, closePlayback]);
+
+  // Pre-load next episode streams & metadata when only a few minutes remain (<= 180s or near credits)
+  useEffect(() => {
+    if (!activePlayback || activePlayback.isLive || !nextEpisode || duration <= 120) {
+      return;
+    }
+    const nearEnd = duration - currentTime <= 180;
+    const nearOutro =
+      segments?.outro != null && currentTime >= Math.max(30, segments.outro.startSec - 120);
+    if (!nearEnd && !nearOutro) return;
+
+    if (
+      preloadedNextRef.current?.episodeIdx === nextEpisode.idx ||
+      preloadingNextRef.current === nextEpisode.idx
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    preloadingNextRef.current = nextEpisode.idx;
+    const targetEp = nextEpisode.ep;
+
+    const preload = async () => {
+      try {
+        const epNum = targetEp.episode ?? nextEpisode.idx + 1;
+        const seasonNum = targetEp.season ?? activePlayback.season ?? 1;
+        const baseSeriesId =
+          activePlayback.mediaId.startsWith('tt') || !segments?.imdbId
+            ? activePlayback.mediaId
+            : segments.imdbId;
+        const primaryLookup =
+          targetEp.id && !targetEp.id.startsWith('tmdb:')
+            ? targetEp.id
+            : `${baseSeriesId}:${seasonNum}:${epNum}`;
+
+        let raw = await fetchStreamsForTitle(addons, 'series', primaryLookup, titleOptimizer).catch(
+          () => [] as ResolvedStream[],
+        );
+        if (raw.length === 0) {
+          const fallbackLookup = `${baseSeriesId}:${seasonNum}:${epNum}`;
+          if (fallbackLookup !== primaryLookup) {
+            raw = await fetchStreamsForTitle(
+              addons,
+              'series',
+              fallbackLookup,
+              titleOptimizer,
+            ).catch(() => [] as ResolvedStream[]);
+          }
+        }
+        const candidates = raw.length > 0 ? raw : activePlayback.versions;
+        const onWeb = !nativeAndroid;
+        const caps = detectBrowserAudioCapabilities();
+        const locale = getDeviceLocale();
+        const sorted = [...candidates].sort(
+          (a, b) =>
+            scoreStreamForPlayback(b, {
+              onWeb,
+              isIos,
+              caps,
+              playback,
+              preferredBingeGroup: activePlayback.currentStream.bingeGroup,
+              deviceLocale: locale,
+            }) -
+            scoreStreamForPlayback(a, {
+              onWeb,
+              isIos,
+              caps,
+              playback,
+              preferredBingeGroup: activePlayback.currentStream.bingeGroup,
+              deviceLocale: locale,
+            }),
+        );
+        const top = sorted[0];
+        if (!top || cancelled) return;
+
+        let resolvedUrl = top.url ?? '';
+        if (!resolvedUrl && top.infoHash && debrid.enabled && debrid.apiKey) {
+          resolvedUrl = (await resolveDebridStream(debrid, top).catch(() => '')) ?? '';
+        }
+        if (cancelled || !resolvedUrl) return;
+
+        const preloadedStream: ResolvedStream = top.url ? top : { ...top, url: resolvedUrl };
+        const preloadedVersions = sorted.map((v) =>
+          v.id === preloadedStream.id ? preloadedStream : v,
+        );
+
+        preloadedNextRef.current = {
+          episodeIdx: nextEpisode.idx,
+          stream: preloadedStream,
+          versions: preloadedVersions,
+          playableUrl: resolvedUrl,
+        };
+        setNextEpisodePreloaded(true);
+
+        if (!nativeAndroid && typeof document !== 'undefined' && !/\.m3u8(\?|$)/i.test(resolvedUrl)) {
+          destroyPreloadVideo();
+          const pv = document.createElement('video');
+          pv.muted = true;
+          pv.playsInline = true;
+          pv.preload = 'metadata';
+          pv.src = resolvedUrl;
+          preloadVideoRef.current = pv;
+        }
+      } finally {
+        if (preloadingNextRef.current === nextEpisode.idx) {
+          preloadingNextRef.current = null;
+        }
+      }
+    };
+
+    void preload();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activePlayback,
+    nextEpisode,
+    duration,
+    currentTime,
+    segments?.outro,
+    segments?.imdbId,
+    addons,
+    titleOptimizer,
+    playback,
+    debrid,
+    nativeAndroid,
+    destroyPreloadVideo,
+  ]);
+
+  // Up Next trigger at exact credits start (or last 20s fallback when no IntroDB outro exists)
+  useEffect(() => {
+    if (
+      !activePlayback ||
+      !nextEpisode ||
+      playback.autoPlayNextEpisode === false ||
+      upNextDismissed ||
+      upNextCountdown !== null
+    ) {
+      return;
+    }
+    const inCreditsOutro =
+      segments?.outro != null &&
+      currentTime >= segments.outro.startSec &&
+      currentTime < (duration || segments.outro.endSec) - 1;
+    const nearEndFallback =
+      !segments?.outro && duration > 60 && currentTime > 10 && duration - currentTime <= 20;
+    if (inCreditsOutro || nearEndFallback) {
+      setUpNextCountdown(playback.autoPlayCountdownSec ?? 10);
+    }
+  }, [
+    activePlayback,
+    nextEpisode,
+    playback.autoPlayNextEpisode,
+    playback.autoPlayCountdownSec,
+    segments?.outro,
+    duration,
+    currentTime,
+    upNextDismissed,
+    upNextCountdown,
+  ]);
+
+  const handlePlayEpisode = useCallback(
+    async (episodeIdx: number) => {
+      if (!activePlayback || episodeIdx < 0 || episodeIdx >= episodesList.length) return;
+      const targetEp = episodesList[episodeIdx];
+      setLoadingNextEp(true);
+      setUpNextCountdown(null);
+      setUpNextDismissed(false);
+
+      if (preloadedNextRef.current?.episodeIdx === episodeIdx) {
+        const pre = preloadedNextRef.current;
+        preloadedNextRef.current = null;
+        destroyPreloadVideo();
+        startPlayback({
+          ...activePlayback,
+          season: targetEp.season,
+          episode: targetEp.episode,
+          episodeTitle: targetEp.title,
+          backdrop: targetEp.thumbnail || activePlayback.backdrop,
+          currentStream: pre.stream,
+          versions: pre.versions,
+          initialPositionSec: 0,
+          episodesList,
+          currentEpisodeIndex: episodeIdx,
+        });
+        setLoadingNextEp(false);
+        setShowEpisodesDrawer(false);
+        return;
+      }
+
+      try {
+        const baseSeriesId =
+          activePlayback.mediaId.startsWith('tt') || !segments?.imdbId
+            ? activePlayback.mediaId
+            : segments.imdbId;
+        const lookupId =
+          targetEp.id && !targetEp.id.startsWith('tmdb:')
+            ? targetEp.id
+            : `${baseSeriesId}:${targetEp.season ?? 1}:${targetEp.episode ?? episodeIdx + 1}`;
+        let raw = await fetchStreamsForTitle(addons, 'series', lookupId, titleOptimizer).catch(() => []);
+        if (raw.length === 0) {
+          const fallbackLookup = `${baseSeriesId}:${targetEp.season ?? 1}:${targetEp.episode ?? episodeIdx + 1}`;
+          if (fallbackLookup !== lookupId) {
+            raw = await fetchStreamsForTitle(
+              addons,
+              'series',
+              fallbackLookup,
+              titleOptimizer,
+            ).catch(() => []);
+          }
+        }
+        const candidates = raw.length > 0 ? raw : activePlayback.versions;
+        const onWeb = !isNativeAndroidTv();
+        const caps = detectBrowserAudioCapabilities();
+        const locale = getDeviceLocale();
+        const sorted = [...candidates].sort(
+          (a, b) =>
+            scoreStreamForPlayback(b, {
+              onWeb,
+              isIos,
+              caps,
+              playback,
+              preferredBingeGroup: activePlayback.currentStream.bingeGroup,
+              deviceLocale: locale,
+            }) -
+            scoreStreamForPlayback(a, {
+              onWeb,
+              isIos,
+              caps,
+              playback,
+              preferredBingeGroup: activePlayback.currentStream.bingeGroup,
+              deviceLocale: locale,
+            }),
+        );
+        const chosen = sorted[0];
+        if (!chosen) return;
+
+        destroyPreloadVideo();
+        startPlayback({
+          ...activePlayback,
+          season: targetEp.season,
+          episode: targetEp.episode,
+          episodeTitle: targetEp.title,
+          backdrop: targetEp.thumbnail || activePlayback.backdrop,
+          currentStream: chosen,
+          versions: sorted,
+          initialPositionSec: 0,
+          episodesList,
+          currentEpisodeIndex: episodeIdx,
+        });
+      } finally {
+        setLoadingNextEp(false);
+        setShowEpisodesDrawer(false);
+      }
+    },
+    [
+      activePlayback,
+      episodesList,
+      addons,
+      titleOptimizer,
+      playback,
+      startPlayback,
+      segments?.imdbId,
+      destroyPreloadVideo,
+    ],
+  );
+
+  // Up Next countdown tick
+  useEffect(() => {
+    if (upNextCountdown === null) return;
+    if (upNextCountdown <= 0 && nextEpisode) {
+      void handlePlayEpisode(nextEpisode.idx);
+      return;
+    }
+    const id = setTimeout(() => {
+      setUpNextCountdown((c) => (c !== null ? c - 1 : null));
+    }, 1000);
+    return () => clearTimeout(id);
+  }, [upNextCountdown, nextEpisode, handlePlayEpisode]);
+
+  const togglePlayPause = useCallback(() => {
+    if (!activePlayback) return;
+    if (moviActive) {
+      const posSec = posRef.current.currentTime;
+      if (isPaused) {
+        clearXRayState();
+        setIsPaused(false);
+        void resumeMoviPlayer();
+      } else {
+        pauseMoviPlayer();
+        setIsPaused(true);
+        if (supportsXRay && playback.xrayAutoOnPause) {
+          void runXRayAnalysis(posSec);
+        }
+      }
+      return;
+    }
+    if (embeddedMpv && nativeMpvActive) {
+      const mpv = getDesktopBridgeInfo()?.mpv;
+      const posSec = posRef.current.currentTime;
+      if (isPaused) {
+        clearXRayState();
+        setIsPaused(false);
+        void mpv?.resume?.();
+      } else {
+        void mpv?.pause?.();
+        setIsPaused(true);
+        if (supportsXRay && playback.xrayAutoOnPause) {
+          void runXRayAnalysis(posSec);
+        }
+      }
+      return;
+    }
+    const currentlyPaused = nativeAndroid ? isPaused : Boolean(videoRef.current?.paused);
+    const posSec = nativeAndroid
+      ? posRef.current.currentTime
+      : getActivePlayerPositionSync(videoRef.current).positionSec;
+    if (currentlyPaused) {
+      clearXRayState();
+      setIsPaused(false);
+      void resumeActivePlayer(videoRef.current);
+    } else {
+      void pauseActivePlayer(videoRef.current);
+      setIsPaused(true);
+      if (supportsXRay && playback.xrayAutoOnPause) {
+        void runXRayAnalysis(posSec);
+      }
+    }
+  }, [activePlayback, nativeAndroid, embeddedMpv, nativeMpvActive, moviActive, isPaused, supportsXRay, playback.xrayAutoOnPause, runXRayAnalysis, clearXRayState]);
+
+  const seekBy = useCallback(
+    (delta: number) => {
+      const usingNativePos = nativeAndroid || moviActive || (embeddedMpv && nativeMpvActive);
+      const currentPos = usingNativePos
+        ? posRef.current.currentTime
+        : getActivePlayerPositionSync(videoRef.current).positionSec;
+      const baseSec = pendingSeekTargetRef.current ?? currentPos;
+      const maxSec = usingNativePos
+        ? posRef.current.duration || 99999
+        : getActivePlayerPositionSync(videoRef.current).durationSec || posRef.current.duration || 99999;
+      const target = Math.max(0, Math.min(maxSec, baseSec + delta));
+
+      pendingSeekTargetRef.current = target;
+      posRef.current.currentTime = target;
+      lastUiTimeUpdateRef.current = Date.now();
+      setCurrentTime(target);
+
+      setSkipPreview({ sec: target, delta });
+      if (skipPreviewTimerRef.current) clearTimeout(skipPreviewTimerRef.current);
+      skipPreviewTimerRef.current = setTimeout(() => {
+        setSkipPreview(null);
+      }, 1600);
+
+      if (seekDebounceTimerRef.current) clearTimeout(seekDebounceTimerRef.current);
+      seekDebounceTimerRef.current = setTimeout(() => {
+        const finalTarget = pendingSeekTargetRef.current ?? target;
+        pendingSeekTargetRef.current = null;
+        seekDebounceTimerRef.current = null;
+        if (moviActive) {
+          void seekMoviPlayer(finalTarget);
+        } else if (embeddedMpv && nativeMpvActive) {
+          void getDesktopBridgeInfo()?.mpv?.seek?.(finalTarget);
+        } else {
+          void seekActivePlayer(videoRef.current, finalTarget);
+        }
+      }, 220);
+    },
+    [nativeAndroid, embeddedMpv, nativeMpvActive, moviActive],
+  );
+
+  const readCurrentPosAndDur = useCallback((): { posSec: number; durSec: number } => {
+    if (nativeAndroid || nativeMpvActive || moviActive) {
+      return {
+        posSec: posRef.current.currentTime,
+        durSec: posRef.current.duration,
+      };
+    }
+    const sync = getActivePlayerPositionSync(videoRef.current);
+    return {
+      posSec: sync.positionSec || posRef.current.currentTime,
+      durSec: sync.durationSec || posRef.current.duration,
+    };
+  }, [nativeAndroid, nativeMpvActive, moviActive]);
+
+  // Reset skipped SponsorBlock markers when switching videos
+  useEffect(() => {
+    skippedSponsorKeysRef.current.clear();
+    setSponsorToast(null);
+  }, [activePlayback?.mediaId]);
+
+  // SponsorBlock auto-skip for WeTube direct playback
+  useEffect(() => {
+    const sponsorSegments = activePlayback?.sponsorSegments;
+    if (!sponsorSegments || sponsorSegments.length === 0 || isPaused) return;
+    const hit = sponsorSegments.find(
+      (seg) => currentTime >= seg.startSec && currentTime < seg.endSec - 1,
+    );
+    if (!hit) return;
+    const key = `${hit.category}:${Math.round(hit.startSec)}:${Math.round(hit.endSec)}`;
+    if (skippedSponsorKeysRef.current.has(key)) return;
+    skippedSponsorKeysRef.current.add(key);
+
+    posRef.current.currentTime = hit.endSec;
+    setCurrentTime(hit.endSec);
+    if (moviActive) {
+      void seekMoviPlayer(hit.endSec);
+    } else if (embeddedMpv && nativeMpvActive) {
+      void getDesktopBridgeInfo()?.mpv?.seek?.(hit.endSec);
+    } else {
+      void seekActivePlayer(videoRef.current, hit.endSec);
+    }
+
+    const label =
+      hit.category === 'selfpromo'
+        ? 'Self-Promo'
+        : hit.category === 'interaction'
+          ? 'Reminder'
+          : hit.category.charAt(0).toUpperCase() + hit.category.slice(1);
+    setSponsorToast(`Skipped ${label}`);
+    const timer = setTimeout(() => setSponsorToast(null), 2600);
+    return () => clearTimeout(timer);
+  }, [activePlayback?.sponsorSegments, currentTime, isPaused, moviActive, embeddedMpv, nativeMpvActive]);
+
+  const handleSyncToLiveEdge = useCallback(async () => {
+    const liveUrl = activePlayback?.currentStream.url;
+    if (!activePlayback?.isLive || !liveUrl) return;
+    setSyncingLiveEdge(true);
+    try {
+      if (embeddedMpv && nativeMpvActive) {
+        const mpv = getDesktopBridgeInfo()?.mpv;
+        await mpv?.play({ url: liveUrl, title: activePlayback.title, startSec: 0 });
+      } else if (nativeAndroid) {
+        await switchActiveSource(videoRef.current, liveUrl, {
+          title: activePlayback.title,
+          positionSec: 0,
+          isLive: true,
+        });
+      } else {
+        await syncActivePlayerToLiveEdge(
+          videoRef.current,
+          liveUrl,
+          autoProxyWebStreams,
+        );
+      }
+      setSponsorToast('Synced to Live Edge');
+      window.setTimeout(() => setSponsorToast(null), 2200);
+    } finally {
+      window.setTimeout(() => setSyncingLiveEdge(false), 500);
+    }
+  }, [activePlayback, embeddedMpv, nativeMpvActive, nativeAndroid, autoProxyWebStreams]);
+
+  const handleRefreshSubtitles = useCallback(async () => {
+    if (!activePlayback || activePlayback.isLive) return;
+    setLoadingExternalSubs(true);
+    try {
+      const baseSubId = activePlayback.imdbId || activePlayback.mediaId;
+      const subId =
+        activePlayback.mediaType === 'series' &&
+        activePlayback.season !== undefined &&
+        activePlayback.episode !== undefined &&
+        !baseSubId.includes(':')
+          ? `${baseSubId}:${activePlayback.season}:${activePlayback.episode}`
+          : baseSubId;
+      const { subtitles: subs, sources } = await fetchSubtitlesWithMeta(
+        addons,
+        activePlayback.mediaType === 'series' ? 'series' : 'movie',
+        subId,
+        {
+          filename: activePlayback.currentStream.rawTitle,
+          preferredLanguages: preferredSubLangs,
+        },
+      );
+      setExternalSubs(subs);
+      setExternalSubSources(sources);
+    } finally {
+      setLoadingExternalSubs(false);
+    }
+  }, [activePlayback, addons, preferredSubLangs]);
+
+  const handleClose = useCallback(() => {
+    if (!activePlayback) return;
+    const { posSec, durSec } = readCurrentPosAndDur();
+    if (!activePlayback.isLive && activePlayback.mediaType !== 'wetube' && posSec > 2) {
+      recordWatchProgress({
+        mediaId: activePlayback.mediaId,
+        mediaType: activePlayback.mediaType,
+        title: activePlayback.title,
+        poster: activePlayback.poster,
+        backdrop: activePlayback.backdrop,
+        season: activePlayback.season,
+        episode: activePlayback.episode,
+        episodeTitle: activePlayback.episodeTitle,
+        positionSec: posSec,
+        durationSec: durSec,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    destroyPreloadVideo();
+    if (moviActive) {
+      destroyMoviPlayer();
+      setMoviActive(false);
+    }
+    if (nativeMpvActive && getDesktopBridgeInfo()?.mpv?.available) {
+      void getDesktopBridgeInfo()!.mpv!.stop();
+      setNativeMpvActive(false);
+    }
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    void stopActivePlayer();
+    closePlayback();
+  }, [
+    activePlayback,
+    nativeAndroid,
+    nativeMpvActive,
+    moviActive,
+    recordWatchProgress,
+    closePlayback,
+    destroyPreloadVideo,
+    readCurrentPosAndDur,
+  ]);
+
+  // Open an actor's TMDB profile while remembering the current film/player state so
+  // pressing Back in the profile returns to the paused film at the same timestamp.
+  const handleOpenActorProfileFromXRay = useCallback(
+    (actorId: number, actorName?: string) => {
+      if (!activePlayback || !Number.isFinite(actorId) || actorId <= 0) return;
+      const { posSec, durSec } = readCurrentPosAndDur();
+      const resumeSec = posSec > 1 ? posSec : activePlayback.initialPositionSec;
+      // Pause the active engine without tearing down the player modal.
+      if (moviActive) {
+        pauseMoviPlayer();
+      } else if (embeddedMpv && nativeMpvActive) {
+        void getDesktopBridgeInfo()?.mpv?.pause?.();
+      } else if (nativeAndroid) {
+        void pauseActivePlayer(videoRef.current);
+      } else if (videoRef.current && !videoRef.current.paused) {
+        void pauseActivePlayer(videoRef.current);
+      }
+      setIsPaused(true);
+      setControlsVisible(true);
+      if (!activePlayback.isLive && activePlayback.mediaType !== 'wetube' && resumeSec > 2) {
+        recordWatchProgress({
+          mediaId: activePlayback.mediaId,
+          mediaType: activePlayback.mediaType,
+          title: activePlayback.title,
+          poster: activePlayback.poster,
+          backdrop: activePlayback.backdrop,
+          season: activePlayback.season,
+          episode: activePlayback.episode,
+          episodeTitle: activePlayback.episodeTitle,
+          positionSec: resumeSec,
+          durationSec: durSec,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      startPlayback({
+        ...activePlayback,
+        initialPositionSec: resumeSec,
+      });
+      setShowXRay(false);
+      setZoomPickMode(false);
+      setZoomReticle(null);
+      openActorProfile(actorId, actorName);
+    },
+    [
+      activePlayback,
+      embeddedMpv,
+      nativeMpvActive,
+      nativeAndroid,
+      moviActive,
+      openActorProfile,
+      readCurrentPosAndDur,
+      recordWatchProgress,
+      startPlayback,
+    ],
+  );
+
+  // Keyboard shortcuts (Space/K play/pause, Arrows seek/volume, M mute, F fullscreen, C captions, V versions, X x-ray, N next)
+  useEffect(() => {
+    if (!activePlayback) return;
+    const step = playback.skipStepSec ?? 10;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      switch (e.key) {
+        case ' ':
+        case 'k':
+        case 'K':
+          e.preventDefault();
+          togglePlayPause();
+          break;
+        case 'ArrowLeft':
+          e.preventDefault();
+          seekBy(-step);
+          break;
+        case 'ArrowRight':
+          e.preventDefault();
+          seekBy(step);
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          setPlayerAudio(Math.min(1, playerVolume + 0.1), false);
+          break;
+        case 'ArrowDown':
+          e.preventDefault();
+          setPlayerAudio(Math.max(0, playerVolume - 0.1), playerVolume - 0.1 <= 0);
+          break;
+        case 'm':
+        case 'M':
+          setPlayerAudio(playerVolume, !playerMuted);
+          break;
+        case 'f':
+        case 'F':
+          toggleFullscreen();
+          break;
+        case 'c':
+        case 'C':
+          setShowSubtitlesDrawer((v) => !v);
+          setShowVersions(false);
+          setShowEpisodesDrawer(false);
+          break;
+        case 'v':
+        case 'V':
+          setShowVersions((v) => !v);
+          setShowSubtitlesDrawer(false);
+          setShowEpisodesDrawer(false);
+          break;
+        case 'x':
+        case 'X':
+          if (supportsXRay) {
+            if (showXRay) setShowXRay(false);
+            else void runXRayAnalysis(posRef.current.currentTime);
+          }
+          break;
+        case 'n':
+        case 'N':
+          if (nextEpisode) void handlePlayEpisode(nextEpisode.idx);
+          break;
+        case 'Escape':
+          if (zoomPickMode) {
+            setZoomPickMode(false);
+          } else if (showVersions || showSubtitlesDrawer || showEpisodesDrawer) {
+            setShowVersions(false);
+            setShowSubtitlesDrawer(false);
+            setShowEpisodesDrawer(false);
+          } else {
+            handleClose();
+          }
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activePlayback,
+    playback.skipStepSec,
+    togglePlayPause,
+    toggleFullscreen,
+    seekBy,
+    setPlayerAudio,
+    playerVolume,
+    playerMuted,
+    supportsXRay,
+    showXRay,
+    runXRayAnalysis,
+    nextEpisode,
+    handlePlayEpisode,
+    showVersions,
+    showSubtitlesDrawer,
+    showEpisodesDrawer,
+    zoomPickMode,
+    handleClose,
+  ]);
+
+  if (!activePlayback) return null;
+
+  const handleSelectVersion = async (
+    stream: ResolvedStream,
+    opts?: { forceH264?: boolean; preservePosition?: boolean },
+  ) => {
+    const currentSec =
+      nativeAndroid || moviActive || (embeddedMpv && nativeMpvActive)
+        ? posRef.current.currentTime
+        : getActivePlayerPositionSync(videoRef.current).positionSec;
+    const isSameStream = stream.id === activePlayback.currentStream.id;
+    let url = stream.url ?? '';
+    if (!url && stream.infoHash && debrid.enabled && debrid.apiKey) {
+      url = (await resolveDebridStream(debrid, stream)) ?? '';
+    }
+    if (!isSameStream && !opts?.forceH264) {
+      resumePosOverrideRef.current = opts?.preservePosition === false ? 0 : currentSec;
+    }
+    switchPlaybackVersion(url && !stream.url ? { ...stream, url } : stream);
+    setShowVersions(false);
+    setCodecWarningDismissed(false);
+    setRuntimeAudioSilent(false);
+    setPlaybackError(null);
+    setDroppedFramesBanner(false);
+    if (!opts?.forceH264) {
+      h264FallbackTriedRef.current = false;
+    }
+    if (!isSameStream && !opts?.forceH264) {
+      return;
+    }
+    if (url) {
+      activePlayableUrlRef.current = url;
+      setPlayableStreamUrl(url);
+      const desktopBridge = getDesktopBridgeInfo();
+      if (embeddedMpv && desktopBridge?.mpv?.available) {
+        const resolvedLangName = resolvePreferredLanguage(
+          playback.preferredAudioLang,
+          getDeviceLocale(),
+        );
+        const preferredIsoLang =
+          resolvedLangName !== 'Original' ? LANG_SHORT_CODES[resolvedLangName] : undefined;
+        const epTitle = activePlayback.episodeTitle
+          ? `${activePlayback.title} - S${String(activePlayback.season ?? 1).padStart(2, '0')}E${String(activePlayback.episode ?? 1).padStart(2, '0')} - ${activePlayback.episodeTitle}`
+          : activePlayback.title;
+        setActiveTransmuxServerUrl(desktopBridge.transmuxUrl ?? '');
+        const mpvRes = await desktopBridge.mpv.play({
+          url,
+          title: epTitle,
+          startSec: opts?.preservePosition === false || activePlayback.isLive ? 0 : currentSec,
+          audioLang: preferredIsoLang,
+          volume: playerVolume,
+          muted: playerMuted,
+          speed: playbackSpeed,
+          aspectMode,
+        });
+        if (mpvRes.ok) {
+          setNativeMpvActive(true);
+          setIsPaused(false);
+        } else {
+          setPlaybackError({ message: mpvRes.error || 'Native MPV failed to switch stream.' });
+        }
+        return;
+      }
+      if (isIos && !activePlayback.isLive && !iosBypassExternalOnce) {
+        const chosenPlayer =
+          playback.externalPlayer && playback.externalPlayer !== 'builtin'
+            ? playback.externalPlayer
+            : 'builtin';
+        setIosExternalLaunched({
+          appName: chosenPlayer !== 'builtin' ? chosenPlayer.toUpperCase() : '',
+          deepLink: buildExternalPlayerUrl(
+            chosenPlayer !== 'builtin' ? chosenPlayer : 'outplayer',
+            url,
+          ),
+          rawUrl: url,
+        });
+        return;
+      }
+      let transmuxOpt: TransmuxPlayerOption | undefined;
+      const configuredUrl = byok.transmuxServerUrl?.trim();
+      const mode = playback.transmuxMode ?? 'auto';
+      const needsBridge =
+        Boolean(opts?.forceH264) ||
+        mode === 'always' ||
+        isLikelyBrowserSilentCodec(stream) ||
+        /\.mkv(\?|$)/i.test(url) ||
+        /\bmkv\b/i.test(stream.rawTitle);
+      if (!nativeAndroid && !isIos && !activePlayback.isLive && mode !== 'off') {
+        let serverUrl = configuredUrl;
+        let kind = serverUrl ? transmuxKindCacheRef.current.get(serverUrl) : undefined;
+        let supportsHls = false;
+        if (!serverUrl) {
+          const auto = await autoDetectTransmuxServer();
+          if (auto) {
+            serverUrl = auto.serverUrl;
+            kind = auto.kind;
+            supportsHls = Boolean(auto.hls);
+            transmuxKindCacheRef.current.set(serverUrl, kind);
+          }
+        } else {
+          const probe = await testTransmuxServer(serverUrl);
+          if (probe.ok && probe.kind) {
+            kind = probe.kind;
+            supportsHls = Boolean(probe.hls);
+            transmuxKindCacheRef.current.set(serverUrl, kind);
+          }
+        }
+        if (serverUrl && kind && ((kind === 'citadel' && supportsHls) || needsBridge)) {
+          const isHevc = /\b(hevc|h\.?265|x265)\b/i.test(
+            `${stream.rawTitle} ${stream.badges.codec ?? ''}`,
+          );
+          transmuxOpt = {
+            serverUrl,
+            kind,
+            audioIdx: 0,
+            isHevc,
+            vcodec: opts?.forceH264 ? 'h264' : 'copy',
+            useHls: kind === 'citadel' ? supportsHls : false,
+          };
+        }
+      }
+      setTransmuxBridgeActive(Boolean(transmuxOpt));
+      setActiveTransmuxServerUrl(
+        transmuxOpt?.kind === 'citadel'
+          ? transmuxOpt.serverUrl
+          : getDesktopBridgeInfo()?.transmuxUrl ?? '',
+      );
+      await switchActiveSource(videoRef.current, url, {
+        title: activePlayback.title,
+        positionSec: opts?.preservePosition === false ? 0 : currentSec,
+        isLive: Boolean(activePlayback.isLive),
+        useCorsProxy: autoProxyWebStreams,
+        volume: playerVolume,
+        muted: playerMuted,
+        playbackRate: playbackSpeed,
+        transmux: transmuxOpt,
+        onAutoplayBlocked: () => {
+          setIsPaused(true);
+          setControlsVisible(true);
+        },
+        onTransmuxError: (errMsg) => {
+          if (/superseded/i.test(errMsg)) return;
+          if (!h264FallbackTriedRef.current && !isIos) {
+            void triggerCompatibilityH264Transcode();
+            return;
+          }
+          setPlaybackError({ message: errMsg });
+        },
+        onTransmuxSessionReady: async (session) => {
+          if (session.durationSec && session.durationSec > 0) {
+            posRef.current.duration = session.durationSec;
+            setDuration(session.durationSec);
+          }
+          if (session.encoder) {
+            setActiveEncoderLabel(session.encoder);
+          }
+          const updated = await getPlayerTracks();
+          setEmbeddedTracks(updated);
+        },
+      });
+    }
+  };
+
+  const triggerCompatibilityH264Transcode = async () => {
+    const url = activePlayableUrlRef.current || activePlayback.currentStream.url;
+    if (!url || nativeAndroid || isIos) return;
+    h264FallbackTriedRef.current = true;
+    const auto = byok.transmuxServerUrl?.trim()
+      ? { serverUrl: byok.transmuxServerUrl.trim(), kind: 'citadel' as const, hls: true }
+      : await autoDetectTransmuxServer();
+    if (!auto || auto.kind !== 'citadel') return;
+    setPlaybackError(null);
+    setDroppedFramesBanner(false);
+    setStatusMessage('Switching to hardware H.264 compatibility mode...');
+    setTimeout(() => setStatusMessage(null), 4000);
+    const pos = getActivePlayerPositionSync(videoRef.current).positionSec;
+    setTransmuxBridgeActive(true);
+    setActiveTransmuxServerUrl(auto.serverUrl);
+    await switchActiveSource(videoRef.current, url, {
+      title: activePlayback.title,
+      positionSec: pos,
+      isLive: Boolean(activePlayback.isLive),
+      useCorsProxy: false,
+      volume: playerVolume,
+      muted: playerMuted,
+      playbackRate: playbackSpeed,
+      transmux: {
+        serverUrl: auto.serverUrl,
+        kind: 'citadel',
+        audioIdx: 0,
+        vcodec: 'h264',
+        useHls: auto.hls !== false,
+      },
+      onAutoplayBlocked: () => {
+        setIsPaused(true);
+        setControlsVisible(true);
+      },
+      onTransmuxError: (errMsg) => {
+        if (/superseded/i.test(errMsg)) return;
+        setPlaybackError({ message: errMsg });
+      },
+      onTransmuxSessionReady: async (session) => {
+        if (session.durationSec && session.durationSec > 0) {
+          posRef.current.duration = session.durationSec;
+          setDuration(session.durationSec);
+        }
+        if (session.encoder) {
+          setActiveEncoderLabel(session.encoder);
+        }
+        const updated = await getPlayerTracks();
+        setEmbeddedTracks(updated);
+      },
+    });
+  };
+
+  const handleVideoElementError = async (el: HTMLVideoElement) => {
+    if (nativeAndroid || !activePlayback) return;
+    const srcNow = el.currentSrc || el.src || '';
+
+    if (isIos) {
+      if (iosFallbackCountRef.current < 2) {
+        const untriedSafari = activePlayback.versions
+          .filter(
+            (v) =>
+              !triedStreamIdsRef.current.has(v.id) &&
+              /\.(mp4|m4v|mov|m3u8)(\?|$)/i.test(
+                `${v.url ?? ''} ${v.rawTitle} ${v.subtitle ?? ''}`,
+              ),
+          )
+          .sort(
+            (a, b) =>
+              scoreStreamForPlayback(b, {
+                onWeb: true,
+                isIos: true,
+                caps: detectBrowserAudioCapabilities(),
+                playback,
+                deviceLocale: getDeviceLocale(),
+              }) -
+              scoreStreamForPlayback(a, {
+                onWeb: true,
+                isIos: true,
+                caps: detectBrowserAudioCapabilities(),
+                playback,
+                deviceLocale: getDeviceLocale(),
+              }),
+          );
+        const nextIos = untriedSafari[0];
+        if (nextIos) {
+          iosFallbackCountRef.current += 1;
+          triedStreamIdsRef.current.add(nextIos.id);
+          setStatusMessage('Switching to iOS Safari compatible MP4/HLS version...');
+          setTimeout(() => setStatusMessage(null), 4000);
+          await handleSelectVersion(nextIos);
+          return;
+        }
+      }
+      setPlaybackError({
+        isIosMkv: true,
+        message:
+          'iOS Safari cannot play MKV / non-MP4 streams directly. Tap Infuse, Outplayer, or VLC below to play immediately, or pick an MP4/HLS version.',
+      });
+      return;
+    }
+
+    // On Desktop / local Transmux bridge, let playerBridge's /direct fallback run once first before escalating
+    const bridge = getDesktopBridgeInfo();
+    if ((transmuxBridgeActive || bridge) && !srcNow.includes('vcodec=h264')) {
+      if (!transmuxBridgeActive && bridge && !srcNow.includes('/direct?url=')) {
+        return;
+      }
+      if (!h264FallbackTriedRef.current) {
+        await triggerCompatibilityH264Transcode();
+        return;
+      }
+    }
+
+    setPlaybackError({
+      message:
+        'This video stream failed to start in this player (unsupported codec or dead source URL). Try another version or open in VLC.',
+    });
+  };
+
+  const handleEnableProxyAndRetryXRay = async () => {
+    setAutoProxyWebStreams(true);
+    const url = activePlayableUrlRef.current || activePlayback.currentStream.url;
+    const pos = nativeAndroid ? posRef.current.currentTime : (videoRef.current?.currentTime ?? 0);
+    if (url && !nativeAndroid) {
+      setStatusMessage('Reloading stream via CORS proxy to scan paused frame...');
+      const videoEl = videoRef.current;
+      let resumed = false;
+      const finishRetry = () => {
+        if (resumed) return;
+        resumed = true;
+        if (videoEl) {
+          videoEl.removeEventListener('seeked', finishRetry);
+          videoEl.removeEventListener('loadeddata', finishRetry);
+        }
+        clearTimeout(fallbackTimer);
+        setStatusMessage(null);
+        void pauseActivePlayer(videoRef.current);
+        void runXRayAnalysis(pos);
+      };
+      if (videoEl) {
+        if (pos > 2) {
+          videoEl.addEventListener('seeked', finishRetry, { once: true });
+        } else {
+          videoEl.addEventListener('loadeddata', finishRetry, { once: true });
+        }
+      }
+      const fallbackTimer = setTimeout(finishRetry, 4000);
+      await switchActiveSource(videoEl, url, {
+        title: activePlayback.title,
+        positionSec: pos,
+        isLive: Boolean(activePlayback.isLive),
+        useCorsProxy: true,
+        forceCorsProxy: true,
+        volume: playerVolume,
+        muted: playerMuted,
+        playbackRate: playbackSpeed,
+      });
+    }
+  };
+
+  const activeExternalTrack = externalSubs.find((s) => s.id === activeExternalSubId) ?? null;
+
+  // Auto-load the selected external subtitle (e.g. SubSense) into Embedded MPV via Worker proxy
+  // so gzipped/redirected SRT URLs load reliably without requiring a manual click.
+  useEffect(() => {
+    if (!embeddedMpv || !nativeMpvActive || !activeExternalTrack || activeEmbeddedSubId) {
+      return;
+    }
+    const loadKey = `${activePlayback?.mediaId ?? ''}:${activeExternalTrack.id}:${activeExternalTrack.url}`;
+    if (mpvLoadedSubKeyRef.current === loadKey) return;
+    mpvLoadedSubKeyRef.current = loadKey;
+    const mpv = getDesktopBridgeInfo()?.mpv;
+    const proxiedUrl = buildVttSubtitleProxyUrl(activeExternalTrack.url, 0);
+    void mpv?.addExternalSubtitle?.(proxiedUrl);
+    if (subtitleOffsetSec !== 0) {
+      void mpv?.setSubtitleDelay?.(subtitleOffsetSec);
+    }
+  }, [
+    embeddedMpv,
+    nativeMpvActive,
+    activeExternalTrack,
+    activeEmbeddedSubId,
+    activePlayback?.mediaId,
+    subtitleOffsetSec,
+  ]);
+
+  // Fetch & parse external subtitle cues for Movi WebCodecs (iOS Safari PWA & Web MKV playback)
+  useEffect(() => {
+    if (!moviActive || !activeExternalTrack || activeEmbeddedSubId) {
+      setMoviExtSubCues([]);
+      return;
+    }
+    let cancelled = false;
+    void fetch(buildVttSubtitleProxyUrl(activeExternalTrack.url, subtitleOffsetSec), {
+      signal: AbortSignal.timeout(10_000),
+    })
+      .then((res) => (res.ok ? res.text() : ''))
+      .then((vtt) => {
+        if (cancelled) return;
+        setMoviExtSubCues(vtt ? parseVttCues(vtt) : []);
+      })
+      .catch(() => {
+        if (!cancelled) setMoviExtSubCues([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [moviActive, activeExternalTrack, activeEmbeddedSubId, subtitleOffsetSec]);
+
+  const activeMoviExtCue = useMemo(() => {
+    if (!moviActive || activeEmbeddedSubId || moviExtSubCues.length === 0) return '';
+    const cue = moviExtSubCues.find(
+      (c) => c.startSec <= currentTime && c.endSec >= currentTime,
+    );
+    return cue?.text ?? '';
+  }, [moviActive, activeEmbeddedSubId, moviExtSubCues, currentTime]);
+
+  const activeMoviOverlayCue = activeEmbeddedSubId ? moviSubtitleCue : activeMoviExtCue;
+  const showBrowserAudioWarning =
+    !nativeAndroid &&
+    !embeddedMpv &&
+    !nativeMpvActive &&
+    !moviActive &&
+    !iosExternalLaunched &&
+    !transmuxBridgeActive &&
+    !codecWarningDismissed &&
+    playback.hideBrowserAudioWarning !== true &&
+    !showXRay &&
+    (runtimeAudioSilent || isLikelyBrowserSilentCodec(activePlayback.currentStream));
+
+  const targetExternal =
+    playback.externalPlayer && playback.externalPlayer !== 'builtin'
+      ? playback.externalPlayer
+      : 'vlc';
+  const stepSec = playback.skipStepSec ?? 10;
+
+  const cueFontSize =
+    subtitleStyle.fontSize === 'sm'
+      ? '0.95rem'
+      : subtitleStyle.fontSize === 'lg'
+        ? '1.4rem'
+        : subtitleStyle.fontSize === 'xl'
+          ? '1.75rem'
+          : '1.15rem';
+  const cueBg =
+    subtitleStyle.backgroundOpacity === 'solid'
+      ? 'rgba(0,0,0,0.92)'
+      : subtitleStyle.backgroundOpacity === 'none'
+        ? 'transparent'
+        : 'rgba(0,0,0,0.65)';
+
+  const displayTitle = activePlayback.episodeTitle
+    ? `${activePlayback.title} - S${String(activePlayback.season ?? 1).padStart(2, '0')}E${String(activePlayback.episode ?? 1).padStart(2, '0')} - ${activePlayback.episodeTitle}`
+    : activePlayback.title;
+
+  const objectFitClass =
+    aspectMode === 'cover'
+      ? 'object-cover'
+      : aspectMode === 'fill'
+        ? 'object-fill'
+        : 'object-contain';
+
+  const shouldShowHud =
+    controlsVisible ||
+    isPaused ||
+    (nativeMpvActive && !embeddedMpv) ||
+    Boolean(iosExternalLaunched) ||
+    Boolean(playbackError) ||
+    droppedFramesBanner ||
+    showXRay ||
+    showVersions ||
+    showSubtitlesDrawer ||
+    showEpisodesDrawer ||
+    isScrubbing ||
+    hoverSec !== null ||
+    upNextCountdown !== null ||
+    skipPreview !== null;
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseMove={revealControls}
+      onTouchStart={revealControls}
+      className={`normandy-player fixed inset-0 z-50 flex flex-col ${nativeAndroid || embeddedMpv ? 'bg-transparent' : 'bg-black'} ${
+        !shouldShowHud && !nativeAndroid && !embeddedMpv ? 'cursor-none' : ''
+      }`}
+    >
+      <style>{`
+        .normandy-player video::cue {
+          color: ${subtitleStyle.textColor};
+          font-size: ${cueFontSize};
+          background-color: ${cueBg};
+          text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+        }
+      `}</style>
+
+      {/* Single Active Video Surface */}
+      <video
+        ref={videoRef}
+        playsInline
+        style={{ transform: 'translateZ(0)' }}
+        onTimeUpdate={(e) => {
+          const { positionSec, durationSec } = getActivePlayerPositionSync(e.currentTarget);
+          posRef.current.currentTime = positionSec;
+          if (Number.isFinite(durationSec) && durationSec > 0) {
+            posRef.current.duration = durationSec;
+          }
+          if (pendingSeekTargetRef.current !== null) return;
+          const now = Date.now();
+          if (now - lastUiTimeUpdateRef.current >= 500) {
+            lastUiTimeUpdateRef.current = now;
+            setCurrentTime(positionSec);
+            if (Number.isFinite(durationSec) && durationSec > 0 && durationSec !== duration) {
+              setDuration(durationSec);
+            }
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          const { durationSec } = getActivePlayerPositionSync(e.currentTarget);
+          const effectiveDur =
+            Number.isFinite(durationSec) && durationSec > 0
+              ? durationSec
+              : Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0
+                ? e.currentTarget.duration
+                : 0;
+          if (effectiveDur > 0) {
+            posRef.current.duration = effectiveDur;
+            setDuration(effectiveDur);
+          }
+          setPlaybackError(null);
+        }}
+        onPause={() => setIsPaused(true)}
+        onPlay={() => {
+          setIsPaused(false);
+          setPlaybackError(null);
+          setShowXRay(false);
+          setZoomPickMode(false);
+          setZoomReticle(null);
+        }}
+        onError={(e) => {
+          void handleVideoElementError(e.currentTarget);
+        }}
+        onEnded={() => {
+          if (
+            !activePlayback.isLive &&
+            nextEpisode &&
+            playback.autoPlayNextEpisode !== false &&
+            !upNextDismissed
+          ) {
+            void handlePlayEpisode(nextEpisode.idx);
+          }
+        }}
+        onClick={() => {
+          revealControls();
+          if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+          clickTimerRef.current = setTimeout(() => {
+            clickTimerRef.current = null;
+            togglePlayPause();
+          }, 180);
+        }}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          if (clickTimerRef.current) {
+            clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+          }
+          toggleFullscreen();
+        }}
+        className={
+          nativeAndroid || nativeMpvActive || embeddedMpv || moviActive || iosExternalLaunched
+            ? 'hidden'
+            : `h-full w-full ${shouldShowHud ? 'cursor-pointer' : 'cursor-none'} ${objectFitClass}`
+        }
+      >
+        {activeExternalTrack && (
+          <track
+            key={`${activeExternalTrack.id}:${subtitleOffsetSec}`}
+            kind="subtitles"
+            src={buildVttSubtitleProxyUrl(activeExternalTrack.url, subtitleOffsetSec)}
+            label={activeExternalTrack.label}
+            default
+          />
+        )}
+      </video>
+
+      {/* Movi WebCodecs + FFmpeg WASM Canvas Surface (Nuvio Web Engine for iOS PWA & Desktop Browsers) */}
+      <canvas
+        ref={moviCanvasRef}
+        onClick={() => {
+          revealControls();
+          if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+          clickTimerRef.current = setTimeout(() => {
+            clickTimerRef.current = null;
+            togglePlayPause();
+          }, 180);
+        }}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          if (clickTimerRef.current) {
+            clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+          }
+          toggleFullscreen();
+        }}
+        className={
+          moviActive && !iosExternalLaunched && !playbackError
+            ? `h-full w-full ${shouldShowHud ? 'cursor-pointer' : 'cursor-none'} ${objectFitClass}`
+            : 'hidden'
+        }
+      />
+
+      {moviActive && activeMoviOverlayCue && (
+        <div
+          className="pointer-events-none absolute bottom-28 left-1/2 z-20 max-w-[88vw] -translate-x-1/2 rounded-lg px-3 py-1 text-center font-semibold"
+          style={{
+            color: subtitleStyle.textColor,
+            fontSize: cueFontSize,
+            backgroundColor: cueBg,
+            textShadow: '0 2px 6px rgba(0,0,0,0.9)',
+          }}
+        >
+          {activeMoviOverlayCue}
+        </div>
+      )}
+
+      {(nativeAndroid || (embeddedMpv && !iosExternalLaunched && !playbackError)) && (
+        <div
+          onClick={() => {
+            revealControls();
+            if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = setTimeout(() => {
+              clickTimerRef.current = null;
+              togglePlayPause();
+            }, 180);
+          }}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            if (clickTimerRef.current) {
+              clearTimeout(clickTimerRef.current);
+              clickTimerRef.current = null;
+            }
+            if (embeddedMpv) toggleFullscreen();
+          }}
+          className={`flex-1 bg-transparent ${shouldShowHud || nativeAndroid ? 'cursor-pointer' : 'cursor-none'}`}
+          aria-label="Toggle playback"
+        />
+      )}
+
+      {((embeddedMpv && mpvBuffering) || (moviActive && moviBuffering)) && !isPaused && !playbackError && (
+        <div className="pointer-events-none absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-full border border-white/15 bg-zinc-950/85 px-4 py-1.5 text-xs font-medium text-zinc-200 shadow-glass backdrop-blur-md">
+          {moviActive ? 'Buffering WebCodecs stream...' : 'Buffering hardware stream...'}
+        </div>
+      )}
+
+      {statusMessage && (
+        <div className="absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-full bg-zinc-900/95 border border-white/15 px-4 py-2 text-xs text-zinc-100 shadow-glass">
+          {statusMessage}
+        </div>
+      )}
+
+      {/* Center Tap-to-Play Overlay (unlocks iOS Safari playback gestures or resumes when paused) */}
+      {isPaused && !showXRay && !playbackError && !iosExternalLaunched && (!nativeMpvActive || embeddedMpv) && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              revealControls();
+              if (moviActive) {
+                void resumeMoviPlayer();
+              } else if (embeddedMpv && nativeMpvActive) {
+                void getDesktopBridgeInfo()?.mpv?.resume?.();
+              } else {
+                void resumeActivePlayer(videoRef.current);
+              }
+              setIsPaused(false);
+            }}
+            aria-label="Play video"
+            className="pointer-events-auto flex h-20 w-20 items-center justify-center rounded-full border border-white/30 bg-black/75 text-white shadow-glass backdrop-blur-md transition hover:scale-105 hover:bg-white hover:text-black"
+          >
+            <Play className="ml-1 h-9 w-9 fill-current" />
+          </button>
+        </div>
+      )}
+
+      {/* Stremio Web Style Direct iOS External Player Launch Card (Synchronous Tap — Never Blocked by WebKit) */}
+      {iosExternalLaunched && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/90 px-5 backdrop-blur-md">
+          <div className="tv-glass w-full max-w-md rounded-3xl p-6 text-center shadow-glass">
+            <div className="text-[11px] font-bold uppercase tracking-widest accent-text">
+              iOS Native Playback (Stremio Web Flow)
+            </div>
+            <h3 className="mt-1.5 text-lg font-bold text-white">
+              {iosExternalLaunched.appName
+                ? `Tap to Play in ${iosExternalLaunched.appName}`
+                : 'Choose Your iOS Player'}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+              Apple WebKit blocks 4K MKV, HEVC Dolby Vision, and AC3/EAC3/Atmos inside Safari &amp; PWAs.
+              Install free <span className="font-semibold text-white">Outplayer</span> or{' '}
+              <span className="font-semibold text-white">VLC</span> from the App Store and tap below:
+            </p>
+
+            {iosExternalLaunched.appName ? (
+              <div className="mt-5 space-y-3">
+                <a
+                  href={iosExternalLaunched.deepLink}
+                  className="flex w-full items-center justify-center gap-2 rounded-full accent-bg px-5 py-3 text-sm font-bold shadow-pill"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span>Play in {iosExternalLaunched.appName}</span>
+                </a>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {(
+                    [
+                      { id: 'outplayer', label: 'Outplayer (Free)' },
+                      { id: 'vlc', label: 'VLC (Free)' },
+                      { id: 'infuse', label: 'Infuse' },
+                      { id: 'vidhub', label: 'VidHub' },
+                    ] as const
+                  ).map((p) => (
+                    <a
+                      key={p.id}
+                      href={buildExternalPlayerUrl(p.id, iosExternalLaunched.rawUrl)}
+                      onClick={() => setPlayback({ ...playback, externalPlayer: p.id })}
+                      className="rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white/20"
+                    >
+                      {p.label}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {(
+                  [
+                    { id: 'outplayer', label: 'Outplayer (Free)', primary: true },
+                    { id: 'vlc', label: 'VLC (Free)', primary: false },
+                    { id: 'infuse', label: 'Infuse', primary: false },
+                    { id: 'vidhub', label: 'VidHub', primary: false },
+                  ] as const
+                ).map((p) => (
+                  <a
+                    key={p.id}
+                    href={buildExternalPlayerUrl(p.id, iosExternalLaunched.rawUrl)}
+                    onClick={() => setPlayback({ ...playback, externalPlayer: p.id })}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-xs font-bold transition ${
+                      p.primary
+                        ? 'accent-bg shadow-pill sm:col-span-2'
+                        : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>{p.label}</span>
+                  </a>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 border-t border-white/10 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(iosExternalLaunched.rawUrl);
+                  setCopiedUrl(true);
+                  setTimeout(() => setCopiedUrl(false), 1800);
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white/20"
+              >
+                <Copy className="h-3 w-3" />
+                <span>{copiedUrl ? 'Copied' : 'Copy Stream URL'}</span>
+              </button>
+              {activePlayback.versions.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setShowVersions(true)}
+                  className="rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white/20"
+                >
+                  Switch Version
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIosExternalLaunched(null);
+                  setIosBypassExternalOnce(true);
+                }}
+                className="rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/20"
+              >
+                {isMoviWebCodecsSupported()
+                  ? 'Play In-App (Movi WebCodecs)'
+                  : 'Try Safari Built-In (MP4 Only)'}
+              </button>
+              <button
+                type="button"
+                onClick={handleClose}
+                className="rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/20"
+              >
+                Exit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Standalone Two-Window Native MPV Status Card (legacy Electron bridge only) */}
+      {nativeMpvActive && !embeddedMpv && !showXRay && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-gradient-to-b from-black/80 via-zinc-950/85 to-black/90 px-6">
+          <div className="tv-glass w-full max-w-lg rounded-3xl p-6 text-center shadow-glass">
+            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Native MPV Hardware Engine · GPU 4K HDR/DV</span>
+            </div>
+            <h3 className="mt-3 text-lg font-bold text-white">{displayTitle}</h3>
+            <p className="mt-1 font-mono text-xs text-zinc-400">
+              {formatTime(currentTime)} / {duration > 0 ? formatTime(duration) : '--:--'}
+              {isPaused ? ' · Paused' : ' · Playing'}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              {supportsXRay && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => void runXRayAnalysis(posRef.current.currentTime)}
+                  className="inline-flex items-center gap-1.5 rounded-full accent-bg px-4 py-2 text-xs font-bold shadow-pill"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>X-Ray Scan MPV Frame</span>
+                </button>
+              )}
+              {activePlayback.versions.length > 1 && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setShowVersions(true)}
+                  className="rounded-full bg-white/15 px-4 py-2 text-xs font-semibold text-white hover:bg-white/25"
+                >
+                  Switch Version
+                </button>
+              )}
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={handleClose}
+                className="rounded-full bg-rose-500/20 border border-rose-400/30 px-4 py-2 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
+              >
+                Stop &amp; Exit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dropped-Frame Watchdog Banner */}
+      {droppedFramesBanner && !playbackError && !showXRay && (
+        <div className="absolute left-1/2 top-20 z-30 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-2xl border border-amber-400/35 bg-zinc-950/95 px-4 py-2.5 text-xs text-amber-200 shadow-glass backdrop-blur-md">
+          <span>Frames are dropping on this stream. Switch to a smoother MP4/1080p version?</span>
+          {(getDesktopBridgeInfo() || byok.transmuxServerUrl?.trim()) && !h264FallbackTriedRef.current && (
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => void triggerCompatibilityH264Transcode()}
+              className="rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold text-white hover:bg-white/25"
+            >
+              Try H.264 Bridge
+            </button>
+          )}
+          {activePlayback.versions.length > 1 && (
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => {
+                setShowVersions(true);
+                setShowSubtitlesDrawer(false);
+                setShowEpisodesDrawer(false);
+              }}
+              className="rounded-full accent-bg px-3 py-1 text-[11px] font-bold"
+            >
+              Switch Version
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setDroppedFramesBanner(false)}
+            className="text-zinc-400 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Playback Error / iOS MKV External Player Recovery Card */}
+      {playbackError && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 px-6 backdrop-blur-sm">
+          <div className="tv-glass w-full max-w-lg rounded-3xl p-6 text-center shadow-glass">
+            <h3 className="text-lg font-bold text-white">
+              {playbackError.isIosMkv ? 'Open in iOS Video Player' : 'Playback Could Not Start'}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-300">{playbackError.message}</p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              {isIos && (playableStreamUrl || activePlayback.currentStream.url) && (
+                <>
+                  <a
+                    href={buildExternalPlayerUrl(
+                      'infuse',
+                      playableStreamUrl || activePlayback.currentStream.url!,
+                    )}
+                    className="inline-flex items-center gap-1.5 rounded-full accent-bg px-4 py-2 text-xs font-bold shadow-pill"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Open in Infuse</span>
+                  </a>
+                  <a
+                    href={buildExternalPlayerUrl(
+                      'outplayer',
+                      playableStreamUrl || activePlayback.currentStream.url!,
+                    )}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Open in Outplayer</span>
+                  </a>
+                  <a
+                    href={buildExternalPlayerUrl(
+                      'vidhub',
+                      playableStreamUrl || activePlayback.currentStream.url!,
+                    )}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Open in VidHub</span>
+                  </a>
+                </>
+              )}
+              {(playableStreamUrl || activePlayback.currentStream.url) && (
+                <a
+                  href={buildExternalPlayerUrl(
+                    'vlc',
+                    playableStreamUrl || activePlayback.currentStream.url!,
+                  )}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Open in VLC</span>
+                </a>
+              )}
+              {isIos && (playableStreamUrl || activePlayback.currentStream.url) && (
+                <div className="w-full pt-2 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rawUrl = playableStreamUrl || activePlayback.currentStream.url!;
+                      setPlayback({ ...playback, externalPlayer: 'outplayer' });
+                      window.location.href = buildExternalPlayerUrl('outplayer', rawUrl);
+                    }}
+                    className="rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white/20"
+                  >
+                    Always Open iOS Streams in Outplayer (Free)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rawUrl = playableStreamUrl || activePlayback.currentStream.url!;
+                      setPlayback({ ...playback, externalPlayer: 'infuse' });
+                      window.location.href = buildExternalPlayerUrl('infuse', rawUrl);
+                    }}
+                    className="rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white/20"
+                  >
+                    Always Open iOS Streams in Infuse
+                  </button>
+                </div>
+              )}
+              {!isIos &&
+                (getDesktopBridgeInfo() || byok.transmuxServerUrl?.trim()) &&
+                !h264FallbackTriedRef.current && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => void triggerCompatibilityH264Transcode()}
+                    className="rounded-full accent-bg px-4 py-2 text-xs font-bold shadow-pill"
+                  >
+                    Try Compatibility Transcode
+                  </button>
+                )}
+              {activePlayback.versions.length > 1 && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    setShowVersions(true);
+                    setShowSubtitlesDrawer(false);
+                    setShowEpisodesDrawer(false);
+                  }}
+                  className="rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25"
+                >
+                  Switch Version
+                </button>
+              )}
+              {(playableStreamUrl || activePlayback.currentStream.url) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = playableStreamUrl || activePlayback.currentStream.url!;
+                    void navigator.clipboard?.writeText(url);
+                    setCopiedUrl(true);
+                    setTimeout(() => setCopiedUrl(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/20"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showBrowserAudioWarning && (
+        <div className="absolute left-1/2 top-20 z-30 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-2xl border border-amber-400/35 bg-zinc-950/95 px-4 py-2.5 text-xs text-amber-200 shadow-glass backdrop-blur-md">
+          <span>
+            {runtimeAudioSilent
+              ? 'No browser audio decoded for this file (likely Dolby AC3/EAC3/DTS).'
+              : 'MKV / Dolby (AC3/EAC3/DTS) audio is often silent in web browsers.'}
+          </span>
+          {activePlayback.versions.length > 1 && (
+            <button
+              data-focusable="true"
+              onClick={() => {
+                setShowVersions(true);
+                setShowSubtitlesDrawer(false);
+                setShowEpisodesDrawer(false);
+              }}
+              className="rounded-full accent-bg px-3 py-1 text-[11px] font-bold"
+            >
+              Switch Version
+            </button>
+          )}
+          {activePlayback.currentStream.url && (
+            <>
+              <a
+                href={buildExternalPlayerUrl(targetExternal, activePlayback.currentStream.url)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold text-white hover:bg-white/25"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>Open in {targetExternal.toUpperCase()}</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(activePlayback.currentStream.url!);
+                  setCopiedUrl(true);
+                  setTimeout(() => setCopiedUrl(false), 1800);
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:bg-white/20"
+              >
+                <Copy className="h-3 w-3" />
+                <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setPlayback({ ...playback, hideBrowserAudioWarning: true });
+              setCodecWarningDismissed(true);
+            }}
+            className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/20 hover:text-white"
+          >
+            Don&apos;t show again
+          </button>
+          <button
+            onClick={() => setCodecWarningDismissed(true)}
+            className="text-zinc-400 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Movi Software-Decode FPS Warning Banner on Desktop Web */}
+      {moviActive &&
+        moviSoftwareDecode?.software &&
+        !isIos &&
+        !swDecodeBannerDismissed &&
+        !playbackError &&
+        !showXRay && (
+          <div className="absolute left-1/2 top-20 z-30 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-2xl border border-amber-400/35 bg-zinc-950/95 px-4 py-2.5 text-xs text-amber-200 shadow-glass backdrop-blur-md">
+            <span>
+              Browser fell back to CPU software decode for this stream (can drop frames at 4K). Use{' '}
+              <span className="font-semibold text-white">Citadel TV Desktop (MPV D3D11)</span> or switch
+              to an H.264/1080p stream for smooth 60fps.
+            </span>
+            {activePlayback.versions.length > 1 &&
+              (() => {
+                const caps = detectBrowserAudioCapabilities();
+                const locale = getDeviceLocale();
+                const smoothH264 = activePlayback.versions
+                  .filter((v) => {
+                    if (v.id === activePlayback.currentStream.id) return false;
+                    const txt = `${v.rawTitle} ${v.cleanTitle} ${v.badges.codec ?? ''} ${v.badges.resolution ?? ''}`;
+                    const isH264 = /\b(x264|h\.?264|avc)\b/i.test(txt);
+                    const is4k = /4k|2160/i.test(v.badges.resolution ?? txt);
+                    const isHevc = /\b(x265|h\.?265|hevc|dv|dovi|av1)\b/i.test(txt);
+                    return (isH264 || !isHevc) && !is4k;
+                  })
+                  .sort(
+                    (a, b) =>
+                      scoreStreamForPlayback(b, {
+                        onWeb: true,
+                        caps,
+                        playback: { ...playback, maxQuality: '1080p' },
+                        deviceLocale: locale,
+                      }) -
+                      scoreStreamForPlayback(a, {
+                        onWeb: true,
+                        caps,
+                        playback: { ...playback, maxQuality: '1080p' },
+                        deviceLocale: locale,
+                      }),
+                  )[0];
+                if (!smoothH264) return null;
+                return (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => void handleSelectVersion(smoothH264)}
+                    className="rounded-full accent-bg px-3 py-1 text-[11px] font-bold"
+                  >
+                    Switch to Smooth H.264/1080p
+                  </button>
+                );
+              })()}
+            {activePlayback.versions.length > 1 && (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => {
+                  setShowVersions(true);
+                  setShowSubtitlesDrawer(false);
+                  setShowEpisodesDrawer(false);
+                }}
+                className="rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold text-white hover:bg-white/25"
+              >
+                Versions ({activePlayback.versions.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSwDecodeBannerDismissed(true)}
+              className="text-zinc-400 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+      {/* Interactive Click-to-Zoom Person Target Layer */}
+      {supportsXRay && showXRay && zoomPickMode && !nativeAndroid && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            const v = videoRef.current;
+            if (!v || v.videoWidth === 0 || v.videoHeight === 0) return;
+            const rect = v.getBoundingClientRect();
+            const clientX = e.clientX - rect.left;
+            const clientY = e.clientY - rect.top;
+            let normX = clientX / Math.max(1, rect.width);
+            let normY = clientY / Math.max(1, rect.height);
+            if (aspectMode === 'contain' || aspectMode === 'cover') {
+              const videoRatio = v.videoWidth / v.videoHeight;
+              const boxRatio = rect.width / Math.max(1, rect.height);
+              let drawW = rect.width;
+              let drawH = rect.height;
+              if (aspectMode === 'contain' ? boxRatio > videoRatio : boxRatio < videoRatio) {
+                drawW = rect.height * videoRatio;
+              } else {
+                drawH = rect.width / videoRatio;
+              }
+              const offsetX = (rect.width - drawW) / 2;
+              const offsetY = (rect.height - drawH) / 2;
+              normX = (clientX - offsetX) / Math.max(1, drawW);
+              normY = (clientY - offsetY) / Math.max(1, drawH);
+            }
+            normX = Math.max(0, Math.min(1, normX));
+            normY = Math.max(0, Math.min(1, normY));
+            const xPct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+            const yPct = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+            setZoomReticle({ xPct, yPct });
+            setZoomPickMode(false);
+            const scanSec = posRef.current.currentTime || getActivePlayerPositionSync(v).positionSec;
+            void runXRayAnalysis(scanSec, {
+              crop: { x: normX, y: normY },
+              forceRescan: true,
+            });
+          }}
+          className="absolute inset-0 z-[15] cursor-crosshair bg-black/15"
+          aria-label="Click person to zoom and scan"
+        />
+      )}
+
+      {zoomReticle && xrayLoading && (
+        <div
+          style={{ left: `${zoomReticle.xPct}%`, top: `${zoomReticle.yPct}%` }}
+          className="pointer-events-none absolute z-[18] h-24 w-24 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white/90 bg-white/10 shadow-glass animate-pulse"
+        />
+      )}
+
+      {/* Local Face ID / Vision LLM X-Ray Pause Overlay (NEVER mounted for Sports / Live TV) */}
+      {supportsXRay && showXRay && (
+        <XRayOverlay
+          title={displayTitle}
+          badges={activePlayback.currentStream.badges}
+          xrayData={xrayData}
+          loading={xrayLoading}
+          frameTainted={frameTainted}
+          zoomPickMode={zoomPickMode}
+          canZoomPick={!nativeAndroid}
+          castList={
+            creditsCacheRef.current.get(`${activePlayback.mediaType}:${activePlayback.mediaId}`) ??
+            activePlayback.cast
+          }
+          canTryVisionAi={
+            (playback.xrayEngine ?? 'hybrid_face_id') !== 'face_id_only' &&
+            xrayData?.provider === 'face-id'
+          }
+          onTryVisionAi={() =>
+            void runXRayAnalysis(posRef.current.currentTime, {
+              forceRescan: true,
+              forceEngine: 'vision_llm',
+            })
+          }
+          onToggleZoomPick={() => setZoomPickMode((z) => !z)}
+          onEnableProxyAndRetry={handleEnableProxyAndRetryXRay}
+          onOpenActorProfile={handleOpenActorProfileFromXRay}
+        />
+      )}
+
+      {/* SponsorBlock Auto-Skip Toast */}
+      {sponsorToast && (
+        <div className="pointer-events-none absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-full border border-emerald-400/40 bg-emerald-950/90 px-4 py-1.5 text-xs font-bold text-emerald-200 shadow-lg backdrop-blur-md">
+          ✓ {sponsorToast}
+        </div>
+      )}
+
+      {/* Accurate IntroDB Floating Skip Pill (Recap / Intro / Credits / Post-Credits) */}
+      {(() => {
+        if (activePlayback.isLive || showXRay || upNextCountdown !== null || !segments) return null;
+        const jumpTo = (sec: number) => {
+          posRef.current.currentTime = sec;
+          setCurrentTime(sec);
+          if (moviActive) {
+            void seekMoviPlayer(sec);
+          } else if (embeddedMpv && nativeMpvActive) {
+            void getDesktopBridgeInfo()?.mpv?.seek?.(sec);
+          } else {
+            void seekActivePlayer(videoRef.current, sec);
+          }
+        };
+
+        let action: { key: string; label: string; onAction: () => void } | null = null;
+        if (
+          segments.recap &&
+          currentTime >= segments.recap.startSec &&
+          currentTime < segments.recap.endSec - 1
+        ) {
+          const endSec = segments.recap.endSec;
+          action = { key: 'recap', label: 'Skip Recap', onAction: () => jumpTo(endSec) };
+        } else if (
+          segments.intro &&
+          currentTime >= segments.intro.startSec &&
+          currentTime < segments.intro.endSec - 1
+        ) {
+          const endSec = segments.intro.endSec;
+          action = { key: 'intro', label: 'Skip Intro', onAction: () => jumpTo(endSec) };
+        } else if (
+          segments.outro &&
+          currentTime >= segments.outro.startSec &&
+          currentTime < segments.outro.endSec - 1
+        ) {
+          if (segments.postCredits && segments.postCredits.startSec > currentTime) {
+            const pcStart = segments.postCredits.startSec;
+            action = {
+              key: 'post-credits',
+              label: 'Skip to Post-Credits',
+              onAction: () => jumpTo(pcStart),
+            };
+          } else if (nextEpisode) {
+            action = {
+              key: 'outro-next',
+              label: 'Skip Credits · Next Episode',
+              onAction: () => void handlePlayEpisode(nextEpisode.idx),
+            };
+          } else {
+            const outroEnd = segments.outro.endSec;
+            action = {
+              key: 'outro',
+              label: 'Skip Credits',
+              onAction: () => {
+                if (duration > 0 && outroEnd >= duration - 3) handleClose();
+                else jumpTo(outroEnd);
+              },
+            };
+          }
+        }
+
+        if (!action || dismissedSegmentKey === action.key) return null;
+        const currentAction = action;
+        return (
+          <div className="tv-glass absolute bottom-28 right-6 z-30 flex items-center gap-1.5 rounded-full border border-white/25 bg-zinc-950/90 p-1.5 shadow-glass backdrop-blur-md">
+            <button
+              data-focusable="true"
+              onClick={currentAction.onAction}
+              className="inline-flex items-center gap-1.5 rounded-full accent-bg px-4 py-2 text-xs font-bold shadow-pill transition hover:scale-[1.02]"
+            >
+              <FastForward className="h-3.5 w-3.5" />
+              <span>{currentAction.label}</span>
+            </button>
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => setDismissedSegmentKey(currentAction.key)}
+              aria-label="Dismiss skip prompt"
+              className="rounded-full p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* Autoplay Next Episode Card */}
+      {upNextCountdown !== null && nextEpisode && (
+        <div className="tv-glass absolute bottom-28 right-6 z-30 w-80 rounded-2xl p-4 shadow-glass">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-widest accent-text">
+              Up Next in {upNextCountdown}s
+            </span>
+            {nextEpisodePreloaded && (
+              <span className="rounded-full border border-emerald-400/30 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                Ready · Preloaded
+              </span>
+            )}
+          </div>
+          <div className="mt-1 text-sm font-bold text-white truncate">
+            S{String(nextEpisode.ep.season ?? 1).padStart(2, '0')}E
+            {String(nextEpisode.ep.episode ?? nextEpisode.idx + 1).padStart(2, '0')} ·{' '}
+            {nextEpisode.ep.title}
+          </div>
+          {nextEpisode.ep.overview && (
+            <p className="mt-1 line-clamp-2 text-[11px] text-zinc-400">
+              {nextEpisode.ep.overview}
+            </p>
+          )}
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              data-focusable="true"
+              disabled={loadingNextEp}
+              onClick={() => void handlePlayEpisode(nextEpisode.idx)}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl accent-bg py-2 text-xs font-bold"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>
+                {loadingNextEp
+                  ? 'Loading...'
+                  : segments?.outro && currentTime >= segments.outro.startSec
+                    ? 'Skip Credits · Play Next'
+                    : 'Play Next Now'}
+              </span>
+            </button>
+            <button
+              data-focusable="true"
+              onClick={() => {
+                setUpNextCountdown(null);
+                setUpNextDismissed(true);
+              }}
+              className="rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/20"
+            >
+              {segments?.outro && currentTime >= segments.outro.startSec ? 'Watch Credits' : 'Cancel'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Right-Side "Other Versions" Drawer */}
+      <OtherVersionsDrawer
+        open={showVersions}
+        versions={activePlayback.versions}
+        currentStreamId={activePlayback.currentStream.id}
+        externalPlayer={playback.externalPlayer}
+        preferredLanguages={preferredAudioLangs}
+        onlyShowPreferredLanguages={Boolean(playback.onlyShowPreferredAudioLanguages)}
+        onSelectVersion={handleSelectVersion}
+        onClose={() => setShowVersions(false)}
+      />
+
+      {/* Right-Side In-Player Episodes Drawer */}
+      {showEpisodesDrawer && episodesList.length > 0 && (
+        <div className="tv-glass absolute bottom-24 right-4 top-20 z-30 flex w-80 max-w-[90vw] flex-col rounded-3xl p-4 shadow-glass sm:right-6">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <ListVideo className="h-4 w-4 accent-text" />
+              <span>Episodes ({episodesList.length})</span>
+            </div>
+            <button
+              data-focusable="true"
+              onClick={() => setShowEpisodesDrawer(false)}
+              className="rounded-full bg-white/10 p-1.5 text-zinc-300 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex-1 space-y-2 overflow-y-auto pr-1 text-xs">
+            {episodesList.map((ep, idx) => {
+              const isCurrent = idx === currentEpisodeIndex;
+              return (
+                <button
+                  key={ep.id || idx}
+                  data-focusable="true"
+                  onClick={() => void handlePlayEpisode(idx)}
+                  className={`flex w-full items-center gap-2.5 rounded-xl border p-2 text-left transition ${
+                    isCurrent
+                      ? 'border-white bg-white/15'
+                      : 'border-white/10 bg-zinc-900/60 hover:bg-white/10'
+                  }`}
+                >
+                  {ep.thumbnail ? (
+                    <img
+                      src={ep.thumbnail}
+                      alt={ep.title}
+                      className="h-11 w-18 shrink-0 rounded-lg object-cover bg-zinc-800"
+                    />
+                  ) : (
+                    <div className="flex h-11 w-16 shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-[10px] font-bold text-zinc-400">
+                      S{String(ep.season ?? 1).padStart(2, '0')}E{String(ep.episode ?? idx + 1).padStart(2, '0')}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-semibold text-zinc-400">
+                      S{String(ep.season ?? 1).padStart(2, '0')}E{String(ep.episode ?? idx + 1).padStart(2, '0')}
+                    </div>
+                    <div className="truncate font-semibold text-white">{ep.title}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Right-Side Subtitles & Audio Tracks Drawer */}
+      {showSubtitlesDrawer && (
+        <div className="tv-glass absolute bottom-24 right-4 top-20 z-30 flex w-80 max-w-[90vw] flex-col rounded-3xl p-4 shadow-glass sm:right-6">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <Subtitles className="h-4 w-4 accent-text" />
+              <span>Audio &amp; Subtitles</span>
+            </div>
+            <button
+              data-focusable="true"
+              onClick={() => setShowSubtitlesDrawer(false)}
+              className="rounded-full bg-white/10 p-1.5 text-zinc-300 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Tabs keep the drawer short: one job per pane instead of one long scroll. */}
+          <div className="mb-3 grid grid-cols-3 gap-1 rounded-xl bg-black/50 p-1">
+            {(
+              [
+                {
+                  id: 'subtitles' as const,
+                  label: 'Subtitles',
+                  count: visibleExternalSubs.length + visibleEmbeddedSubs.length,
+                },
+                { id: 'audio' as const, label: 'Audio', count: visibleEmbeddedAudio.length },
+                { id: 'style' as const, label: 'Style', count: null },
+              ]
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                data-focusable="true"
+                onClick={() => setTrackDrawerTab(tab.id)}
+                className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                  trackDrawerTab === tab.id
+                    ? 'bg-white text-black'
+                    : 'text-zinc-400 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {tab.label}
+                {tab.count !== null && (
+                  <span
+                    className={`ml-1 rounded-full px-1 text-[9px] ${
+                      trackDrawerTab === tab.id ? 'bg-black/15' : 'bg-white/10'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 space-y-4 overflow-y-auto pr-1 text-xs">
+            {trackDrawerTab === 'style' && (
+            <div className="rounded-2xl border border-white/10 bg-black/40 p-3 space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Subtitle Size
+              </div>
+              <div className="flex gap-1.5">
+                {(['sm', 'md', 'lg', 'xl'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    onClick={() => setSubtitleStyle({ ...subtitleStyle, fontSize: sz })}
+                    className={`flex-1 rounded-lg py-1 font-bold uppercase ${
+                      subtitleStyle.fontSize === sz
+                        ? 'accent-bg'
+                        : 'bg-white/10 text-zinc-300'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Sync Offset
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSubtitleOffsetSec((v) => {
+                        const next = Math.max(-5, Math.round((v - 0.25) * 100) / 100);
+                        if (moviActive) {
+                          setMoviSubtitleDelay(next);
+                        } else if (embeddedMpv && nativeMpvActive) {
+                          void getDesktopBridgeInfo()?.mpv?.setSubtitleDelay?.(next);
+                        }
+                        return next;
+                      })
+                    }
+                    className="rounded-md bg-white/10 px-2 py-0.5 font-bold text-white hover:bg-white/20"
+                  >
+                    -0.25s
+                  </button>
+                  <span className="w-12 text-center font-mono text-[11px] text-white">
+                    {subtitleOffsetSec > 0 ? `+${subtitleOffsetSec}s` : `${subtitleOffsetSec}s`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSubtitleOffsetSec((v) => {
+                        const next = Math.min(5, Math.round((v + 0.25) * 100) / 100);
+                        if (moviActive) {
+                          setMoviSubtitleDelay(next);
+                        } else if (embeddedMpv && nativeMpvActive) {
+                          void getDesktopBridgeInfo()?.mpv?.setSubtitleDelay?.(next);
+                        }
+                        return next;
+                      })
+                    }
+                    className="rounded-md bg-white/10 px-2 py-0.5 font-bold text-white hover:bg-white/20"
+                  >
+                    +0.25s
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center justify-between border-t border-white/10 pt-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Text Color
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { value: '#ffffff' as const, label: 'White', swatch: 'bg-white' },
+                      { value: '#fde047' as const, label: 'Yellow', swatch: 'bg-yellow-300' },
+                      { value: '#67e8f9' as const, label: 'Cyan', swatch: 'bg-cyan-300' },
+                    ]
+                  ).map((color) => (
+                    <button
+                      key={color.value}
+                      type="button"
+                      title={color.label}
+                      onClick={() =>
+                        setSubtitleStyle({ ...subtitleStyle, textColor: color.value })
+                      }
+                      className={`h-6 w-6 rounded-full ${color.swatch} ${
+                        subtitleStyle.textColor === color.value
+                          ? 'ring-2 ring-white ring-offset-1 ring-offset-black'
+                          : 'opacity-70 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Background
+                </span>
+                <div className="flex gap-1">
+                  {(['none', 'semi', 'solid'] as const).map((bg) => (
+                    <button
+                      key={bg}
+                      type="button"
+                      onClick={() =>
+                        setSubtitleStyle({ ...subtitleStyle, backgroundOpacity: bg })
+                      }
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        subtitleStyle.backgroundOpacity === bg
+                          ? 'accent-bg'
+                          : 'bg-white/10 text-zinc-300'
+                      }`}
+                    >
+                      {bg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            )}
+
+            {trackDrawerTab === 'subtitles' && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                <span>Subtitles</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-normal normal-case tracking-normal text-zinc-500">
+                    {visibleExternalSubs.length} external · {visibleEmbeddedSubs.length} embedded
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshSubtitles()}
+                    disabled={loadingExternalSubs}
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold normal-case text-zinc-200 hover:bg-white/20 disabled:opacity-50"
+                    title="Re-fetch subtitles from installed addons (SubSense, OpenSubtitles, etc.)"
+                  >
+                    <RefreshCw className={`h-2.5 w-2.5 ${loadingExternalSubs ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+              {externalSubSources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                  {externalSubSources.map((src) => (
+                    <span
+                      key={src.name}
+                      title={src.error || `${src.count} track(s) loaded`}
+                      className={`rounded-full px-2 py-0.5 font-medium ${
+                        src.count > 0
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {src.name}: {src.count > 0 ? src.count : src.error ? `0 (${src.error})` : '0'}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {subtitleStyle.onlyShowPreferredLanguages && preferredSubLangs.length > 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] text-zinc-300">
+                  <span className="truncate">
+                    {showAllSubsOverride
+                      ? 'Showing all languages'
+                      : `Filtered: ${preferredSubLangs.join(', ')}${hiddenSubCount > 0 ? ` (${hiddenSubCount} hidden)` : ''}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllSubsOverride((v) => !v)}
+                    className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 font-semibold text-white hover:bg-white/25"
+                  >
+                    {showAllSubsOverride ? 'Preferred only' : 'Show all'}
+                  </button>
+                </div>
+              )}
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  setActiveExternalSubId(null);
+                  setActiveEmbeddedSubId(null);
+                  setMoviSubtitleCue('');
+                  if (moviActive) {
+                    void selectMoviSubtitleTrack(null);
+                  } else if (embeddedMpv && nativeMpvActive) {
+                    void getDesktopBridgeInfo()?.mpv?.setSubtitleTrack?.('no');
+                  } else {
+                    void selectPlayerTrack('subtitle', '-1');
+                  }
+                }}
+                className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left ${
+                  !activeExternalSubId && !activeEmbeddedSubId
+                    ? 'accent-soft text-white'
+                    : 'border-white/10 bg-zinc-900/60 text-zinc-300 hover:bg-white/10'
+                }`}
+              >
+                <span>Off</span>
+                {!activeExternalSubId && !activeEmbeddedSubId && <Check className="h-3.5 w-3.5" />}
+              </button>
+
+              {groupTracksByLanguage(
+                visibleEmbeddedSubs,
+                (t) => t.lang,
+                (t) => t.label,
+              ).map((group) => (
+                <div key={`emb-sub-group-${group.language.code}`} className="space-y-1">
+                  <div className="flex items-center gap-1.5 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    <span>{group.language.emoji}</span>
+                    <span className="text-zinc-300">{group.language.name}</span>
+                    <span className="rounded bg-white/10 px-1 text-[9px] text-zinc-400">
+                      {group.language.code}
+                    </span>
+                    <span className="ml-auto font-normal normal-case tracking-normal text-zinc-500">
+                      Embedded
+                    </span>
+                  </div>
+                  {group.tracks.map((t) => {
+                    const qualities = getTrackQualities(t.label);
+                    const detail = cleanTrackLabel(t.label);
+                    const active = activeEmbeddedSubId === t.id;
+                    return (
+                      <button
+                        key={`emb-sub-${t.id}`}
+                        data-focusable="true"
+                        onClick={() => {
+                          setActiveExternalSubId(null);
+                          setActiveEmbeddedSubId(t.id);
+                          setMoviSubtitleCue('');
+                          if (moviActive) {
+                            void selectMoviSubtitleTrack(t.id);
+                          } else if (embeddedMpv && nativeMpvActive) {
+                            void getDesktopBridgeInfo()?.mpv?.setSubtitleTrack?.(t.id);
+                          } else {
+                            void selectPlayerTrack('subtitle', t.id);
+                          }
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left ${
+                          active
+                            ? 'accent-soft text-white'
+                            : 'border-white/10 bg-zinc-900/60 text-zinc-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate">{detail || group.language.name}</span>
+                          {qualities.length > 0 && (
+                            <span className="mt-0.5 flex flex-wrap gap-1">
+                              {qualities.map((q) => (
+                                <span
+                                  key={q}
+                                  className="rounded bg-white/10 px-1 py-px text-[9px] font-semibold uppercase text-zinc-300"
+                                >
+                                  {q}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+
+              {groupTracksByLanguage(
+                visibleExternalSubs,
+                (s) => s.lang,
+                (s) => s.label,
+              ).map((group) => (
+                <div key={`ext-sub-group-${group.language.code}`} className="space-y-1">
+                  <div className="flex items-center gap-1.5 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    <span>{group.language.emoji}</span>
+                    <span className="text-zinc-300">{group.language.name}</span>
+                    <span className="rounded bg-white/10 px-1 text-[9px] text-zinc-400">
+                      {group.language.code}
+                    </span>
+                    <span className="ml-auto font-normal normal-case tracking-normal text-zinc-500">
+                      External
+                    </span>
+                  </div>
+                  {group.tracks.map((sub) => {
+                    const qualities = getTrackQualities(sub.label);
+                    const detail = cleanTrackLabel(sub.label);
+                    const active = activeExternalSubId === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        data-focusable="true"
+                        onClick={() => {
+                          setActiveEmbeddedSubId(null);
+                          setActiveExternalSubId(sub.id);
+                          if (embeddedMpv && nativeMpvActive) {
+                            const mpv = getDesktopBridgeInfo()?.mpv;
+                            const proxied = buildVttSubtitleProxyUrl(sub.url, 0);
+                            mpvLoadedSubKeyRef.current = `${activePlayback?.mediaId ?? ''}:${sub.id}:${sub.url}`;
+                            void mpv?.addExternalSubtitle?.(proxied);
+                            if (subtitleOffsetSec !== 0) {
+                              void mpv?.setSubtitleDelay?.(subtitleOffsetSec);
+                            }
+                          }
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left ${
+                          active
+                            ? 'accent-soft text-white'
+                            : 'border-white/10 bg-zinc-900/60 text-zinc-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate">{detail || group.language.name}</span>
+                          <span className="mt-0.5 flex items-center gap-1 text-[9px] text-zinc-500">
+                            <span className="truncate">{sub.addonName}</span>
+                            {qualities.map((q) => (
+                              <span
+                                key={q}
+                                className="rounded bg-white/10 px-1 py-px font-semibold uppercase text-zinc-300"
+                              >
+                                {q}
+                              </span>
+                            ))}
+                          </span>
+                        </span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+
+              {visibleExternalSubs.length === 0 && visibleEmbeddedSubs.length === 0 && (
+                <div className="rounded-xl border border-white/10 bg-black/30 p-3 text-[11px] text-zinc-400">
+                  {filterSubsActive && (externalSubs.length > 0 || embeddedTracks.subtitles.length > 0)
+                    ? `No subtitles match ${preferredSubLangs.join(', ')}. Tap "Show all" above to view all ${externalSubs.length + embeddedTracks.subtitles.length} tracks.`
+                    : 'No subtitle tracks reported for this title ID. Ensure OpenSubtitles or an addon providing subtitles is enabled.'}
+                </div>
+              )}
+            </div>
+            )}
+
+            {/* Audio Language & Embedded Audio Tracks */}
+            {trackDrawerTab === 'audio' && (
+            <div className="space-y-2 rounded-2xl border border-white/10 bg-black/40 p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Now Playing
+                </div>
+                <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-zinc-200">
+                  {activePlayback.currentStream.badges.language ||
+                    getStreamLanguages(activePlayback.currentStream).join(' / ') ||
+                    'Default'}
+                  {activePlayback.currentStream.audioTag
+                    ? ` · ${activePlayback.currentStream.audioTag}`
+                    : ''}
+                </span>
+              </div>
+
+              {playback.onlyShowPreferredAudioLanguages && preferredAudioLangs.length > 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] text-zinc-300">
+                  <span className="truncate">
+                    {showAllAudioOverride
+                      ? 'Showing all languages'
+                      : `Filtered: ${preferredAudioLangs.join(', ')}${hiddenAudioCount > 0 ? ` (${hiddenAudioCount} hidden)` : ''}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllAudioOverride((v) => !v)}
+                    className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 font-semibold text-white hover:bg-white/25"
+                  >
+                    {showAllAudioOverride ? 'Preferred only' : 'Show all'}
+                  </button>
+                </div>
+              )}
+
+              {visibleEmbeddedAudio.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-medium text-zinc-400">
+                    Audio Tracks ({visibleEmbeddedAudio.length}) · pick language
+                  </div>
+                  {groupTracksByLanguage(
+                    visibleEmbeddedAudio,
+                    (a) => a.lang,
+                    (a) => a.label,
+                  ).map((group) => (
+                    <div key={`aud-group-${group.language.code}`} className="space-y-1">
+                      <div className="flex items-center gap-1.5 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                        <span>{group.language.emoji}</span>
+                        <span className="text-zinc-300">{group.language.name}</span>
+                        <span className="rounded bg-white/10 px-1 text-[9px] text-zinc-400">
+                          {group.language.code}
+                        </span>
+                        {group.language.nativeName !== group.language.name && (
+                          <span className="font-normal normal-case text-zinc-500">
+                            {group.language.nativeName}
+                          </span>
+                        )}
+                      </div>
+                      {group.tracks.map((aud) => {
+                        const active = activeAudioTrackId === aud.id;
+                        const qualities = getTrackQualities(aud.label);
+                        const detail = cleanTrackLabel(aud.label);
+                        return (
+                          <button
+                            key={`aud-${aud.id}`}
+                            data-focusable="true"
+                            onClick={() => {
+                              setActiveAudioTrackId(aud.id);
+                              if (moviActive) {
+                                selectMoviAudioTrack(aud.id);
+                              } else if (embeddedMpv && nativeMpvActive) {
+                                void getDesktopBridgeInfo()?.mpv?.setAudioTrack?.(aud.id);
+                              } else {
+                                void selectPlayerTrack('audio', aud.id);
+                              }
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left ${
+                              active
+                                ? 'accent-soft text-white'
+                                : 'border-white/10 bg-zinc-900/60 text-zinc-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate">{detail || group.language.name}</span>
+                              {qualities.map((q) => (
+                                <span
+                                  key={q}
+                                  className="shrink-0 rounded bg-white/10 px-1 py-px text-[9px] font-semibold uppercase text-zinc-300"
+                                >
+                                  {q}
+                                </span>
+                              ))}
+                            </span>
+                            {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(() => {
+                const caps = detectBrowserAudioCapabilities();
+                const locale = getDeviceLocale();
+                const currentLangs = getStreamLanguages(activePlayback.currentStream);
+                const langBuckets = new Map<string, ResolvedStream[]>();
+                for (const v of activePlayback.versions) {
+                  for (const lang of getStreamLanguages(v)) {
+                    const arr = langBuckets.get(lang) ?? [];
+                    arr.push(v);
+                    langBuckets.set(lang, arr);
+                  }
+                }
+                const entries = [...langBuckets.entries()].filter(
+                  ([lang]) =>
+                    !filterAudioActive ||
+                    currentLangs.includes(lang) ||
+                    matchesPreferredLanguages(lang, lang, preferredAudioLangs, false),
+                );
+                if (entries.length === 0) {
+                  return (
+                    <div className="text-[11px] text-zinc-400">
+                      Preferred language:{' '}
+                      <span className="text-zinc-200 font-semibold">
+                        {resolvePreferredLanguage(playback.preferredAudioLang, locale)}
+                      </span>
+                      . Use Versions to pick another release if needed.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-medium text-zinc-400">
+                      Switch Stream Language
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {entries.map(([lang, list]) => {
+                        const active = currentLangs.includes(lang);
+                        return (
+                          <button
+                            key={lang}
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => {
+                              const best = [...list].sort(
+                                (a, b) =>
+                                  scoreStreamForPlayback(b, {
+                                    onWeb: !nativeAndroid,
+                                    isIos,
+                                    caps,
+                                    playback: { ...playback, preferredAudioLang: lang },
+                                    deviceLocale: locale,
+                                  }) -
+                                  scoreStreamForPlayback(a, {
+                                    onWeb: !nativeAndroid,
+                                    isIos,
+                                    caps,
+                                    playback: { ...playback, preferredAudioLang: lang },
+                                    deviceLocale: locale,
+                                  }),
+                              )[0];
+                              if (best) {
+                                void handleSelectVersion(best);
+                                setShowSubtitlesDrawer(false);
+                              }
+                            }}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                              active
+                                ? 'accent-bg'
+                                : 'bg-white/10 text-zinc-200 hover:bg-white/20'
+                            }`}
+                          >
+                            {getLanguageMeta(lang).emoji} {lang} ({list.length})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Top Close Button when X-Ray is hidden */}
+      {(!supportsXRay || !showXRay) && (
+        <div
+          className={`absolute left-4 right-4 top-[max(1rem,env(safe-area-inset-top))] z-20 flex items-center justify-between transition-opacity duration-300 sm:left-6 sm:right-6 ${
+            shouldShowHud ? 'opacity-100' : 'hidden'
+          }`}
+        >
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-white">Citadel TV</span>
+              <span className="h-1.5 w-1.5 rounded-full accent-dot" />
+              {activePlayback.currentStream.badges.resolution && (
+                <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  {activePlayback.currentStream.badges.resolution}
+                </span>
+              )}
+              {moviActive && (
+                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                  {moviSoftwareDecode?.software ? 'WebCodecs · CPU' : 'WebCodecs · GPU'}
+                </span>
+              )}
+              {embeddedMpv && nativeMpvActive && (
+                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                  MPV D3D11
+                </span>
+              )}
+              {transmuxBridgeActive && (
+                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                  {activeEncoderLabel ? `Local HLS · ${activeEncoderLabel}` : 'Audio Bridge'}
+                </span>
+              )}
+              {isIos &&
+                playback.externalPlayer &&
+                playback.externalPlayer !== 'builtin' &&
+                (playableStreamUrl || activePlayback.currentStream.url) && (
+                  <a
+                    href={buildExternalPlayerUrl(
+                      targetExternal,
+                      playableStreamUrl || activePlayback.currentStream.url!,
+                    )}
+                    className="inline-flex items-center gap-1 rounded-full accent-bg px-2.5 py-0.5 text-[10px] font-bold shadow-pill"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Open in {targetExternal.toUpperCase()}</span>
+                  </a>
+                )}
+              {activePlayback.isLive && (
+                <span className="rounded-full bg-rose-500/80 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                  LIVE
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 text-sm font-medium text-zinc-200">{displayTitle}</div>
+          </div>
+
+          <button
+            data-focusable="true"
+            onClick={handleClose}
+            className="rounded-full bg-zinc-900/80 border border-white/15 p-2.5 text-white hover:bg-white hover:text-black"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Bottom Transport Bar */}
+      <div
+        className={`absolute bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-10 transition-opacity duration-300 sm:px-6 ${
+          shouldShowHud ? 'opacity-100' : 'hidden'
+        }`}
+      >
+        {!activePlayback.isLive && (() => {
+          const maxDur = duration > 0 ? duration : 100;
+          const displaySec = scrubSec !== null ? scrubSec : currentTime;
+          const progressPct = Math.max(0, Math.min(100, (displaySec / maxDur) * 100));
+          const previewTargetSec =
+            scrubSec !== null
+              ? scrubSec
+              : hoverSec !== null
+                ? hoverSec
+                : skipPreview !== null
+                  ? skipPreview.sec
+                  : null;
+          const previewPct =
+            previewTargetSec !== null
+              ? Math.max(0, Math.min(100, (previewTargetSec / maxDur) * 100))
+              : 0;
+          const activeDeltaLabel =
+            skipPreview && scrubSec === null && hoverSec === null
+              ? `${skipPreview.delta > 0 ? '+' : ''}${skipPreview.delta}s`
+              : undefined;
+
+          const getSecFromPointer = (clientX: number): number => {
+            const el = trackRef.current;
+            if (!el) return displaySec;
+            const rect = el.getBoundingClientRect();
+            const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0;
+            return ratio * maxDur;
+          };
+
+          return (
+            <div className="mb-3 flex items-center gap-3">
+              <span className="w-12 font-mono text-xs text-zinc-300">{formatTime(displaySec)}</span>
+              <div
+                ref={trackRef}
+                role="slider"
+                tabIndex={0}
+                data-focusable="true"
+                aria-label="Seek timeline"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(maxDur)}
+                aria-valuenow={Math.round(displaySec)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    seekBy(-stepSec);
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    seekBy(stepSec);
+                  }
+                }}
+                onPointerEnter={(e) => setHoverSec(getSecFromPointer(e.clientX))}
+                onPointerMove={(e) => {
+                  const sec = getSecFromPointer(e.clientX);
+                  setHoverSec(sec);
+                  if (isScrubbing) setScrubSec(sec);
+                }}
+                onPointerLeave={() => {
+                  if (!isScrubbing) setHoverSec(null);
+                }}
+                onPointerDown={(e) => {
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore if unsupported
+                  }
+                  const sec = getSecFromPointer(e.clientX);
+                  setIsScrubbing(true);
+                  setScrubSec(sec);
+                  setHoverSec(sec);
+                  setSkipPreview(null);
+                }}
+                onPointerUp={(e) => {
+                  if (!isScrubbing) return;
+                  const finalSec = scrubSec ?? getSecFromPointer(e.clientX);
+                  setIsScrubbing(false);
+                  setScrubSec(null);
+                  posRef.current.currentTime = finalSec;
+                  setCurrentTime(finalSec);
+                  if (moviActive) {
+                    void seekMoviPlayer(finalSec);
+                  } else if (embeddedMpv && nativeMpvActive) {
+                    void getDesktopBridgeInfo()?.mpv?.seek?.(finalSec);
+                  } else {
+                    void seekActivePlayer(videoRef.current, finalSec);
+                  }
+                }}
+                onPointerCancel={() => {
+                  setIsScrubbing(false);
+                  setScrubSec(null);
+                }}
+                className="group relative flex h-6 flex-1 cursor-pointer touch-none items-center select-none focus:outline-none"
+              >
+                {playback.showSeekPreview !== false ? (
+                  <SeekPreviewCard
+                    visible={previewTargetSec !== null}
+                    targetSec={previewTargetSec ?? displaySec}
+                    durationSec={maxDur}
+                    percent={previewPct}
+                    playableUrl={playableStreamUrl}
+                    thumbServerUrl={
+                      activeTransmuxServerUrl ||
+                      (!nativeAndroid && !isIos ? getDesktopBridgeInfo()?.transmuxUrl : undefined)
+                    }
+                    fallbackBackdrop={activePlayback.backdrop || activePlayback.poster}
+                    deltaLabel={activeDeltaLabel}
+                    playbackSec={currentTime}
+                    pauseVideoDecoder={skipPreview !== null && hoverSec === null && scrubSec === null}
+                    disableVideoDecoder={
+                      nativeAndroid ||
+                      embeddedMpv ||
+                      Boolean(activePlayback.isLive) ||
+                      (!activeTransmuxServerUrl &&
+                        (transmuxBridgeActive || /\.m3u8(\?|$)/i.test(playableStreamUrl)))
+                    }
+                  />
+                ) : (
+                  previewTargetSec !== null && (
+                    <div
+                      className="pointer-events-none absolute bottom-full mb-2.5 z-40 rounded-full bg-black/90 border border-white/20 px-2.5 py-1 font-mono text-[11px] font-bold text-white shadow-lg"
+                      style={{
+                        left: `${Math.max(6, Math.min(94, previewPct))}%`,
+                        transform: 'translateX(-50%)',
+                      }}
+                    >
+                      {activeDeltaLabel ? `${activeDeltaLabel} · ` : ''}
+                      {formatTime(previewTargetSec)}
+                    </div>
+                  )
+                )}
+
+                <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-2">
+                  {duration > 0 && segments?.intro && (
+                    <div
+                      className="pointer-events-none absolute inset-y-0 bg-sky-400/50"
+                      style={{
+                        left: `${Math.max(0, Math.min(100, (segments.intro.startSec / maxDur) * 100))}%`,
+                        width: `${Math.max(
+                          0.5,
+                          Math.min(
+                            100,
+                            ((segments.intro.endSec - segments.intro.startSec) / maxDur) * 100,
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  )}
+                  {duration > 0 && segments?.outro && (
+                    <div
+                      className="pointer-events-none absolute inset-y-0 bg-amber-400/55"
+                      style={{
+                        left: `${Math.max(0, Math.min(100, (segments.outro.startSec / maxDur) * 100))}%`,
+                        width: `${Math.max(
+                          0.5,
+                          Math.min(
+                            100,
+                            ((segments.outro.endSec - segments.outro.startSec) / maxDur) * 100,
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  )}
+                  {hoverSec !== null && (
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-white/30"
+                      style={{ width: `${Math.max(0, Math.min(100, (hoverSec / maxDur) * 100))}%` }}
+                    />
+                  )}
+                  <div
+                    className="relative h-full rounded-full accent-bg"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+
+                <div
+                  className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full accent-bg shadow-pill ring-2 ring-black/40 transition-transform group-hover:scale-110"
+                  style={{ left: `${progressPct}%` }}
+                />
+              </div>
+              <span className="w-12 text-right font-mono text-xs text-zinc-400">
+                {formatTime(duration)}
+              </span>
+            </div>
+          );
+        })()}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              data-focusable="true"
+              onClick={() => seekBy(-stepSec)}
+              className="rounded-full bg-white/10 p-2.5 text-white hover:bg-white/20"
+              title={`Back ${stepSec}s`}
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+            <button
+              data-focusable="true"
+              onClick={togglePlayPause}
+              className="flex h-11 w-11 items-center justify-center rounded-full accent-bg shadow-pill"
+            >
+              {isPaused ? (
+                <Play className="h-5 w-5 fill-current" />
+              ) : (
+                <Pause className="h-5 w-5 fill-current" />
+              )}
+            </button>
+            <button
+              data-focusable="true"
+              onClick={() => seekBy(stepSec)}
+              className="rounded-full bg-white/10 p-2.5 text-white hover:bg-white/20"
+              title={`Forward ${stepSec}s`}
+            >
+              <RotateCw className="h-4 w-4" />
+            </button>
+
+            {!nativeAndroid && (
+              <div className="ml-1 flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/80 px-3 py-1.5">
+                <button
+                  data-focusable="true"
+                  onClick={() => setPlayerAudio(playerVolume, !playerMuted)}
+                  className="text-zinc-200 hover:text-white"
+                  title={playerMuted ? 'Unmute' : 'Mute'}
+                >
+                  {playerMuted || playerVolume === 0 ? (
+                    <VolumeX className="h-4 w-4 text-rose-300" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={playerMuted ? 0 : playerVolume}
+                  onChange={(e) => {
+                    const vol = Number(e.target.value);
+                    setPlayerAudio(vol, vol === 0);
+                  }}
+                  aria-label="Volume"
+                  className="h-1 w-20 cursor-pointer"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Speed Cycle */}
+            {!nativeAndroid && !activePlayback.isLive && (
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  const idx = SPEEDS.indexOf(playbackSpeed as (typeof SPEEDS)[number]);
+                  setPlaybackSpeed(SPEEDS[(idx + 1) % SPEEDS.length]);
+                }}
+                className="flex items-center gap-1 rounded-full bg-zinc-900/90 border border-white/15 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
+                title="Playback Speed"
+              >
+                <Gauge className="h-3.5 w-3.5" />
+                <span>{playbackSpeed}x</span>
+              </button>
+            )}
+
+            {/* Aspect Ratio Cycle */}
+            {!nativeAndroid && (
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  const idx = ASPECT_CYCLE.indexOf(aspectMode);
+                  setAspectMode(ASPECT_CYCLE[(idx + 1) % ASPECT_CYCLE.length]);
+                }}
+                className="flex items-center gap-1 rounded-full bg-zinc-900/90 border border-white/15 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
+                title="Video Fit / Aspect"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                <span>{ASPECT_LABELS[aspectMode]}</span>
+              </button>
+            )}
+
+            {/* Sleep Timer Cycle */}
+            <button
+              data-focusable="true"
+              onClick={() => {
+                const cycle = [null, 15, 30, 45, 60];
+                const idx = cycle.indexOf(sleepMinutes);
+                setSleepMinutes(cycle[(idx + 1) % cycle.length]);
+              }}
+              className={`flex items-center gap-1 rounded-full border px-3 py-2 text-xs font-semibold transition ${
+                sleepMinutes !== null
+                  ? 'accent-bg border-transparent'
+                  : 'bg-zinc-900/90 border-white/15 text-zinc-200 hover:bg-white/15'
+              }`}
+              title="Sleep Timer"
+            >
+              <Moon className="h-3.5 w-3.5" />
+              <span>{sleepMinutes !== null ? `${sleepMinutes}m` : 'Sleep'}</span>
+            </button>
+
+            {/* PiP Button */}
+            {!nativeAndroid &&
+              !embeddedMpv &&
+              !moviActive &&
+              typeof document !== 'undefined' &&
+              document.pictureInPictureEnabled && (
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  if (document.pictureInPictureElement) {
+                    void document.exitPictureInPicture().catch(() => {});
+                  } else {
+                    void videoRef.current?.requestPictureInPicture().catch(() => {});
+                  }
+                }}
+                className="rounded-full bg-zinc-900/90 border border-white/15 p-2 text-zinc-200 hover:bg-white/15"
+                title="Picture-in-Picture"
+              >
+                <PictureInPicture2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {/* One-Click Native MPV Launcher inside legacy Electron Desktop App */}
+            {!nativeAndroid &&
+              !embeddedMpv &&
+              !isIos &&
+              !nativeMpvActive &&
+              !activePlayback.isLive &&
+              getDesktopBridgeInfo()?.mpv?.available &&
+              (playableStreamUrl || activePlayback.currentStream.url) && (
+                <button
+                  data-focusable="true"
+                  onClick={async () => {
+                    const url = playableStreamUrl || activePlayback.currentStream.url!;
+                    const pos = getActivePlayerPositionSync(videoRef.current).positionSec;
+                    void stopActivePlayer();
+                    setPlaybackError(null);
+                    setDroppedFramesBanner(false);
+                    const mpvRes = await getDesktopBridgeInfo()!.mpv!.play({
+                      url,
+                      title: displayTitle,
+                      startSec: pos,
+                      audioLang:
+                        LANG_SHORT_CODES[
+                          resolvePreferredLanguage(playback.preferredAudioLang, getDeviceLocale())
+                        ],
+                    });
+                    if (mpvRes.ok) {
+                      setNativeMpvActive(true);
+                    } else {
+                      setPlaybackError({ message: mpvRes.error || 'Native MPV failed to start.' });
+                    }
+                  }}
+                  className="rounded-full bg-emerald-500/20 border border-emerald-400/35 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+                  title="Launch this stream in built-in GPU Native MPV player"
+                >
+                  Native MPV
+                </button>
+              )}
+
+            {/* Fullscreen Button */}
+            {!nativeAndroid && (
+              <button
+                data-focusable="true"
+                onClick={toggleFullscreen}
+                className="rounded-full bg-zinc-900/90 border border-white/15 p-2 text-zinc-200 hover:bg-white/15"
+                title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+              >
+                {isFullscreen ? (
+                  <Minimize className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+
+            {nextEpisode && (
+              <button
+                data-focusable="true"
+                disabled={loadingNextEp}
+                onClick={() => void handlePlayEpisode(nextEpisode.idx)}
+                className="flex items-center gap-1.5 rounded-full accent-bg px-3.5 py-2 text-xs font-bold"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                <span>Next Ep</span>
+              </button>
+            )}
+
+            {episodesList.length > 0 && (
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  setShowEpisodesDrawer((v) => !v);
+                  setShowVersions(false);
+                  setShowSubtitlesDrawer(false);
+                }}
+                className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                  showEpisodesDrawer
+                    ? 'accent-bg'
+                    : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+                }`}
+              >
+                <ListVideo className="h-3.5 w-3.5" />
+                <span>Episodes</span>
+              </button>
+            )}
+
+            {supportsXRay && (
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  if (showXRay) setShowXRay(false);
+                  else {
+                    setShowVersions(false);
+                    setShowSubtitlesDrawer(false);
+                    setShowEpisodesDrawer(false);
+                    void runXRayAnalysis(
+                      nativeAndroid
+                        ? posRef.current.currentTime
+                        : (videoRef.current?.currentTime ?? 0),
+                    );
+                  }
+                }}
+                className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                  showXRay
+                    ? 'accent-bg'
+                    : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>X-Ray</span>
+              </button>
+            )}
+
+            {(!activePlayback.isLive || embeddedTracks.audio.length > 0 || activePlayback.versions.length > 1) && (
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  setShowSubtitlesDrawer((v) => !v);
+                  setShowVersions(false);
+                  setShowEpisodesDrawer(false);
+                }}
+                className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                  showSubtitlesDrawer
+                    ? 'accent-bg'
+                    : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+                }`}
+              >
+                <Subtitles className="h-3.5 w-3.5" />
+                <span>Audio &amp; Subs</span>
+              </button>
+            )}
+
+            {activePlayback.isLive && (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => void handleSyncToLiveEdge()}
+                disabled={syncingLiveEdge}
+                title="Refresh stream to the latest live edge (reduces latency)"
+                className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingLiveEdge ? 'animate-spin' : ''}`} />
+                <span>Sync Live</span>
+              </button>
+            )}
+
+            <button
+              data-focusable="true"
+              onClick={() => {
+                setShowVersions((v) => !v);
+                setShowSubtitlesDrawer(false);
+                setShowEpisodesDrawer(false);
+              }}
+              className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                showVersions
+                  ? 'accent-bg'
+                  : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Versions ({activePlayback.versions.length})</span>
+            </button>
+
+            <button
+              data-focusable="true"
+              onClick={handleClose}
+              className="flex items-center gap-1.5 rounded-full bg-zinc-900/90 border border-white/15 px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Exit</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

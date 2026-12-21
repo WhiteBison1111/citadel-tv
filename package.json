@@ -1,0 +1,20 @@
+{
+  "name": "normandy-tv",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev --workspace=@normandy/web",
+    "dev:worker": "npm run dev --workspace=@normandy/worker",
+    "build": "npm run build --workspace=@normandy/shared && npm run build --workspace=@normandy/web",
+    "typecheck": "npm run typecheck --workspace=@normandy/shared && npm run typecheck --workspace=@normandy/worker && npm run typecheck --workspace=@normandy/web",
+    "test": "npm run test --workspace=@normandy/shared && npm run test --workspace=@normandy/worker"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.7"
+  }
+}

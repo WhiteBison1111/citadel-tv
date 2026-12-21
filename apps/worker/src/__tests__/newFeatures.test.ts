@@ -1,0 +1,679 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../index.js';
+import type { WorkerEnv } from '../env.js';
+
+describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('returns curated public IPTV presets', async () => {
+    const res = await app.request('http://localhost/api/livetv/public/presets', {}, {});
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { presets: Array<{ id: string }>; verifiedCount: number };
+    expect(data.presets.length).toBeGreaterThanOrEqual(8);
+    expect(data.presets.some((p) => p.id === 'iptv-org-sports')).toBe(true);
+    expect(data.presets.some((p) => p.id === 'free-tv-global')).toBe(true);
+  });
+
+  it('serves recommended sports addons from defaults and KV overrides', async () => {
+    const defaultRes = await app.request('http://localhost/api/config/sports-addons', {}, {});
+    expect(defaultRes.status).toBe(200);
+    const defaults = (await defaultRes.json()) as {
+      addons: Array<{ id: string; manifestUrl: string; kind: string }>;
+      source: string;
+    };
+    expect(defaults.source).toBe('defaults');
+    expect(
+      defaults.addons.some(
+        (a) => a.manifestUrl === 'https://nuviosports.xyz/manifest.json' && a.kind === 'sports',
+      ),
+    ).toBe(true);
+
+    const env = {
+      CACHE: {
+        get: async (_key: string) =>
+          JSON.stringify({
+            addons: [
+              {
+                id: 'custom-sports',
+                name: 'Custom Sports',
+                manifestUrl: 'https://sports.example/manifest.json',
+                description: 'Remote sports addon',
+                badge: 'New',
+              },
+              {
+                id: 'bad-url',
+                name: 'Bad',
+                manifestUrl: 'javascript:alert(1)',
+                description: 'Invalid URL',
+              },
+            ],
+          }),
+        put: async () => {},
+      },
+    } as unknown as WorkerEnv;
+
+    const res = await app.request('http://localhost/api/config/sports-addons', {}, env);
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      addons: Array<{ id: string; kind: string; badge?: string }>;
+      source: string;
+    };
+    expect(data.source).toBe('kv');
+    expect(data.addons).toHaveLength(1);
+    expect(data.addons[0]).toMatchObject({
+      id: 'custom-sports',
+      kind: 'sports',
+      badge: 'New',
+    });
+  });
+
+  it('serves public IPTV presets from KV overrides and resolves their channels', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          '#EXTM3U\n#EXTINF:-1 group-title="Sports",Override Sports\nhttps://example.com/override.m3u8\n',
+          { status: 200 },
+        ),
+      ),
+    );
+    const env = {
+      CACHE: {
+        get: async (key: string) =>
+          key === 'config:public-iptv-presets:v1'
+            ? JSON.stringify({
+                presets: [
+                  {
+                    id: 'custom-sports',
+                    name: 'Custom Sports',
+                    shortName: 'Custom',
+                    category: 'Sports',
+                    description: 'Remote playlist preset',
+                    url: 'https://example.com/custom.m3u',
+                    kind: 'm3u',
+                  },
+                ],
+              })
+            : null,
+        put: async () => {},
+      },
+    } as unknown as WorkerEnv;
+
+    const presetsRes = await app.request('http://localhost/api/livetv/public/presets', {}, env);
+    expect(presetsRes.status).toBe(200);
+    const presetsData = (await presetsRes.json()) as {
+      presets: Array<{ id: string; url: string }>;
+      source: string;
+    };
+    expect(presetsData.source).toBe('kv');
+    expect(presetsData.presets).toHaveLength(1);
+    expect(presetsData.presets[0]?.id).toBe('custom-sports');
+
+    const channelsRes = await app.request(
+      'http://localhost/api/livetv/public/channels?preset=custom-sports',
+      {},
+      env,
+    );
+    expect(channelsRes.status).toBe(200);
+    const channelsData = (await channelsRes.json()) as {
+      channels: Array<{ cleanName: string }>;
+      loadedPresets: string[];
+    };
+    expect(channelsData.loadedPresets).toEqual(['custom-sports']);
+    expect(channelsData.channels).toHaveLength(1);
+    expect(channelsData.channels[0]?.cleanName).toBe('Override Sports');
+  });
+
+  it('resolves TMDB streaming service shelves from watch providers', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/watch/providers/movie') || url.includes('/watch/providers/tv')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                { provider_id: 8, provider_name: 'Netflix', display_priority: 1 },
+                { provider_id: 350, provider_name: 'Apple TV+', display_priority: 2 },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/discover/movie')) {
+          const params = new URL(url).searchParams;
+          const providerId = params.get('with_watch_providers') ?? '0';
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 1000 + Number(providerId),
+                  title: `Movie ${providerId}`,
+                  poster_path: '/movie.jpg',
+                  overview: 'Movie overview',
+                  release_date: '2024-01-01',
+                  vote_average: 7.5,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/discover/tv')) {
+          const params = new URL(url).searchParams;
+          const providerId = params.get('with_watch_providers') ?? '0';
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 2000 + Number(providerId),
+                  name: `Series ${providerId}`,
+                  poster_path: '/series.jpg',
+                  overview: 'Series overview',
+                  first_air_date: '2023-01-01',
+                  vote_average: 8.0,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const noKeyRes = await app.request(
+      'http://localhost/api/tmdb/streaming-shelves?services=netflix,apple-tv-plus&region=US',
+      {},
+      {},
+    );
+    expect(noKeyRes.status).toBe(200);
+    const noKey = (await noKeyRes.json()) as { shelves: unknown[]; configured: boolean };
+    expect(noKey.configured).toBe(false);
+    expect(noKey.shelves).toHaveLength(0);
+
+    const res = await app.request(
+      'http://localhost/api/tmdb/streaming-shelves?services=netflix,apple-tv-plus&region=US',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      shelves: Array<{ serviceId: string; name: string; providerId: number; items: Array<{ id: string; name: string }> }>;
+      configured: boolean;
+      region: string;
+    };
+    expect(data.configured).toBe(true);
+    expect(data.region).toBe('US');
+    expect(data.shelves).toHaveLength(2);
+    expect(data.shelves[0]).toMatchObject({ serviceId: 'netflix', providerId: 8 });
+    expect(data.shelves[0].items).toHaveLength(2);
+    expect(data.shelves[1]).toMatchObject({ serviceId: 'apple-tv-plus', providerId: 350 });
+  });
+
+  it('serves TMDB popular movies and TV, and uses certified discover in kids mode', async () => {
+    const requested: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 42,
+                title: 'Popular Title',
+                name: 'Popular Show',
+                poster_path: '/p.jpg',
+                release_date: '2024-03-03',
+                vote_average: 8.1,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const noKey = await app.request('http://localhost/api/tmdb/popular?type=movie', {}, {});
+    expect(((await noKey.json()) as { configured: boolean }).configured).toBe(false);
+
+    const movieRes = await app.request(
+      'http://localhost/api/tmdb/popular?type=movie',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    const movieData = (await movieRes.json()) as {
+      items: Array<{ name: string; type: string }>;
+      type: string;
+    };
+    expect(movieData.type).toBe('movie');
+    expect(movieData.items[0]).toMatchObject({ name: 'Popular Title', type: 'movie' });
+    expect(requested.some((u) => u.includes('/movie/popular'))).toBe(true);
+
+    const tvRes = await app.request(
+      'http://localhost/api/tmdb/popular?type=tv',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    const tvData = (await tvRes.json()) as { items: Array<{ type: string }> };
+    expect(tvData.items[0]?.type).toBe('series');
+
+    requested.length = 0;
+    await app.request(
+      'http://localhost/api/tmdb/popular?type=movie&kids=1',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    const kidsUrl = requested.find((u) => u.includes('discover')) ?? '';
+    expect(kidsUrl).toContain('certification.lte=PG');
+    expect(kidsUrl).not.toContain('/movie/popular');
+  });
+
+  it('keeps only service exclusives by default and can include all service titles', async () => {
+    const discoverFor = (providerId: number) => ({
+      results: [
+        // Shared across both services -> never exclusive.
+        { id: 900, title: 'Shared Title', poster_path: '/shared.jpg', release_date: '2024-01-01' },
+        // Unique per service.
+        {
+          id: providerId === 8 ? 901 : 902,
+          title: providerId === 8 ? 'Netflix Only' : 'Apple Only',
+          poster_path: '/unique.jpg',
+          release_date: '2024-02-02',
+        },
+      ],
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/watch/providers/movie') || url.includes('/watch/providers/tv')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                { provider_id: 8, provider_name: 'Netflix', display_priority: 1 },
+                { provider_id: 350, provider_name: 'Apple TV+', display_priority: 2 },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/discover/movie')) {
+          const providerId = Number(new URL(url).searchParams.get('with_watch_providers') ?? '0');
+          return new Response(JSON.stringify(discoverFor(providerId)), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/discover/tv')) {
+          return new Response(JSON.stringify({ results: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const exclusiveRes = await app.request(
+      'http://localhost/api/tmdb/streaming-shelves?services=netflix,apple-tv-plus&region=US',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    const exclusiveData = (await exclusiveRes.json()) as {
+      shelves: Array<{ serviceId: string; items: Array<{ name: string }> }>;
+      exclusive: boolean;
+    };
+    expect(exclusiveData.exclusive).toBe(true);
+    const netflix = exclusiveData.shelves.find((s) => s.serviceId === 'netflix');
+    const apple = exclusiveData.shelves.find((s) => s.serviceId === 'apple-tv-plus');
+    expect(netflix?.items.map((i) => i.name)).toEqual(['Netflix Only']);
+    expect(apple?.items.map((i) => i.name)).toEqual(['Apple Only']);
+
+    const allRes = await app.request(
+      'http://localhost/api/tmdb/streaming-shelves?services=netflix,apple-tv-plus&region=US&exclusive=0',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    const allData = (await allRes.json()) as {
+      shelves: Array<{ serviceId: string; items: Array<{ name: string }> }>;
+      exclusive: boolean;
+    };
+    expect(allData.exclusive).toBe(false);
+    expect(
+      allData.shelves
+        .find((s) => s.serviceId === 'netflix')
+        ?.items.some((i) => i.name === 'Shared Title'),
+    ).toBe(true);
+  });
+
+  it('resolves TMDB studio shelves from company ids', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/discover/movie')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 11,
+                  title: 'Studio Movie',
+                  poster_path: '/studio-movie.jpg',
+                  overview: 'Studio movie overview',
+                  release_date: '2024-01-01',
+                  vote_average: 7.1,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/discover/tv')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 12,
+                  name: 'Studio Series',
+                  poster_path: '/studio-series.jpg',
+                  overview: 'Studio series overview',
+                  first_air_date: '2023-01-01',
+                  vote_average: 8.1,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const noKeyRes = await app.request(
+      'http://localhost/api/tmdb/studio-shelves?studios=marvel,studio-ghibli',
+      {},
+      {},
+    );
+    expect(noKeyRes.status).toBe(200);
+    const noKey = (await noKeyRes.json()) as { shelves: unknown[]; configured: boolean };
+    expect(noKey.configured).toBe(false);
+    expect(noKey.shelves).toHaveLength(0);
+
+    const res = await app.request(
+      'http://localhost/api/tmdb/studio-shelves?studios=marvel,studio-ghibli',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      shelves: Array<{ studioId: string; name: string; items: Array<{ id: string }> }>;
+      configured: boolean;
+    };
+    expect(data.configured).toBe(true);
+    expect(data.shelves).toHaveLength(2);
+    expect(data.shelves[0]).toMatchObject({ studioId: 'marvel', name: 'Marvel' });
+    expect(data.shelves[0].items).toHaveLength(2);
+    expect(data.shelves[1]).toMatchObject({ studioId: 'studio-ghibli' });
+
+    const requestedUrls = vi
+      .mocked(fetch)
+      .mock.calls.map((call) => decodeURIComponent(String(call[0])))
+      .join('\n');
+    expect(requestedUrls).toContain('with_companies=420|7505');
+    expect(requestedUrls).toContain('with_companies=10342');
+  });
+
+  it('rejects unknown public IPTV preset IDs', async () => {
+    const res = await app.request('http://localhost/api/livetv/public/channels?preset=evil-url', {}, {});
+    expect(res.status).toBe(400);
+  });
+
+  it('fetches and parses a public IPTV M3U preset', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          '#EXTM3U url-tvg="https://guide.example.com/guide.xml.gz"\n#EXTINF:-1 tvg-id="espn.us" group-title="Sports" tvg-logo="https://img/espn.png",Test Sports HD\nhttps://example.com/live/sports.m3u8\n',
+          { status: 200 },
+        ),
+      ),
+    );
+    const res = await app.request(
+      'http://localhost/api/livetv/public/channels?preset=iptv-org-sports',
+      {},
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      channels: Array<{ cleanName: string; priority: string }>;
+      loadedPresets: string[];
+      epgUrls: string[];
+    };
+    expect(data.loadedPresets).toEqual(['iptv-org-sports']);
+    expect(data.channels).toHaveLength(1);
+    expect(data.channels[0]?.priority).toBe('fallback');
+    expect(data.epgUrls).toEqual(['https://guide.example.com/guide.xml.gz']);
+  });
+
+  it('parses NFL match summary into real football stats with no soccer fallback', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            header: {
+              competitions: [
+                {
+                  competitors: [
+                    { homeAway: 'home', team: { id: '21' }, linescores: [{ value: 7 }] },
+                    { homeAway: 'away', team: { id: '26' }, linescores: [{ value: 3 }] },
+                  ],
+                },
+              ],
+            },
+            boxscore: {
+              teams: [
+                {
+                  homeAway: 'home',
+                  team: { id: '21' },
+                  statistics: [{ name: 'totalYards', displayValue: '350' }],
+                },
+                {
+                  homeAway: 'away',
+                  team: { id: '26' },
+                  statistics: [{ name: 'totalYards', displayValue: '280' }],
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const res = await app.request('http://localhost/api/sports/match/football/nfl/401', {}, {});
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      hasData: boolean;
+      parsed: { sport: string; teamStats: Array<{ label: string; home: string; away: string }>; soccerStats?: unknown };
+    };
+    expect(data.hasData).toBe(true);
+    expect(data.parsed.sport).toBe('football');
+    expect(data.parsed.soccerStats).toBeUndefined();
+    expect(data.parsed.teamStats[0]).toMatchObject({ label: 'Total Yards', home: '350', away: '280' });
+  });
+
+  it('rejects invalid WeTube video and channel IDs', async () => {
+    const badVid = await app.request('http://localhost/api/wetube/stream/not-valid', {}, {});
+    expect(badVid.status).toBe(400);
+    const badCh = await app.request('http://localhost/api/wetube/channel/bad', {}, {});
+    expect(badCh.status).toBe(400);
+  });
+
+  it('returns WeTube stream response with SponsorBlock and embed fallback gracefully', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('sponsor.ajay.app')) {
+          return new Response(JSON.stringify([{ segment: [10, 35], category: 'sponsor' }]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 403 });
+      }),
+    );
+
+    const res = await app.request('http://localhost/api/wetube/stream/dQw4w9WgXcQ', {}, {});
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      videoId: string;
+      mode: string;
+      embedUrl: string;
+      sponsorSegments: Array<{ startSec: number; endSec: number; category: string }>;
+    };
+    expect(data.videoId).toBe('dQw4w9WgXcQ');
+    expect(data.mode).toBe('embed');
+    expect(data.embedUrl).toContain('youtube-nocookie.com/embed/dQw4w9WgXcQ');
+    expect(data.sponsorSegments).toEqual([{ startSec: 10, endSec: 35, category: 'sponsor' }]);
+  });
+
+  it('auto-configures bare SubSense URLs, normalizes stremio://, and returns sources metadata', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/manifest.json')) {
+          return new Response(
+            JSON.stringify({
+              id: 'com.subsense.nepiraw',
+              name: 'SubSense',
+              resources: ['subtitles'],
+              behaviorHints: { configurationRequired: true },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        // Configured base64 path returns real SubSense tracks with `label`
+        if (/subsense\.nepiraw\.com\/[A-Za-z0-9+/=]+\/subtitles\//.test(url)) {
+          return new Response(
+            JSON.stringify({
+              subtitles: [
+                {
+                  id: 'ss-1',
+                  url: 'https://subsense.nepiraw.com/api/yify/proxy/dune-2021',
+                  lang: 'eng',
+                  label: 'Yts-subs · [SRT] · Dune 2021',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('Not found', { status: 404 });
+      }),
+    );
+
+    const res = await app.request('http://localhost/api/addons/subtitles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        addons: [
+          {
+            id: 'subsense',
+            name: 'SubSense',
+            manifestUrl: 'stremio://subsense.nepiraw.com/manifest.json',
+            enabled: true,
+            kind: 'stremio',
+          },
+        ],
+        type: 'movie',
+        id: 'tt1160419',
+        filename: '⚡ [RD+] 4K\nDune.2021.2160p.mkv\n62 GB',
+        preferredLanguages: ['English'],
+      }),
+    }, {});
+
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      subtitles: Array<{ label: string; addonName: string }>;
+      sources: Array<{ name: string; count: number }>;
+    };
+    expect(data.subtitles).toHaveLength(1);
+    expect(data.subtitles[0]?.addonName).toBe('SubSense');
+    expect(data.subtitles[0]?.label).toContain('Yts-subs');
+    expect(data.sources).toEqual([{ name: 'SubSense', count: 1 }]);
+  });
+
+  it('filters mature videos when WeTube kids=1 is requested', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            contents: {
+              twoColumnSearchResultsRenderer: {
+                primaryContents: {
+                  sectionListRenderer: {
+                    contents: [
+                      {
+                        itemSectionRenderer: {
+                          contents: [
+                            {
+                              videoRenderer: {
+                                videoId: 'aaaaaaaaaaa',
+                                title: { simpleText: 'Bluey Full Episode Fun' },
+                                ownerText: { runs: [{ text: 'Bluey Official' }] },
+                              },
+                            },
+                            {
+                              videoRenderer: {
+                                videoId: 'bbbbbbbbbbb',
+                                title: { simpleText: 'Scary Horror True Crime 18+' },
+                                ownerText: { runs: [{ text: 'DarkChannel' }] },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const res = await app.request('http://localhost/api/wetube/search?q=fun&kids=1', {}, {});
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { videos: Array<{ videoId: string; title: string }> };
+    expect(data.videos.map((v) => v.videoId)).toEqual(['aaaaaaaaaaa']);
+  });
+
+  it('parses YouTube playlist Atom RSS feed in WeTube', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          `<feed><title>Saved Tech Videos</title><entry><yt:videoId>ccccccccccc</yt:videoId><title>Cool Demo</title><author><name>DemoChan</name></author><published>2026-12-01T00:00:00+00:00</published></entry></feed>`,
+          { status: 200 },
+        ),
+      ),
+    );
+    const res = await app.request('http://localhost/api/wetube/playlist/PL1234567890abcdef', {}, {});
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { title: string; videos: Array<{ videoId: string; title: string }> };
+    expect(data.title).toBe('Saved Tech Videos');
+    expect(data.videos).toHaveLength(1);
+    expect(data.videos[0]?.videoId).toBe('ccccccccccc');
+  });
+});

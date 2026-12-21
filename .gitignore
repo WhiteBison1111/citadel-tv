@@ -1,0 +1,38 @@
+# Dependencies & build output
+node_modules/
+dist/
+.wrangler/
+
+# Environment & secrets (keep example templates tracked)
+.env
+.env.*
+!.env.example
+apps/web/.env
+apps/web/.env.*
+!apps/web/.env.example
+.dev.vars
+apps/worker/.dev.vars
+
+# Deployment-specific Worker config; copy apps/worker/wrangler.example.toml -> wrangler.toml
+apps/worker/wrangler.toml
+
+# Local workspace caches & logs
+.freebuff/
+*.log
+
+# Compiled desktop/mobile binaries & build artifacts
+releases/
+desktop-rust/target/
+desktop-rust/publish/
+desktop-shell/bin/
+desktop-shell/obj/
+desktop-shell/publish/
+desktop/bin/
+android/
+apps/web/android/
+*.tsbuildinfo
+*.apk
+*.aab
+*.exe
+*.dll
+*.pdb
