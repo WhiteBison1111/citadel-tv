@@ -16,7 +16,9 @@ fn main() {
             // OUT_DIR is target/<triple>/<profile>/build/<pkg>/out -> go up 3 levels to profile dir
             let out_path = PathBuf::from(out_dir);
             if let Some(profile_dir) = out_path.ancestors().nth(3) {
-                let dll_src = PathBuf::from("../desktop-shell/publish/WebView2Loader.dll");
+                let dll_primary = PathBuf::from("publish/WebView2Loader.dll");
+                let dll_fallback = PathBuf::from("../desktop-shell/publish/WebView2Loader.dll");
+                let dll_src = if dll_primary.exists() { dll_primary } else { dll_fallback };
                 if dll_src.exists() {
                     let _ = fs::copy(&dll_src, profile_dir.join("WebView2Loader.dll"));
                 }
