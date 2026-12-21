@@ -1028,15 +1028,15 @@ export const SettingsPage: React.FC = () => {
   ];
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-6 px-6 pb-16 pt-2 md:flex-row">
-      <aside className="tv-panel h-fit w-full shrink-0 rounded-3xl p-3 md:w-64">
-        <div className="space-y-1">
+    <div className="flex w-full flex-col gap-5 px-4 pb-16 pt-2 md:flex-row md:px-5 lg:gap-6 lg:px-6">
+      <aside className="tv-panel h-fit w-full shrink-0 rounded-3xl p-2.5 md:sticky md:top-16 md:max-h-[calc(100vh-5rem)] md:w-56 md:self-start md:overflow-y-auto md:p-3">
+        <div className="flex gap-1 overflow-x-auto pb-1 md:flex-col md:overflow-x-visible md:pb-0">
           {navItems.map((item) => (
             <button
               key={item.id}
               data-focusable="true"
               onClick={() => setSection(item.id)}
-              className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+              className={`flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-2xl px-3.5 py-2.5 text-left text-xs font-semibold transition md:w-full ${
                 section === item.id
                   ? 'bg-white/15 text-white'
                   : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'
@@ -1049,7 +1049,7 @@ export const SettingsPage: React.FC = () => {
         </div>
       </aside>
 
-      <main className="tv-glass flex-1 rounded-3xl p-7">
+      <main className="tv-glass min-w-0 flex-1 overflow-x-hidden rounded-3xl p-5 md:p-7">
         {/* Hybrid Nuvio + Mtivi Browsing & Appearance */}
         {section === 'browsing' && (
           <div className="space-y-6">
@@ -3217,13 +3217,15 @@ export const SettingsPage: React.FC = () => {
                 {addons.map((a) => (
                   <div
                     key={a.id}
-                    className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-950/60 px-3.5 py-2.5 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/60 px-3.5 py-2.5 text-xs"
                   >
-                    <div className="min-w-0 flex-1 pr-3">
-                      <div className="font-semibold text-white">{a.name}</div>
-                      <div className="truncate text-[11px] text-zinc-500">{a.manifestUrl}</div>
+                    <div className="min-w-0 flex-1 basis-[220px]">
+                      <div className="truncate font-semibold text-white">{a.name}</div>
+                      <div className="truncate text-[11px] text-zinc-500" title={a.manifestUrl}>
+                        {a.manifestUrl}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <select
                         value={a.kind}
                         onChange={(e) =>

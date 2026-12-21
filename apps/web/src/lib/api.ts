@@ -1,41 +1,45 @@
-import type {
-  ActorProfile,
-  ByokBackendConfig,
-  CastMember,
-  DebridConfig,
-  EpgProgram,
-  ExternalSubtitleTrack,
-  InstalledAddon,
-  KidsCatalogShelf,
-  M3UChannel,
-  M3UPlaylistConfig,
-  MatchedSportStream,
-  MediaSegments,
-  PublicIptvPreset,
-  ResolvedStream,
-  ScannedSportsAddonSummary,
-  SportKey,
-  SportLeague,
-  SportMatch,
-  SportMatchSummary,
-  SportsAddonCatalogGroup,
-  SportsAddonPreset,
-  StreamingServiceShelf,
-  StudioCatalogShelf,
-  StremioManifest,
-  StremioMeta,
-  StremioMetaPreview,
-  TitleOptimizerConfig,
-  TmdbSeasonDetails,
-  TmdbTitleDetails,
-  TransferImportCandidate,
-  WeTubeStreamResponse,
-  WeTubeVideo,
-  WorkedWithCoStar,
-  XRayResponse,
-  XtreamSeriesSeason,
-  XtreamVodCategory,
-  XtreamVodItem,
+import {
+  normalizeManifestUrl,
+  optimizeTitle,
+  type ActorProfile,
+  type ByokBackendConfig,
+  type CastMember,
+  type DebridConfig,
+  type EpgProgram,
+  type ExternalSubtitleTrack,
+  type InstalledAddon,
+  type KidsCatalogShelf,
+  type M3UChannel,
+  type M3UPlaylistConfig,
+  type MatchedSportStream,
+  type MediaSegments,
+  type PublicIptvPreset,
+  type ResolvedStream,
+  type ScannedSportsAddonSummary,
+  type SportKey,
+  type SportLeague,
+  type SportMatch,
+  type SportMatchSummary,
+  type SportsAddonCatalogGroup,
+  type SportsAddonPreset,
+  type StreamingServiceShelf,
+  type StudioCatalogShelf,
+  type StremioCatalogRef,
+  type StremioManifest,
+  type StremioMeta,
+  type StremioMetaPreview,
+  type StremioStream,
+  type TitleOptimizerConfig,
+  type TmdbSeasonDetails,
+  type TmdbTitleDetails,
+  type TransferImportCandidate,
+  type WeTubeStreamResponse,
+  type WeTubeVideo,
+  type WorkedWithCoStar,
+  type XRayResponse,
+  type XtreamSeriesSeason,
+  type XtreamVodCategory,
+  type XtreamVodItem,
 } from '@normandy/shared';
 
 export const DEFAULT_WORKER_BASE = (
@@ -248,8 +252,27 @@ async function postJson<T>(
 }
 
 export async function fetchAddonManifest(manifestUrl: string): Promise<StremioManifest> {
-  const res = await postJson<{ manifest: StremioManifest }>('/api/addons/manifest', { manifestUrl });
-  return res.manifest;
+  const normalized = normalizeManifestUrl(manifestUrl);
+  try {
+    const res = await postJson<{ manifest: StremioManifest }>('/api/addons/manifest', {
+      manifestUrl: normalized,
+    });
+    if (res.manifest?.id) return res.manifest;
+  } catch {
+    // Fall back to direct browser fetch when an addon blocks Cloudflare Worker egress IPs (e.g. HTTP 403).
+  }
+  const directRes = await fetch(normalized, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!directRes.ok) {
+    throw new Error(`Addon responded with HTTP ${directRes.status}`);
+  }
+  const manifest = (await directRes.json()) as StremioManifest;
+  if (!manifest?.id || !manifest?.name || !Array.isArray(manifest.resources)) {
+    throw new Error('Invalid Stremio manifest structure');
+  }
+  return manifest;
 }
 
 export async function fetchAddonCatalog(
@@ -890,15 +913,198 @@ export async function fetchMatchedSportStreams(payload: {
   return { streams: res.streams ?? [], scannedAddons: res.scannedAddons ?? [] };
 }
 
+const DIRECT_SPORTS_TYPES = new Set([
+  'tv',
+  'channel',
+  'channels',
+  'sports',
+  'sport',
+  'live',
+  'events',
+  'other',
+]);
+const DIRECT_SPORTS_CATALOG_RE =
+  /sport|live|tv|ppv|nfl|nba|mlb|nhl|ufc|mma|soccer|football|f1|racing|espn|dazn|sky|fox|bein|daddy|usa|stream|channel|event|box|golf|tennis|cricket/i;
+const DIRECT_REPLAY_RE =
+  /replay|re-?watch|watch[\s._-]?again|highlight|full[\s._-]?(?:match|game|race)|classic[\s._-]?(?:match|game)|recap|catch[\s._-]?up/i;
+
+function buildDirectAddonUrl(
+  manifestUrl: string,
+  resource: 'catalog' | 'meta' | 'stream',
+  type: string,
+  id: string,
+): string {
+  const norm = normalizeManifestUrl(manifestUrl);
+  const qIdx = norm.indexOf('?');
+  const pathPart = qIdx >= 0 ? norm.slice(0, qIdx) : norm;
+  const query = qIdx >= 0 ? norm.slice(qIdx) : '';
+  const base = pathPart.replace(/\/manifest\.json$/i, '').replace(/\/+$/, '');
+  return `${base}/${resource}/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json${query}`;
+}
+
+function isUsableDirectSportsCatalog(addon: InstalledAddon, cat: StremioCatalogRef): boolean {
+  const extras = cat.extra ?? [];
+  if (extras.some((e) => e.name.toLowerCase() === 'search' && e.isRequired)) return false;
+  if (addon.kind === 'sports') return true;
+  if (DIRECT_SPORTS_TYPES.has(cat.type.toLowerCase())) return true;
+  const text = `${cat.id} ${cat.name ?? ''} ${addon.name}`;
+  return DIRECT_SPORTS_CATALOG_RE.test(text) || DIRECT_REPLAY_RE.test(text);
+}
+
+async function fetchSportsAddonCatalogsDirect(
+  addons: InstalledAddon[],
+  optimizerConfig: TitleOptimizerConfig,
+): Promise<{ groups: SportsAddonCatalogGroup[]; scannedAddons: ScannedSportsAddonSummary[] }> {
+  const groups: SportsAddonCatalogGroup[] = [];
+  const scannedAddons: ScannedSportsAddonSummary[] = [];
+
+  await Promise.allSettled(
+    addons.map(async (addon) => {
+      let manifest: StremioManifest | undefined = addon.manifest;
+      if (!manifest || !Array.isArray(manifest.catalogs)) {
+        try {
+          const mfRes = await fetch(normalizeManifestUrl(addon.manifestUrl), {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!mfRes.ok) return;
+          manifest = (await mfRes.json()) as StremioManifest;
+        } catch {
+          return;
+        }
+      }
+      const catalogs = (manifest?.catalogs ?? []).filter((cat) =>
+        isUsableDirectSportsCatalog(addon, cat),
+      );
+      if (catalogs.length === 0) return;
+
+      const replayCats = catalogs.filter((c) => DIRECT_REPLAY_RE.test(`${c.id} ${c.name ?? ''}`));
+      const liveCats = catalogs.filter((c) => !DIRECT_REPLAY_RE.test(`${c.id} ${c.name ?? ''}`));
+      const selected: StremioCatalogRef[] = [];
+      const seen = new Set<string>();
+      for (const c of [...liveCats.slice(0, 8), ...replayCats.slice(0, 6)]) {
+        const key = `${c.type}:${c.id}`;
+        if (!seen.has(key) && selected.length < 14) {
+          seen.add(key);
+          selected.push(c);
+        }
+      }
+
+      let catalogsScanned = 0;
+      let itemsFound = 0;
+      const results = await Promise.allSettled(
+        selected.map(async (cat) => {
+          const url = buildDirectAddonUrl(addon.manifestUrl, 'catalog', cat.type, cat.id);
+          const res = await fetch(url, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!res.ok) return { cat, metas: [] as StremioMetaPreview[] };
+          const data = (await res.json()) as { metas?: StremioMetaPreview[] };
+          return { cat, metas: Array.isArray(data.metas) ? data.metas : [] };
+        }),
+      );
+
+      for (const r of results) {
+        if (r.status !== 'fulfilled') continue;
+        catalogsScanned++;
+        const { cat, metas } = r.value;
+        if (metas.length === 0) continue;
+        const groupIsReplay = DIRECT_REPLAY_RE.test(`${cat.id} ${cat.name ?? ''}`);
+        const cleaned = metas.slice(0, 40).map((m) => {
+          const text = `${m.id} ${m.name} ${m.description ?? ''} ${(m.genres ?? []).join(' ')}`;
+          const itemIsReplay = groupIsReplay || DIRECT_REPLAY_RE.test(text);
+          const defaultVideoId = m.behaviorHints?.defaultVideoId;
+          const isCollection =
+            (typeof defaultVideoId === 'string' &&
+              defaultVideoId.length > 0 &&
+              defaultVideoId !== m.id) ||
+            (groupIsReplay && (m.type === 'series' || m.type === 'movie'));
+          return {
+            ...m,
+            type: (m.type || cat.type || 'tv') as StremioMetaPreview['type'],
+            name: optimizeTitle(m.name, optimizerConfig).cleanTitle || m.name,
+            isReplay: itemIsReplay || undefined,
+            isCollection: isCollection || undefined,
+          };
+        });
+        itemsFound += cleaned.length;
+        const genres = Array.from(
+          new Set(cleaned.flatMap((m) => m.genres ?? []).filter((g) => g.trim().length > 0)),
+        ).slice(0, 12);
+        groups.push({
+          addonId: addon.id,
+          addonName: manifest?.name || addon.name,
+          manifestUrl: addon.manifestUrl,
+          catalogId: cat.id,
+          catalogName: cat.name || cat.id,
+          type: cat.type,
+          isReplay: groupIsReplay || undefined,
+          genres: genres.length > 0 ? genres : undefined,
+          items: cleaned,
+        });
+      }
+
+      if (catalogsScanned > 0) {
+        scannedAddons.push({
+          id: addon.id,
+          name: manifest?.name || addon.name,
+          catalogsScanned,
+          matchesFound: itemsFound,
+        });
+      }
+    }),
+  );
+
+  return { groups, scannedAddons };
+}
+
 export async function fetchSportsAddonCatalogs(
   addons: InstalledAddon[],
   optimizerConfig: TitleOptimizerConfig,
 ): Promise<{ groups: SportsAddonCatalogGroup[]; scannedAddons: ScannedSportsAddonSummary[] }> {
-  const res = await postJson<{
-    groups: SportsAddonCatalogGroup[];
-    scannedAddons?: ScannedSportsAddonSummary[];
-  }>('/api/sports/addon-catalogs', { addons, optimizerConfig });
-  return { groups: res.groups ?? [], scannedAddons: res.scannedAddons ?? [] };
+  let groups: SportsAddonCatalogGroup[] = [];
+  let scannedAddons: ScannedSportsAddonSummary[] = [];
+
+  try {
+    const res = await postJson<{
+      groups: SportsAddonCatalogGroup[];
+      scannedAddons?: ScannedSportsAddonSummary[];
+    }>('/api/sports/addon-catalogs', { addons, optimizerConfig });
+    groups = res.groups ?? [];
+    scannedAddons = res.scannedAddons ?? [];
+  } catch {
+    // Fall back to direct browser fetch below.
+  }
+
+  // Fallback for addons that block Cloudflare Worker IPs (HTTP 403) or return IP-locked catalogs via CORS
+  const matchedAddonIds = new Set(groups.map((g) => g.addonId));
+  const missingAddons = addons.filter(
+    (a) =>
+      a.enabled &&
+      Boolean(a.manifestUrl) &&
+      (a.kind === 'sports' || a.kind === 'nuvio' || a.kind === 'stremio') &&
+      !matchedAddonIds.has(a.id),
+  );
+  if (missingAddons.length > 0) {
+    try {
+      const direct = await fetchSportsAddonCatalogsDirect(missingAddons, optimizerConfig);
+      if (direct.groups.length > 0) {
+        groups = [...groups, ...direct.groups];
+      }
+      if (direct.scannedAddons.length > 0) {
+        const directById = new Map(direct.scannedAddons.map((s) => [s.id, s]));
+        scannedAddons = [
+          ...scannedAddons.filter((s) => !directById.has(s.id) || s.matchesFound > 0),
+          ...direct.scannedAddons.filter((s) => s.matchesFound > 0 || !scannedAddons.some((o) => o.id === s.id)),
+        ];
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return { groups, scannedAddons };
 }
 
 export async function fetchSportsAddonItemStreams(payload: {
@@ -912,14 +1118,60 @@ export async function fetchSportsAddonItemStreams(payload: {
   isReplay?: boolean;
   optimizerConfig: TitleOptimizerConfig;
 }): Promise<{ streams: MatchedSportStream[]; reason?: string }> {
-  const res = await postJson<{
-    streams?: MatchedSportStream[];
-    diagnostics?: { attempted?: string[]; reason?: string };
-  }>('/api/sports/addon-stream', payload);
-  return {
-    streams: res.streams ?? [],
-    reason: res.diagnostics?.reason,
-  };
+  let streams: MatchedSportStream[] = [];
+  let reason: string | undefined;
+
+  try {
+    const res = await postJson<{
+      streams?: MatchedSportStream[];
+      diagnostics?: { attempted?: string[]; reason?: string };
+    }>('/api/sports/addon-stream', payload);
+    streams = res.streams ?? [];
+    reason = res.diagnostics?.reason;
+  } catch (err) {
+    reason = err instanceof Error ? err.message : undefined;
+  }
+
+  // Direct browser CORS fallback (also keeps IP-locked stream tokens bound to the user's IP)
+  if (streams.length === 0 && payload.manifestUrl) {
+    try {
+      const url = buildDirectAddonUrl(payload.manifestUrl, 'stream', payload.type, payload.id);
+      const res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(9000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { streams?: StremioStream[] };
+        const rawStreams = Array.isArray(data.streams) ? data.streams : [];
+        streams = rawStreams
+          .filter((s) => Boolean(s.url))
+          .map((s, idx): MatchedSportStream => {
+            const rawLabel = [s.name, s.title].filter(Boolean).join(' · ') || payload.itemName || 'Live Stream';
+            const opt = optimizeTitle(rawLabel, payload.optimizerConfig);
+            return {
+              id: `${payload.addonId || 'sports'}:${payload.id}:${idx}`,
+              sourceKind: 'stremio-addon',
+              sourceName: payload.addonName || 'Sports Addon',
+              channelName: s.name || payload.itemName || 'Live Stream',
+              cleanTitle: opt.cleanTitle || rawLabel,
+              subtitle: s.title || undefined,
+              logo: payload.poster || undefined,
+              url: s.url!,
+              isReplay: payload.isReplay || undefined,
+              badges: opt.extractedBadges,
+              score: 100 - idx,
+              isHealthy: true,
+              webCompatible: !/\.(mkv|avi)(\?|$)/i.test(s.url!),
+            };
+          });
+        if (streams.length > 0) reason = undefined;
+      }
+    } catch {
+      // Keep original reason
+    }
+  }
+
+  return { streams, reason };
 }
 
 export function buildVttSubtitleProxyUrl(rawUrl: string, offsetSec = 0): string {

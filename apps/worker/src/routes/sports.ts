@@ -67,7 +67,14 @@ async function resolveAddonManifest(
   if (cached) return cached;
 
   try {
-    const res = await fetch(addon.manifestUrl, { signal: AbortSignal.timeout(6000) });
+    const res = await fetch(addon.manifestUrl, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
     if (!res.ok) return null;
     const manifest = (await res.json()) as StremioManifest;
     if (manifest && manifest.id) {
@@ -222,7 +229,11 @@ async function fetchAddonCatalogCached(
 
   try {
     const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
       signal: AbortSignal.timeout(6500),
     });
     if (!res.ok) return [];
