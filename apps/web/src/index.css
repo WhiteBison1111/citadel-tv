@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  --citadel-css-rev: 3;
   --accent: #ffffff;
   --accent-fg: #09090b;
   --accent-soft: rgba(255, 255, 255, 0.14);

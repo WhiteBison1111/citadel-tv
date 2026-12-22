@@ -1,5 +1,6 @@
-const CACHE_NAME = 'normandy-tv-shell-v2';
+const CACHE_NAME = 'citadel-tv-shell-v3';
 const PRECACHE_URLS = ['/manifest.webmanifest', '/icons/apple-touch-icon.png', '/icons/icon-192.png', '/icons/icon-512.png'];
+const NON_HTML_ASSET_RE = /^\/assets\/|\.(css|js|mjs|png|jpg|jpeg|webp|svg|ico|woff2?|ttf|json|webmanifest)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -35,16 +36,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for app shell & static assets; clean cache fallback offline
+  const expectsNonHtml = NON_HTML_ASSET_RE.test(url.pathname);
+
+  // Network-first for app shell & static assets; never cache/serve HTML for CSS/JS/assets
   event.respondWith(
     fetch(request)
       .then((res) => {
-        if (res.ok && res.type === 'basic') {
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        const isHtmlFallbackForAsset = expectsNonHtml && contentType.includes('text/html');
+        if (res.ok && res.type === 'basic' && !isHtmlFallbackForAsset) {
           const copy = res.clone();
           void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }
         return res;
       })
-      .catch(() => caches.match(request).then((hit) => hit || caches.match('/'))),
+      .catch(() =>
+        caches
+          .match(request)
+          .then((hit) => hit || (expectsNonHtml ? Response.error() : caches.match('/'))),
+      ),
   );
 });

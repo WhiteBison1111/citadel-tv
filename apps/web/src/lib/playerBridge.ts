@@ -201,6 +201,8 @@ export async function mountSinglePlayer(
     playbackRate?: number;
     disableAnonymousCors?: boolean;
     forceCorsProxy?: boolean;
+    forceHls?: boolean;
+    triedDirectHlsFallback?: boolean;
     preferredAudioLang?: string;
     transmux?: TransmuxPlayerOption;
     onAutoplayBlocked?: () => void;
@@ -403,16 +405,20 @@ export async function mountSinglePlayer(
   const isIos = isIosDevice();
   const isExternal =
     /^https?:\/\//i.test(effectiveRawUrl) && !effectiveRawUrl.startsWith(window.location.origin);
-  const isHlsStream = /\.m3u8(\?|$)/i.test(effectiveRawUrl);
+  const isInsecureOnHttps =
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    /^http:\/\//i.test(effectiveRawUrl);
+  const isHlsStream = Boolean(options.forceHls) || /\.m3u8(\?|$)/i.test(effectiveRawUrl);
   const desktopBridge = !options.transmux ? getDesktopBridgeInfo() : null;
   // Direct non-HLS MP4/MKV/Debrid files stream directly from CDN first instead of hopping through the Worker proxy.
-  // HLS playlists require CORS for fetch(), so apply Worker proxy upfront only for HLS when useCorsProxy is enabled (not needed on iOS native AVPlayer).
+  // HLS playlists require CORS for fetch(), and http:// streams on https:// pages trigger mixed-content / SSL errors,
+  // so route both through the Worker proxy upfront when available.
   const shouldApplyProxyUpfront = Boolean(
     !options.transmux &&
       !isIos &&
-      options.useCorsProxy &&
       isExternal &&
-      (isHlsStream || options.forceCorsProxy),
+      (options.forceCorsProxy || isInsecureOnHttps || (options.useCorsProxy && isHlsStream)),
   );
   const usingDesktopDirect = Boolean(desktopBridge && !isHlsStream && options.disableAnonymousCors);
   const resolvedUrl =
@@ -450,8 +456,22 @@ export async function mountSinglePlayer(
       safePlay(videoEl);
     });
     hls.on(Hls.Events.ERROR, (_evt, data) => {
-      if (data.fatal && !options.useCorsProxy && !options.transmux && isExternal) {
-        void mountSinglePlayer(videoEl, rawUrl, { ...options, useCorsProxy: true });
+      if (!data.fatal || options.transmux || !isExternal) return;
+      if (!shouldApplyProxyUpfront) {
+        void mountSinglePlayer(videoEl, rawUrl, {
+          ...options,
+          useCorsProxy: true,
+          forceCorsProxy: true,
+          triedDirectHlsFallback: true,
+        });
+      } else if (!isInsecureOnHttps && !options.triedDirectHlsFallback) {
+        // Reverse fallback for CDNs that block Cloudflare Worker IPs (403)
+        void mountSinglePlayer(videoEl, rawUrl, {
+          ...options,
+          useCorsProxy: false,
+          forceCorsProxy: false,
+          triedDirectHlsFallback: true,
+        });
       }
     });
     return;
@@ -473,14 +493,18 @@ export async function mountSinglePlayer(
     safePlay(videoEl);
   };
   const onNativeError = () => {
-    if (
-      !isIos &&
-      isExternal &&
-      !options.forceCorsProxy &&
-      !options.transmux &&
-      !options.disableAnonymousCors
-    ) {
+    if (isIos || !isExternal || options.transmux) return;
+    if (!shouldApplyProxyUpfront && !options.disableAnonymousCors) {
       void mountSinglePlayer(videoEl, rawUrl, { ...options, disableAnonymousCors: true });
+    } else if (!shouldApplyProxyUpfront && !options.forceCorsProxy) {
+      void mountSinglePlayer(videoEl, rawUrl, { ...options, forceCorsProxy: true });
+    } else if (!options.forceHls && Hls.isSupported()) {
+      // Extensionless IPTV/sports endpoints (e.g. /play/token) often return HLS playlists
+      void mountSinglePlayer(videoEl, rawUrl, {
+        ...options,
+        forceCorsProxy: true,
+        forceHls: true,
+      });
     }
   };
 

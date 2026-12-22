@@ -965,7 +965,7 @@ async function fetchSportsAddonCatalogsDirect(
         try {
           const mfRes = await fetch(normalizeManifestUrl(addon.manifestUrl), {
             headers: { Accept: 'application/json' },
-            signal: AbortSignal.timeout(8000),
+            signal: AbortSignal.timeout(5000),
           });
           if (!mfRes.ok) return;
           manifest = (await mfRes.json()) as StremioManifest;
@@ -997,7 +997,7 @@ async function fetchSportsAddonCatalogsDirect(
           const url = buildDirectAddonUrl(addon.manifestUrl, 'catalog', cat.type, cat.id);
           const res = await fetch(url, {
             headers: { Accept: 'application/json' },
-            signal: AbortSignal.timeout(7000),
+            signal: AbortSignal.timeout(5000),
           });
           if (!res.ok) return { cat, metas: [] as StremioMetaPreview[] };
           const data = (await res.json()) as { metas?: StremioMetaPreview[] };
@@ -1065,27 +1065,34 @@ export async function fetchSportsAddonCatalogs(
 ): Promise<{ groups: SportsAddonCatalogGroup[]; scannedAddons: ScannedSportsAddonSummary[] }> {
   let groups: SportsAddonCatalogGroup[] = [];
   let scannedAddons: ScannedSportsAddonSummary[] = [];
+  let workerFailed = false;
+  let failedAddonIds: string[] = [];
 
   try {
     const res = await postJson<{
       groups: SportsAddonCatalogGroup[];
       scannedAddons?: ScannedSportsAddonSummary[];
+      failedAddonIds?: string[];
     }>('/api/sports/addon-catalogs', { addons, optimizerConfig });
     groups = res.groups ?? [];
     scannedAddons = res.scannedAddons ?? [];
+    failedAddonIds = Array.isArray(res.failedAddonIds) ? res.failedAddonIds : [];
   } catch {
-    // Fall back to direct browser fetch below.
+    workerFailed = true;
   }
 
-  // Fallback for addons that block Cloudflare Worker IPs (HTTP 403) or return IP-locked catalogs via CORS
+  // Only run direct browser CORS fallback for addons that actually failed on the Worker
+  // (e.g. HTTP 403 IP blocks like sports.highfly.to) instead of re-scanning Cinemeta, AIOStreams, etc.
   const matchedAddonIds = new Set(groups.map((g) => g.addonId));
-  const missingAddons = addons.filter(
-    (a) =>
-      a.enabled &&
-      Boolean(a.manifestUrl) &&
-      (a.kind === 'sports' || a.kind === 'nuvio' || a.kind === 'stremio') &&
-      !matchedAddonIds.has(a.id),
-  );
+  const failedSet = new Set(failedAddonIds);
+  const missingAddons = addons.filter((a) => {
+    if (!a.enabled || !a.manifestUrl || matchedAddonIds.has(a.id)) return false;
+    if (failedSet.has(a.id)) return true;
+    if (workerFailed && (a.kind === 'sports' || a.kind === 'nuvio' || a.kind === 'stremio')) {
+      return true;
+    }
+    return false;
+  });
   if (missingAddons.length > 0) {
     try {
       const direct = await fetchSportsAddonCatalogsDirect(missingAddons, optimizerConfig);

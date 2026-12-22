@@ -209,13 +209,13 @@ function isCollectionMeta(
   return false;
 }
 
-async function fetchAddonCatalogCached(
+async function fetchAddonCatalogWithStatus(
   env: WorkerEnv,
   manifestUrl: string,
   type: string,
   catalogId: string,
   extra?: Record<string, string>,
-): Promise<StremioMetaPreview[]> {
+): Promise<{ metas: StremioMetaPreview[]; failed: boolean }> {
   const url = addonResourceUrl(
     manifestUrl,
     'catalog',
@@ -225,7 +225,7 @@ async function fetchAddonCatalogCached(
   );
   const cacheKey = `sports:cat:${url}`;
   const cached = await getCachedJson<StremioMetaPreview[]>(env, cacheKey);
-  if (cached) return cached;
+  if (cached) return { metas: cached, failed: false };
 
   try {
     const res = await fetch(url, {
@@ -234,18 +234,29 @@ async function fetchAddonCatalogCached(
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       },
-      signal: AbortSignal.timeout(6500),
+      signal: AbortSignal.timeout(5500),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { metas: [], failed: true };
     const data = (await res.json()) as { metas?: StremioMetaPreview[] };
     const metas = Array.isArray(data.metas) ? data.metas : [];
     if (metas.length > 0) {
-      await setCachedJson(env, cacheKey, metas.slice(0, 80), 90);
+      await setCachedJson(env, cacheKey, metas.slice(0, 80), 300);
     }
-    return metas;
+    return { metas, failed: false };
   } catch {
-    return [];
+    return { metas: [], failed: true };
   }
+}
+
+async function fetchAddonCatalogCached(
+  env: WorkerEnv,
+  manifestUrl: string,
+  type: string,
+  catalogId: string,
+  extra?: Record<string, string>,
+): Promise<StremioMetaPreview[]> {
+  const res = await fetchAddonCatalogWithStatus(env, manifestUrl, type, catalogId, extra);
+  return res.metas;
 }
 
 const NETWORK_SPORTS_KEYWORDS: Record<SportKey, string[]> = {
@@ -535,11 +546,15 @@ sportsRoutes.post('/addon-catalogs', async (c) => {
 
   const groups: SportsAddonCatalogGroup[] = [];
   const scannedAddons: ScannedSportsAddonSummary[] = [];
+  const failedAddonIds: string[] = [];
 
   await Promise.allSettled(
     enabledAddons.map(async (addon) => {
       const manifest = await resolveAddonManifest(c.env, addon);
-      if (!manifest) return;
+      if (!manifest) {
+        failedAddonIds.push(addon.id);
+        return;
+      }
       const catalogs = (manifest.catalogs ?? []).filter(
         (cat) => isSportsOrLiveCatalog(addon, cat) && catalogUsableForScan(cat),
       );
@@ -563,24 +578,26 @@ sportsRoutes.post('/addon-catalogs', async (c) => {
       [...replayCatalogs.slice(10), ...liveCatalogs.slice(4)].forEach(addCatalog);
 
       let catalogsScanned = 0;
+      let catalogsFailed = 0;
       let itemsFound = 0;
 
       const fetched = await Promise.all(
         selected.map(async (cat) => {
           const extra = buildCatalogExtra(cat);
-          const rawMetas = await fetchAddonCatalogCached(
+          const { metas: rawMetas, failed } = await fetchAddonCatalogWithStatus(
             c.env,
             addon.manifestUrl,
             cat.type,
             cat.id,
             Object.keys(extra).length > 0 ? extra : undefined,
           );
-          return { cat, rawMetas };
+          return { cat, rawMetas, failed };
         }),
       );
 
-      for (const { cat, rawMetas } of fetched) {
+      for (const { cat, rawMetas, failed } of fetched) {
         catalogsScanned++;
+        if (failed) catalogsFailed++;
         if (rawMetas.length === 0) continue;
         const groupIsReplay = isReplayCatalog(cat);
         const cleaned = rawMetas.slice(0, 40).map((m) => {
@@ -612,6 +629,10 @@ sportsRoutes.post('/addon-catalogs', async (c) => {
         });
       }
 
+      if (itemsFound === 0 && catalogsFailed > 0 && catalogsFailed >= selected.length) {
+        failedAddonIds.push(addon.id);
+      }
+
       if (catalogsScanned > 0) {
         scannedAddons.push({
           id: addon.id,
@@ -623,7 +644,7 @@ sportsRoutes.post('/addon-catalogs', async (c) => {
     }),
   );
 
-  return c.json({ groups, scannedAddons });
+  return c.json({ groups, scannedAddons, failedAddonIds });
 });
 
 const ADDON_NOT_A_STREAM_RE = /support us|donat|ko-fi|kofi|patreon|buy me a coffee/i;
