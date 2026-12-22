@@ -115,4 +115,106 @@ describe('Sports live stream cleanup', () => {
     ]);
     expect(data.streams[0].score).toBeGreaterThan(data.streams[1].score);
   });
+
+  it('reports 403-blocked addons in failedAddonIds and skips reinstall/token prompts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('blocked.test/manifest.json')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (url.includes('cfg.test/catalog/sport/sports_american_football.json')) {
+          return new Response(
+            JSON.stringify({
+              metas: [{ id: 'am1', type: 'sport', name: 'Kansas City Chiefs vs New England Patriots' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('cfg.test/stream/sport/am1.json')) {
+          return new Response(
+            JSON.stringify({
+              streams: [
+                {
+                  name: 'Please reinstall the addon',
+                  title: 'Visit example.test/configure',
+                  url: 'https://example.test/configure',
+                },
+                {
+                  name: 'Token Required',
+                  title: 'Missing token',
+                  url: 'https://example.test/stream.m3u8',
+                },
+                {
+                  name: 'Live Feed',
+                  title: 'CBS Live 1080p',
+                  url: 'https://ok.test/cbs.m3u8',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/sports/streams',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          match: {
+            id: '401873139',
+            sport: 'football',
+            leagueId: 'nfl',
+            leagueName: 'NFL',
+            status: 'live',
+            statusText: 'Q1 10:00',
+            startTime: new Date().toISOString(),
+            home: { id: 'kc', name: 'Kansas City Chiefs', shortName: 'Chiefs', abbreviation: 'KC' },
+            away: { id: 'ne', name: 'New England Patriots', shortName: 'Patriots', abbreviation: 'NE' },
+          },
+          addons: [
+            {
+              id: 'blocked',
+              name: 'Blocked Sports',
+              kind: 'sports',
+              manifestUrl: 'https://blocked.test/manifest.json',
+              enabled: true,
+            },
+            {
+              id: 'cfg',
+              name: 'Multi Catalog Sports',
+              kind: 'sports',
+              manifestUrl: 'https://cfg.test/manifest.json',
+              enabled: true,
+              manifest: {
+                id: 'cfg',
+                name: 'Multi Catalog Sports',
+                version: '1.0.0',
+                catalogs: [
+                  { type: 'sport', id: 'sports_football', name: 'Football' },
+                  { type: 'sport', id: 'sports_american_football', name: 'American Football' },
+                ],
+              },
+            },
+          ],
+          byoChannels: [],
+          includeFallback: false,
+        }),
+      },
+      {},
+    );
+
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      streams: Array<{ url: string }>;
+      failedAddonIds: string[];
+    };
+    expect(data.failedAddonIds).toEqual(['blocked']);
+    expect(data.streams.map((s) => s.url)).toEqual(['https://ok.test/cbs.m3u8']);
+  });
 });

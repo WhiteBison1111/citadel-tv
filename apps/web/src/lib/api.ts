@@ -1,4 +1,5 @@
 import {
+  isBlockedDrmOrDashStream,
   normalizeManifestUrl,
   optimizeTitle,
   type ActorProfile,
@@ -333,7 +334,14 @@ export async function fetchStreamsForTitle(
     id,
     optimizerConfig,
   });
-  const streams = res.streams ?? [];
+  const streams = (res.streams ?? []).filter(
+    (s) =>
+      !isBlockedDrmOrDashStream({
+        url: s.url,
+        title: s.cleanTitle || s.rawTitle,
+        description: s.subtitle,
+      }),
+  );
   if (streams.length > 0) {
     if (streamResultCache.size >= 30) {
       const oldestKey = streamResultCache.keys().next().value;
@@ -820,9 +828,27 @@ export async function fetchPublicLiveTvChannels(presets: string[]): Promise<{
   errors: string[];
 }> {
   const param = presets.length > 0 ? presets.join(',') : 'bundle';
-  return getJson(`/api/livetv/public/channels?preset=${encodeURIComponent(param)}`, undefined, {
+  const res = await getJson<{
+    channels: M3UChannel[];
+    loadedPresets: string[];
+    epgUrls?: string[];
+    nowPlayingByChannel?: Record<string, { now?: EpgProgram; next?: EpgProgram }>;
+    errors: string[];
+  }>(`/api/livetv/public/channels?preset=${encodeURIComponent(param)}`, undefined, {
     timeoutMs: 25_000,
   });
+  return {
+    ...res,
+    channels: (res.channels ?? []).filter(
+      (ch) =>
+        !isBlockedDrmOrDashStream({
+          url: ch.url,
+          name: ch.name,
+          title: ch.cleanName,
+          description: ch.groupTitle,
+        }),
+    ),
+  };
 }
 
 export async function fetchSportMatchSummary(
@@ -899,6 +925,152 @@ export async function fetchWeTubeStream(
   });
 }
 
+function hasWholeTokenSimple(haystack: string, rawTerm: string): boolean {
+  const clean = rawTerm.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean || !haystack) return false;
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(haystack);
+}
+
+async function fetchMatchedSportStreamsDirect(
+  match: SportMatch,
+  addons: InstalledAddon[],
+  optimizerConfig: TitleOptimizerConfig,
+): Promise<{ streams: MatchedSportStream[]; scannedAddons: ScannedSportsAddonSummary[] }> {
+  const streams: MatchedSportStream[] = [];
+  const scannedAddons: ScannedSportsAddonSummary[] = [];
+  const homeTokens = [match.home.shortName, match.home.name, match.home.abbreviation]
+    .map((t) => t.toLowerCase())
+    .filter((t) => t.length >= 3);
+  const awayTokens = [match.away.shortName, match.away.name, match.away.abbreviation]
+    .map((t) => t.toLowerCase())
+    .filter((t) => t.length >= 3);
+  const leagueLower = match.leagueName.toLowerCase();
+
+  const catPriority = (cat: StremioCatalogRef): number => {
+    const label = `${cat.id} ${cat.name ?? ''}`.toLowerCase();
+    let score = 0;
+    if (/\blive\b|\btoday\b/.test(label)) score += 3;
+    if (match.sport === 'football') {
+      if (/american[\s._-]*football|\bnfl\b|\bcfl\b|\bncaa\b/.test(label)) score += 10;
+      else if (/\bfootball\b/.test(label) && !/american/.test(label)) score -= 5;
+    } else if (match.sport === 'soccer') {
+      if (/\bsoccer\b|\bfootball\b/.test(label) && !/american/.test(label)) score += 10;
+    } else if (label.includes(match.sport)) {
+      score += 10;
+    }
+    if (leagueLower && label.includes(leagueLower)) score += 8;
+    return score;
+  };
+
+  await Promise.allSettled(
+    addons.map(async (addon) => {
+      let manifest: StremioManifest | undefined = addon.manifest;
+      if (!manifest || !Array.isArray(manifest.catalogs)) {
+        try {
+          const mfRes = await fetch(normalizeManifestUrl(addon.manifestUrl), {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!mfRes.ok) return;
+          manifest = (await mfRes.json()) as StremioManifest;
+        } catch {
+          return;
+        }
+      }
+      const catalogs = (manifest.catalogs ?? [])
+        .filter((cat) => isUsableDirectSportsCatalog(addon, cat) && !DIRECT_REPLAY_RE.test(`${cat.id} ${cat.name ?? ''}`))
+        .sort((a, b) => catPriority(b) - catPriority(a))
+        .slice(0, 5);
+      if (catalogs.length === 0) return;
+
+      const discovered: Array<{ meta: StremioMetaPreview; fallbackType: string; score: number; hitBoth: boolean }> = [];
+      let catalogsScanned = 0;
+      await Promise.allSettled(
+        catalogs.map(async (cat) => {
+          catalogsScanned++;
+          const url = buildDirectAddonUrl(addon.manifestUrl, 'catalog', cat.type, cat.id);
+          const res = await fetch(url, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) return;
+          const data = (await res.json()) as { metas?: StremioMetaPreview[] };
+          for (const meta of Array.isArray(data.metas) ? data.metas : []) {
+            const rawText = `${meta.name} ${meta.description ?? ''} ${(meta.genres ?? []).join(' ')}`;
+            if (DIRECT_REPLAY_RE.test(rawText) || /\bnflvideo\b|\bcondensed\s+game\b/i.test(rawText)) {
+              continue;
+            }
+            const norm = rawText.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+            const hitHome = homeTokens.some((t) => hasWholeTokenSimple(norm, t));
+            const hitAway = awayTokens.some((t) => hasWholeTokenSimple(norm, t));
+            if (!hitHome && !hitAway) continue;
+            discovered.push({
+              meta,
+              fallbackType: cat.type,
+              score: hitHome && hitAway ? 160 : 110,
+              hitBoth: hitHome && hitAway,
+            });
+          }
+        }),
+      );
+
+      discovered.sort((a, b) => b.score - a.score);
+      let matchesFound = 0;
+      await Promise.allSettled(
+        discovered.slice(0, 5).map(async ({ meta, fallbackType, score, hitBoth }) => {
+          const url = buildDirectAddonUrl(addon.manifestUrl, 'stream', meta.type || fallbackType || 'tv', meta.id);
+          const res = await fetch(url, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (!res.ok) return;
+          const data = (await res.json()) as { streams?: StremioStream[] };
+          for (const [idx, s] of (data.streams ?? []).entries()) {
+            if (!s?.url || !/^https?:\/\//i.test(s.url)) continue;
+            const rawInfo = [s.name, s.title, s.description].filter(Boolean).join(' · ');
+            if (
+              /support us|donat|ko-fi|patreon|please reinstall|token required|\/configure|clearkey|widevine|plays only in|nebula player/i.test(rawInfo) ||
+              /\/configure(?:\?|$)/i.test(s.url) ||
+              DIRECT_REPLAY_RE.test(rawInfo)
+            ) {
+              continue;
+            }
+            const opt = optimizeTitle(s.title || s.name || meta.name, optimizerConfig);
+            matchesFound++;
+            streams.push({
+              id: `direct-${addon.id}-${meta.id}-${idx}`,
+              sourceKind: 'stremio-addon',
+              sourceName: manifest?.name || addon.name,
+              channelName: meta.name,
+              cleanTitle: opt.cleanTitle || meta.name,
+              subtitle: hitBoth
+                ? `${match.home.shortName} vs ${match.away.shortName}`
+                : optimizeTitle(meta.name, optimizerConfig).cleanTitle || meta.name,
+              logo: meta.poster,
+              url: s.url,
+              badges: opt.extractedBadges,
+              score,
+              webCompatible: /\.(m3u8|mp4)(\?|$)|hls/i.test(s.url),
+            });
+          }
+        }),
+      );
+
+      if (catalogsScanned > 0) {
+        scannedAddons.push({
+          id: addon.id,
+          name: manifest?.name || addon.name,
+          catalogsScanned,
+          matchesFound,
+        });
+      }
+    }),
+  );
+
+  return { streams, scannedAddons };
+}
+
 export async function fetchMatchedSportStreams(payload: {
   match: SportMatch;
   addons: InstalledAddon[];
@@ -906,11 +1078,67 @@ export async function fetchMatchedSportStreams(payload: {
   includeFallback: boolean;
   optimizerConfig: TitleOptimizerConfig;
 }): Promise<{ streams: MatchedSportStream[]; scannedAddons: ScannedSportsAddonSummary[] }> {
-  const res = await postJson<{
-    streams: MatchedSportStream[];
-    scannedAddons?: ScannedSportsAddonSummary[];
-  }>('/api/sports/streams', payload);
-  return { streams: res.streams ?? [], scannedAddons: res.scannedAddons ?? [] };
+  let streams: MatchedSportStream[] = [];
+  let scannedAddons: ScannedSportsAddonSummary[] = [];
+  let failedAddonIds: string[] = [];
+  let workerFailed = false;
+
+  try {
+    const res = await postJson<{
+      streams: MatchedSportStream[];
+      scannedAddons?: ScannedSportsAddonSummary[];
+      failedAddonIds?: string[];
+    }>('/api/sports/streams', payload);
+    streams = res.streams ?? [];
+    scannedAddons = res.scannedAddons ?? [];
+    failedAddonIds = Array.isArray(res.failedAddonIds) ? res.failedAddonIds : [];
+  } catch {
+    workerFailed = true;
+  }
+
+  // Direct browser CORS fallback for Worker-IP-blocked sports addons (e.g. configured sports.highfly.to)
+  const failedSet = new Set(failedAddonIds);
+  const directCandidates = payload.addons.filter((a) => {
+    if (!a.enabled || !a.manifestUrl) return false;
+    if (failedSet.has(a.id)) return true;
+    if (workerFailed && (a.kind === 'sports' || a.kind === 'nuvio' || a.kind === 'stremio')) {
+      return true;
+    }
+    return false;
+  });
+
+  if (directCandidates.length > 0) {
+    try {
+      const direct = await fetchMatchedSportStreamsDirect(
+        payload.match,
+        directCandidates,
+        payload.optimizerConfig,
+      );
+      if (direct.streams.length > 0) {
+        const seen = new Set(streams.map((s) => s.url));
+        const merged = [...streams];
+        for (const st of direct.streams) {
+          if (!seen.has(st.url)) {
+            seen.add(st.url);
+            merged.push(st);
+          }
+        }
+        merged.sort((a, b) => b.score - a.score);
+        streams = merged;
+      }
+      if (direct.scannedAddons.length > 0) {
+        const directById = new Map(direct.scannedAddons.map((s) => [s.id, s]));
+        scannedAddons = [
+          ...scannedAddons.filter((s) => !directById.has(s.id) || s.matchesFound > 0),
+          ...direct.scannedAddons.filter((s) => s.matchesFound > 0 || !scannedAddons.some((o) => o.id === s.id)),
+        ];
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return { streams, scannedAddons };
 }
 
 const DIRECT_SPORTS_TYPES = new Set([
@@ -1152,6 +1380,7 @@ export async function fetchSportsAddonItemStreams(payload: {
         const rawStreams = Array.isArray(data.streams) ? data.streams : [];
         streams = rawStreams
           .filter((s) => Boolean(s.url))
+          .filter((s) => !isBlockedDrmOrDashStream(s))
           .map((s, idx): MatchedSportStream => {
             const rawLabel = [s.name, s.title].filter(Boolean).join(' · ') || payload.itemName || 'Live Stream';
             const opt = optimizeTitle(rawLabel, payload.optimizerConfig);

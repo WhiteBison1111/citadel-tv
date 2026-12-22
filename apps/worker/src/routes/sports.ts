@@ -899,6 +899,7 @@ sportsRoutes.post('/streams', async (c) => {
   const optConfig = body.optimizerConfig ?? DEFAULT_TITLE_OPTIMIZER_CONFIG;
   const addonStreams: MatchedSportStream[] = [];
   const scannedAddons: ScannedSportsAddonSummary[] = [];
+  const failedAddonIds: string[] = [];
 
   const homeTokens = [
     body.match.home.shortName,
@@ -925,7 +926,11 @@ sportsRoutes.post('/streams', async (c) => {
   await Promise.allSettled(
     candidateAddons.map(async (addon) => {
       const manifest = await resolveAddonManifest(c.env, addon);
-      const allCats = manifest?.catalogs ?? [];
+      if (!manifest) {
+        failedAddonIds.push(addon.id);
+        return;
+      }
+      const allCats = manifest.catalogs ?? [];
 
       const relevantCats = allCats.filter(
         (cat) =>
@@ -948,20 +953,27 @@ sportsRoutes.post('/streams', async (c) => {
       const normMatchText = (raw: string): string =>
         raw.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
-      // Prioritize live catalogs whose ID/name mentions the active sport or league
-      const sortedCats = [...relevantCats].sort((a, b) => {
-        const aHit =
-          `${a.id} ${a.name ?? ''}`.toLowerCase().includes(body.match.sport) ||
-          `${a.id} ${a.name ?? ''}`.toLowerCase().includes(leagueLower)
-            ? 1
-            : 0;
-        const bHit =
-          `${b.id} ${b.name ?? ''}`.toLowerCase().includes(body.match.sport) ||
-          `${b.id} ${b.name ?? ''}`.toLowerCase().includes(leagueLower)
-            ? 1
-            : 0;
-        return bHit - aHit;
-      });
+      const catPriorityScore = (cat: StremioCatalogRef): number => {
+        const label = `${cat.id} ${cat.name ?? ''}`.toLowerCase();
+        let score = 0;
+        if (/\blive\b|\btoday\b/.test(label)) score += 3;
+        if (body.match.sport === 'football') {
+          if (/american[\s._-]*football|\bnfl\b|\bcfl\b|\bncaa\b/.test(label)) score += 10;
+          // Penalize soccer catalogs named "football" on NFL/CFB matchups
+          else if (/\bfootball\b/.test(label) && !/american/.test(label)) score -= 5;
+        } else if (body.match.sport === 'soccer') {
+          if (/\bsoccer\b|\bfootball\b/.test(label) && !/american/.test(label)) score += 10;
+        } else if (label.includes(body.match.sport)) {
+          score += 10;
+        }
+        if (leagueLower && label.includes(leagueLower)) score += 8;
+        return score;
+      };
+
+      // Prioritize live catalogs that genuinely match the active sport & league
+      const sortedCats = [...relevantCats].sort(
+        (a, b) => catPriorityScore(b) - catPriorityScore(a),
+      );
 
       const discoveredMetas: Array<{
         meta: StremioMetaPreview;
@@ -970,9 +982,10 @@ sportsRoutes.post('/streams', async (c) => {
         hitBothTeams: boolean;
       }> = [];
       let catalogsScanned = 0;
+      let catalogsFailed = 0;
       const isLiveOrScheduled = body.match.status !== 'final';
 
-      for (const cat of sortedCats.slice(0, 4)) {
+      for (const cat of sortedCats.slice(0, 6)) {
         const supportsSearch = cat.extra?.some((e) => e.name === 'search');
         const requiresSearch = cat.extra?.some((e) => e.name === 'search' && e.isRequired);
         if (requiresSearch && !supportsSearch) continue;
@@ -980,13 +993,14 @@ sportsRoutes.post('/streams', async (c) => {
         catalogsScanned++;
         const query = requiresSearch ? body.match.home.shortName : undefined;
         const extra = buildCatalogExtra(cat, { search: query });
-        const metas = await fetchAddonCatalogCached(
+        const { metas, failed } = await fetchAddonCatalogWithStatus(
           c.env,
           addon.manifestUrl,
           cat.type,
           cat.id,
           Object.keys(extra).length > 0 ? extra : undefined,
         );
+        if (failed) catalogsFailed++;
 
         for (const meta of metas) {
           const rawMetaText = `${meta.name} ${meta.description ?? ''} ${(meta.genres ?? []).join(' ')}`;
@@ -1020,8 +1034,12 @@ sportsRoutes.post('/streams', async (c) => {
         }
       }
 
+      if (catalogsScanned > 0 && catalogsFailed >= catalogsScanned && discoveredMetas.length === 0) {
+        failedAddonIds.push(addon.id);
+      }
+
       discoveredMetas.sort((a, b) => b.matchScore - a.matchScore);
-      const topMetas = discoveredMetas.slice(0, 4);
+      const topMetas = discoveredMetas.slice(0, 6);
       let addonMatchesCount = 0;
       const seenStreamKeys = new Set<string>();
 
@@ -1030,7 +1048,14 @@ sportsRoutes.post('/streams', async (c) => {
           const streamType = meta.type || fallbackType || 'tv';
           const streamRes = await fetch(
             addonResourceUrl(addon.manifestUrl, 'stream', streamType, meta.id),
-            { signal: AbortSignal.timeout(5500) },
+            {
+              headers: {
+                Accept: 'application/json',
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              },
+              signal: AbortSignal.timeout(5500),
+            },
           );
           if (!streamRes.ok) return;
           const streamPayload = (await streamRes.json()) as { streams?: StremioStream[] };
@@ -1039,6 +1064,13 @@ sportsRoutes.post('/streams', async (c) => {
             if (isBlockedDrmOrDashStream(s)) continue;
             const rawInfo = [s.name, s.title, s.description].filter(Boolean).join(' · ');
             if (ADDON_NOT_A_STREAM_RE.test(rawInfo)) continue;
+            // Skip addon configuration / reinstall notices & token prompts
+            if (
+              /please reinstall|token required|visit\s+[\w.-]+\/configure/i.test(rawInfo) ||
+              /\/configure(?:\?|$)/i.test(s.url)
+            ) {
+              continue;
+            }
             // Never mix replays, condensed games, highlights, or NFLVideo archives into live match channels
             if (
               ADDON_REPLAY_TEXT_RE.test(rawInfo) ||
@@ -1170,5 +1202,5 @@ sportsRoutes.post('/streams', async (c) => {
   }
 
   const matched = matchStreamsForGame(body.match, addonStreams, channels);
-  return c.json({ streams: matched, scannedAddons });
+  return c.json({ streams: matched, scannedAddons, failedAddonIds });
 });
