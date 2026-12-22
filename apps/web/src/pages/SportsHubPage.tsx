@@ -181,9 +181,46 @@ export const SportsHubPage: React.FC = () => {
   } = useAppStore();
 
   const [viewMode, setViewMode] = useState<SportsViewMode>('scoreboard');
-  const [sport, setSport] = useState<SportKey>('soccer');
+  const [initialSelection] = useState<{ sport: SportKey; leagueId: string }>(() => {
+    let saved: { sport?: SportKey; leagueId?: string } | null = null;
+    try {
+      const raw = window.localStorage.getItem('citadel:sports-last-selection');
+      if (raw) saved = JSON.parse(raw) as { sport?: SportKey; leagueId?: string };
+    } catch {
+      saved = null;
+    }
+    const validSport = (s?: string): s is SportKey =>
+      Boolean(s && SPORT_CATEGORIES.some((c) => c.key === s));
+
+    // 1. If the user's last selection matches a favorited league, open straight back on it
+    if (saved && validSport(saved.sport) && saved.leagueId && saved.leagueId !== 'all') {
+      const savedKey = sportLeagueKey(saved.sport, saved.leagueId);
+      if (favoriteLeagues.includes(savedKey)) {
+        return { sport: saved.sport, leagueId: saved.leagueId };
+      }
+    }
+    // 2. Otherwise default to their first favorited league (e.g. Football -> NFL)
+    for (const favKey of favoriteLeagues) {
+      const found = findSportLeagueByKey(favKey);
+      if (found) return { sport: found.sport, leagueId: found.slug };
+    }
+    // 3. Otherwise favorited sport (keeping last league if compatible)
+    if (favoriteSports.length > 0 && validSport(favoriteSports[0])) {
+      const favSport = favoriteSports[0];
+      return {
+        sport: favSport,
+        leagueId: saved?.sport === favSport && saved.leagueId ? saved.leagueId : 'all',
+      };
+    }
+    // 4. Otherwise last visited sport/league, else soccer/all
+    if (saved && validSport(saved.sport)) {
+      return { sport: saved.sport, leagueId: saved.leagueId || 'all' };
+    }
+    return { sport: 'soccer', leagueId: 'all' };
+  });
+  const [sport, setSport] = useState<SportKey>(initialSelection.sport);
   const [leagueSearch, setLeagueSearch] = useState('');
-  const [selectedLeagueId, setSelectedLeagueId] = useState<string>('all');
+  const [selectedLeagueId, setSelectedLeagueId] = useState<string>(initialSelection.leagueId);
   const [onlyLive, setOnlyLive] = useState(false);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [loadingScoreboard, setLoadingScoreboard] = useState(false);
@@ -203,6 +240,7 @@ export const SportsHubPage: React.FC = () => {
   const [streamHealth, setStreamHealth] = useState<Record<string, StreamProbeResult>>({});
   const [probingStreams, setProbingStreams] = useState(false);
   const [hideDeadStreams, setHideDeadStreams] = useState(true);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [scannedAddons, setScannedAddons] = useState<ScannedSportsAddonSummary[]>([]);
   const [previewStream, setPreviewStream] = useState<MatchedSportStream | null>(
     DEMO_SPORT_STREAMS[0],
@@ -274,6 +312,18 @@ export const SportsHubPage: React.FC = () => {
       cancelled = true;
     };
   }, [addons.length]);
+
+  // Remember the active sport & league across visits/reloads
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'citadel:sports-last-selection',
+        JSON.stringify({ sport, leagueId: selectedLeagueId }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [sport, selectedLeagueId]);
 
   // Fetch live scoreboard from ESPN via Worker. Always replace state even when a
   // sport is off-season so stale scores from the previous sport never leak through.
@@ -438,10 +488,10 @@ export const SportsHubPage: React.FC = () => {
     }
     const picked: string[] = [];
     let round = 0;
-    while (picked.length < 24) {
+    while (picked.length < 48) {
       let addedAny = false;
       for (const list of buckets.values()) {
-        if (round < list.length && picked.length < 24) {
+        if (round < list.length && picked.length < 48) {
           picked.push(list[round]);
           addedAny = true;
         }
@@ -453,7 +503,14 @@ export const SportsHubPage: React.FC = () => {
 
     setProbingStreams(true);
     try {
-      const results = await probeSportsStreams(picked, { force });
+      const chunks: string[][] = [];
+      for (let i = 0; i < picked.length; i += 24) {
+        chunks.push(picked.slice(i, i + 24));
+      }
+      const chunkResults = await Promise.all(
+        chunks.map((chunk) => probeSportsStreams(chunk, { force })),
+      );
+      const results = chunkResults.flat();
       const next: Record<string, StreamProbeResult> = {};
       const hostStats = new Map<string, { ok: number; dead: number; reason?: string; code?: number }>();
       for (const r of results) {
@@ -499,9 +556,7 @@ export const SportsHubPage: React.FC = () => {
       if (firstOk) {
         setPreviewStream((cur) => {
           const curStatus = cur ? next[cur.url]?.status : undefined;
-          return !cur || curStatus === 'dead' || curStatus === 'timeout' || curStatus === 'blocked'
-            ? firstOk
-            : cur;
+          return !cur || curStatus !== 'ok' ? firstOk : cur;
         });
       }
     } catch {
@@ -555,14 +610,23 @@ export const SportsHubPage: React.FC = () => {
     [sortedMatchedStreams, streamHealth],
   );
 
+  const verifiedStreamsCount = useMemo(
+    () =>
+      sortedMatchedStreams.filter((st) => streamHealth[st.url]?.status === 'ok').length,
+    [sortedMatchedStreams, streamHealth],
+  );
+
   const visibleMatchedStreams = useMemo(() => {
+    if (verifiedOnly && verifiedStreamsCount > 0) {
+      return sortedMatchedStreams.filter((st) => streamHealth[st.url]?.status === 'ok');
+    }
     if (!hideDeadStreams) return sortedMatchedStreams;
     const filtered = sortedMatchedStreams.filter((st) => {
       const s = streamHealth[st.url]?.status;
       return s !== 'dead' && s !== 'timeout' && s !== 'blocked';
     });
     return filtered.length > 0 ? filtered : sortedMatchedStreams;
-  }, [sortedMatchedStreams, streamHealth, hideDeadStreams]);
+  }, [sortedMatchedStreams, streamHealth, hideDeadStreams, verifiedOnly, verifiedStreamsCount]);
 
   const loadSportsAddonCatalogs = async (overrideAddons = addons) => {
     setLoadingAddonCatalogs(true);
@@ -2486,8 +2550,22 @@ export const SportsHubPage: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-1.5">
-                  {deadStreamsCount > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {verifiedStreamsCount > 0 && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => setVerifiedOnly((v) => !v)}
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                        verifiedOnly
+                          ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                          : 'border-white/15 bg-white/5 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      Verified ({verifiedStreamsCount})
+                    </button>
+                  )}
+                  {deadStreamsCount > 0 && !verifiedOnly && (
                     <button
                       type="button"
                       data-focusable="true"
@@ -2647,6 +2725,9 @@ export const SportsHubPage: React.FC = () => {
           streamHealth={streamHealth}
           probingStreams={probingStreams}
           deadCount={deadStreamsCount}
+          verifiedCount={verifiedStreamsCount}
+          verifiedOnly={verifiedOnly}
+          onToggleVerifiedOnly={() => setVerifiedOnly((v) => !v)}
           hideDeadStreams={hideDeadStreams}
           onToggleHideDead={() => setHideDeadStreams((v) => !v)}
           onRecheckHealth={() => void probeCandidateBatch(matchedStreams, true)}

@@ -1017,6 +1017,12 @@ sportsRoutes.post('/streams', async (c) => {
           const hitLeague = leagueLower.length >= 3 && hasWholeToken(normText, leagueLower);
           const hitNetwork = netKeywords.some((k) => hasWholeToken(normText, k));
 
+          // Guard against wrong-game leaks (e.g. "Chargers at Broncos" matching Chiefs vs Patriots via "NFL")
+          const looksLikeSpecificMatchup = /\b(?:vs\.?|versus|at|v\.?)\b|@/i.test(meta.name);
+          if (looksLikeSpecificMatchup && !(hitHome && hitAway)) {
+            continue;
+          }
+
           let score = 0;
           if (hitHome && hitAway) score += 160;
           else if (hitHome || hitAway) score += 110;

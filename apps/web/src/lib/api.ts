@@ -1005,6 +1005,8 @@ async function fetchMatchedSportStreamsDirect(
             const norm = rawText.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
             const hitHome = homeTokens.some((t) => hasWholeTokenSimple(norm, t));
             const hitAway = awayTokens.some((t) => hasWholeTokenSimple(norm, t));
+            const looksLikeSpecificMatchup = /\b(?:vs\.?|versus|at|v\.?)\b|@/i.test(meta.name);
+            if (looksLikeSpecificMatchup && !(hitHome && hitAway)) continue;
             if (!hitHome && !hitAway) continue;
             discovered.push({
               meta,

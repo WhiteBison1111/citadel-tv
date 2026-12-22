@@ -29,6 +29,9 @@ interface SportsMatchModalProps {
   streamHealth?: Record<string, StreamProbeResult>;
   probingStreams?: boolean;
   deadCount?: number;
+  verifiedCount?: number;
+  verifiedOnly?: boolean;
+  onToggleVerifiedOnly?: () => void;
   hideDeadStreams?: boolean;
   onToggleHideDead?: () => void;
   onRecheckHealth?: () => void;
@@ -73,6 +76,9 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
   streamHealth,
   probingStreams,
   deadCount = 0,
+  verifiedCount = 0,
+  verifiedOnly = false,
+  onToggleVerifiedOnly,
   hideDeadStreams = true,
   onToggleHideDead,
   onRecheckHealth,
@@ -432,8 +438,22 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
                         ? 'Checking outer playlist + inner stream health…'
                         : `${streams.length} shown${deadCount > 0 && hideDeadStreams ? ` · ${deadCount} dead hidden` : ''}`}
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      {deadCount > 0 && onToggleHideDead && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {verifiedCount > 0 && onToggleVerifiedOnly && (
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          onClick={onToggleVerifiedOnly}
+                          className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                            verifiedOnly
+                              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                              : 'border-white/15 bg-zinc-900/70 text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          Verified ({verifiedCount})
+                        </button>
+                      )}
+                      {deadCount > 0 && !verifiedOnly && onToggleHideDead && (
                         <button
                           type="button"
                           data-focusable="true"
