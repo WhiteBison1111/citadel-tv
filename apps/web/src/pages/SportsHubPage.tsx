@@ -462,7 +462,7 @@ export const SportsHubPage: React.FC = () => {
           const h = new URL(r.url).hostname.toLowerCase();
           const cur = hostStats.get(h) ?? { ok: 0, dead: 0 };
           if (r.status === 'ok') cur.ok++;
-          else if (r.status === 'dead' || r.status === 'timeout') {
+          else if (r.status === 'dead' || r.status === 'timeout' || r.status === 'blocked') {
             cur.dead++;
             if (!cur.reason) cur.reason = r.reason;
             if (!cur.code) cur.code = r.httpCode;
@@ -472,7 +472,7 @@ export const SportsHubPage: React.FC = () => {
           // ignore
         }
       }
-      // Infer likely-dead status on untested URLs from the exact same host when >= 2 probed links failed and 0 passed
+      // Infer failing status on untested URLs from the exact same host when >= 2 probed links failed and 0 passed
       for (const st of streamsToProbe) {
         if (!st.url || next[st.url]) continue;
         try {
@@ -492,10 +492,17 @@ export const SportsHubPage: React.FC = () => {
         }
       }
       setStreamHealth((prev) => ({ ...prev, ...next }));
-      // If current preview stream is confirmed dead, automatically jump to the fastest verified working stream
-      const firstOk = streamsToProbe.find((s) => next[s.url]?.status === 'ok');
+      // If current preview stream is confirmed non-working, jump to the fastest verified working stream
+      const firstOk = streamsToProbe
+        .filter((s) => next[s.url]?.status === 'ok')
+        .sort((a, b) => (next[a.url]?.latencyMs ?? 9999) - (next[b.url]?.latencyMs ?? 9999))[0];
       if (firstOk) {
-        setPreviewStream((cur) => (!cur || next[cur.url]?.status === 'dead' ? firstOk : cur));
+        setPreviewStream((cur) => {
+          const curStatus = cur ? next[cur.url]?.status : undefined;
+          return !cur || curStatus === 'dead' || curStatus === 'timeout' || curStatus === 'blocked'
+            ? firstOk
+            : cur;
+        });
       }
     } catch {
       // Non-fatal; leave streams usable
@@ -543,7 +550,7 @@ export const SportsHubPage: React.FC = () => {
     () =>
       sortedMatchedStreams.filter((st) => {
         const s = streamHealth[st.url]?.status;
-        return s === 'dead' || s === 'timeout';
+        return s === 'dead' || s === 'timeout' || s === 'blocked';
       }).length,
     [sortedMatchedStreams, streamHealth],
   );
@@ -552,7 +559,7 @@ export const SportsHubPage: React.FC = () => {
     if (!hideDeadStreams) return sortedMatchedStreams;
     const filtered = sortedMatchedStreams.filter((st) => {
       const s = streamHealth[st.url]?.status;
-      return s !== 'dead' && s !== 'timeout';
+      return s !== 'dead' && s !== 'timeout' && s !== 'blocked';
     });
     return filtered.length > 0 ? filtered : sortedMatchedStreams;
   }, [sortedMatchedStreams, streamHealth, hideDeadStreams]);
@@ -683,7 +690,7 @@ export const SportsHubPage: React.FC = () => {
       });
       return;
     }
-    const list = allStreams && allStreams.length > 0 ? allStreams : matchedStreams;
+    const list = allStreams && allStreams.length > 0 ? allStreams : visibleMatchedStreams;
     startPlayback({
       mediaId: options?.mediaId ?? `sport-${activeMatch?.id ?? stream.id}`,
       mediaType: 'sports',

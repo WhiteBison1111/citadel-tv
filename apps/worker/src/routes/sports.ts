@@ -1047,15 +1047,13 @@ sportsRoutes.post('/streams', async (c) => {
       await Promise.allSettled(
         topMetas.map(async ({ meta, fallbackType, matchScore, hitBothTeams }) => {
           const streamType = meta.type || fallbackType || 'tv';
+          // Avoid sending a browser User-Agent here: some Stremio sports addons (e.g. Nebula Sports)
+          // strip real stream URLs and return a web/install banner when User-Agent starts with "Mozilla/5.0".
           const streamRes = await fetch(
             addonResourceUrl(addon.manifestUrl, 'stream', streamType, meta.id),
             {
-              headers: {
-                Accept: 'application/json',
-                'User-Agent':
-                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-              },
-              signal: AbortSignal.timeout(5500),
+              headers: { Accept: 'application/json' },
+              signal: AbortSignal.timeout(7000),
             },
           );
           if (!streamRes.ok) return;
