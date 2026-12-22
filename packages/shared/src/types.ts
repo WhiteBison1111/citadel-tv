@@ -691,6 +691,18 @@ export interface ScannedSportsAddonSummary {
   matchesFound: number;
 }
 
+export type StreamHealthStatus = 'ok' | 'dead' | 'blocked' | 'timeout';
+
+export interface StreamProbeResult {
+  url: string;
+  status: StreamHealthStatus;
+  httpCode?: number;
+  latencyMs?: number;
+  reason?: string;
+  /** True when inferred from another failed link on the exact same host. */
+  inferred?: boolean;
+}
+
 export type HeroStyle = 'cinematic' | 'compact' | 'hidden';
 export type HeroSourceMode = 'popular_mixed' | 'popular_movies' | 'popular_series' | 'watchlist' | 'custom_catalog';
 export type PosterDensity = 'comfortable' | 'compact' | 'large';

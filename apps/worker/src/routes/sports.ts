@@ -18,6 +18,7 @@ import {
   type SportLeague,
   type SportMatch,
   type SportsAddonCatalogGroup,
+  type StreamProbeResult,
   type StremioCatalogRef,
   type StremioManifest,
   type StremioMetaPreview,
@@ -26,7 +27,7 @@ import {
 } from '@normandy/shared';
 import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
 import { addonResourceUrl } from './addons.js';
-import { isSafeExternalUrl } from './proxy.js';
+import { fetchSafeExternal, isSafeExternalUrl } from './proxy.js';
 import { resolveYouTubeStreamUrls } from './wetube.js';
 
 export const sportsRoutes = new Hono<{ Bindings: WorkerEnv }>();
@@ -1207,4 +1208,230 @@ sportsRoutes.post('/streams', async (c) => {
 
   const matched = matchStreamsForGame(body.match, addonStreams, channels);
   return c.json({ streams: matched, scannedAddons, failedAddonIds });
+});
+
+function pickFirstPlaylistUri(text: string, baseUrl: string): string | null {
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    try {
+      return new URL(line, baseUrl).toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isHtmlBody(text: string, contentType: string): boolean {
+  if (contentType.toLowerCase().includes('text/html')) return true;
+  const lead = text.trimStart().slice(0, 120).toLowerCase();
+  return lead.startsWith('<!doctype') || lead.startsWith('<html') || lead.startsWith('<script');
+}
+
+async function probeSingleStreamUrl(
+  env: WorkerEnv,
+  rawUrl: string,
+  force: boolean,
+): Promise<StreamProbeResult> {
+  if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+    return { url: rawUrl, status: 'blocked', reason: 'Unsafe URL' };
+  }
+
+  const cacheKey = `sports:probe:v1:${rawUrl}`;
+  if (!force) {
+    const cached = await getCachedJson<StreamProbeResult>(env, cacheKey);
+    if (cached) return cached;
+  }
+
+  const start = Date.now();
+  const finish = async (result: StreamProbeResult): Promise<StreamProbeResult> => {
+    await setCachedJson(env, cacheKey, result, result.status === 'ok' ? 60 : 45);
+    return result;
+  };
+
+  try {
+    const { response: res, finalUrl } = await fetchSafeExternal(rawUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, video/*, */*',
+        Range: 'bytes=0-16383',
+      },
+      signal: AbortSignal.timeout(3500),
+    });
+    const latencyMs = Date.now() - start;
+    const contentType = res.headers.get('content-type') || '';
+
+    if (res.status === 403) {
+      await res.body?.cancel().catch(() => {});
+      return finish({ url: rawUrl, status: 'blocked', httpCode: 403, latencyMs, reason: 'HTTP 403' });
+    }
+    if (!res.ok && res.status !== 206) {
+      await res.body?.cancel().catch(() => {});
+      return finish({
+        url: rawUrl,
+        status: 'dead',
+        httpCode: res.status,
+        latencyMs,
+        reason: `HTTP ${res.status}`,
+      });
+    }
+
+    const looksLikeHls =
+      /\.m3u8(\?|$)/i.test(finalUrl) ||
+      /mpegurl/i.test(contentType);
+
+    if (looksLikeHls || contentType.toLowerCase().includes('text/')) {
+      const bodyText = (await res.text()).slice(0, 32768);
+      if (!bodyText.trim()) {
+        return finish({ url: rawUrl, status: 'dead', httpCode: res.status, latencyMs, reason: 'Empty playlist' });
+      }
+      if (isHtmlBody(bodyText, contentType)) {
+        return finish({ url: rawUrl, status: 'dead', httpCode: res.status, latencyMs, reason: 'HTML page' });
+      }
+
+      if (bodyText.trimStart().startsWith('#EXTM3U')) {
+        const isMaster = /#EXT-X-STREAM-INF/i.test(bodyText);
+        const firstUri = pickFirstPlaylistUri(bodyText, finalUrl);
+        if (!firstUri) {
+          return finish({ url: rawUrl, status: 'dead', httpCode: res.status, latencyMs, reason: 'Empty HLS' });
+        }
+        if (!isSafeExternalUrl(firstUri)) {
+          return finish({ url: rawUrl, status: 'blocked', latencyMs, reason: 'Unsafe child URL' });
+        }
+
+        if (isMaster) {
+          // Hop 2: fetch first child media playlist (catches fake-200 -> 400/404 feeds like Kaizu/DaddyLive)
+          const child = await fetchSafeExternal(firstUri, {
+            method: 'GET',
+            headers: { Accept: 'application/vnd.apple.mpegurl, */*' },
+            signal: AbortSignal.timeout(3000),
+          });
+          const childCt = child.response.headers.get('content-type') || '';
+          if (child.response.status === 403) {
+            await child.response.body?.cancel().catch(() => {});
+            return finish({
+              url: rawUrl,
+              status: 'blocked',
+              httpCode: 403,
+              latencyMs: Date.now() - start,
+              reason: 'Child HTTP 403',
+            });
+          }
+          if (!child.response.ok && child.response.status !== 206) {
+            await child.response.body?.cancel().catch(() => {});
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: child.response.status,
+              latencyMs: Date.now() - start,
+              reason: `Child HTTP ${child.response.status}`,
+            });
+          }
+          const childText = (await child.response.text()).slice(0, 16384);
+          if (!childText.trim() || isHtmlBody(childText, childCt)) {
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: child.response.status,
+              latencyMs: Date.now() - start,
+              reason: 'Invalid child playlist',
+            });
+          }
+          const firstSeg = pickFirstPlaylistUri(childText, child.finalUrl);
+          if (firstSeg && isSafeExternalUrl(firstSeg)) {
+            try {
+              const seg = await fetchSafeExternal(firstSeg, {
+                method: 'GET',
+                headers: { Range: 'bytes=0-0' },
+                signal: AbortSignal.timeout(2200),
+              });
+              await seg.response.body?.cancel().catch(() => {});
+              if (!seg.response.ok && seg.response.status !== 206) {
+                return finish({
+                  url: rawUrl,
+                  status: seg.response.status === 403 ? 'blocked' : 'dead',
+                  httpCode: seg.response.status,
+                  latencyMs: Date.now() - start,
+                  reason: `Segment HTTP ${seg.response.status}`,
+                });
+              }
+            } catch {
+              return finish({
+                url: rawUrl,
+                status: 'timeout',
+                latencyMs: Date.now() - start,
+                reason: 'Segment timeout',
+              });
+            }
+          }
+        } else if (/#EXTINF/i.test(bodyText)) {
+          // Single-level media playlist: verify the first segment responds
+          try {
+            const seg = await fetchSafeExternal(firstUri, {
+              method: 'GET',
+              headers: { Range: 'bytes=0-0' },
+              signal: AbortSignal.timeout(2500),
+            });
+            await seg.response.body?.cancel().catch(() => {});
+            if (!seg.response.ok && seg.response.status !== 206) {
+              return finish({
+                url: rawUrl,
+                status: seg.response.status === 403 ? 'blocked' : 'dead',
+                httpCode: seg.response.status,
+                latencyMs: Date.now() - start,
+                reason: `Segment HTTP ${seg.response.status}`,
+              });
+            }
+          } catch {
+            return finish({
+              url: rawUrl,
+              status: 'timeout',
+              latencyMs: Date.now() - start,
+              reason: 'Segment timeout',
+            });
+          }
+        }
+      }
+    } else {
+      await res.body?.cancel().catch(() => {});
+    }
+
+    return finish({
+      url: rawUrl,
+      status: 'ok',
+      httpCode: res.status,
+      latencyMs: Date.now() - start,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Probe failed';
+    const isTimeout = /timeout|abort/i.test(message);
+    return finish({
+      url: rawUrl,
+      status: isTimeout ? 'timeout' : 'dead',
+      latencyMs: Date.now() - start,
+      reason: isTimeout ? 'Timeout' : 'Unreachable',
+    });
+  }
+}
+
+sportsRoutes.post('/probe-streams', async (c) => {
+  const body = await c.req.json<{ urls?: string[]; force?: boolean }>();
+  const uniqueUrls = Array.from(
+    new Set(
+      (Array.isArray(body.urls) ? body.urls : [])
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => /^https?:\/\//i.test(u)),
+    ),
+  ).slice(0, 24);
+
+  if (uniqueUrls.length === 0) {
+    return c.json({ results: [] });
+  }
+
+  const force = Boolean(body.force);
+  const results = await Promise.all(
+    uniqueUrls.map((url) => probeSingleStreamUrl(c.env, url, force)),
+  );
+  return c.json({ results });
 });

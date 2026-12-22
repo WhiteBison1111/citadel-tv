@@ -23,6 +23,7 @@ import {
   type SportMatchSummary,
   type SportsAddonCatalogGroup,
   type SportsAddonPreset,
+  type StreamProbeResult,
   type StreamingServiceShelf,
   type StudioCatalogShelf,
   type StremioCatalogRef,
@@ -1143,6 +1144,21 @@ export async function fetchMatchedSportStreams(payload: {
   }
 
   return { streams, scannedAddons };
+}
+
+export async function probeSportsStreams(
+  urls: string[],
+  options?: { force?: boolean; signal?: AbortSignal },
+): Promise<StreamProbeResult[]> {
+  const clean = Array.from(new Set(urls.filter((u) => /^https?:\/\//i.test(u)))).slice(0, 24);
+  if (clean.length === 0) return [];
+  const res = await postJson<{ results?: StreamProbeResult[] }>(
+    '/api/sports/probe-streams',
+    { urls: clean, force: Boolean(options?.force) },
+    undefined,
+    { timeoutMs: 16_000, signal: options?.signal },
+  );
+  return Array.isArray(res.results) ? res.results : [];
 }
 
 const DIRECT_SPORTS_TYPES = new Set([

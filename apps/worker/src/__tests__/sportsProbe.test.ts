@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../index.js';
+
+describe('POST /api/sports/probe-streams', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('catches fake-200 HLS master playlists whose child playlist returns HTTP 400', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://kaizu.test/master.m3u8') {
+          return new Response(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nchild.m3u8\n',
+            { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } },
+          );
+        }
+        if (url === 'https://kaizu.test/child.m3u8') {
+          return new Response('Bad Request', { status: 400 });
+        }
+        return new Response('Not Found', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/sports/probe-streams',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urls: ['https://kaizu.test/master.m3u8'] }),
+      },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      results: Array<{ url: string; status: string; httpCode?: number; reason?: string }>;
+    };
+    expect(data.results[0]).toMatchObject({
+      url: 'https://kaizu.test/master.m3u8',
+      status: 'dead',
+      httpCode: 400,
+      reason: 'Child HTTP 400',
+    });
+  });
+
+  it('marks working multi-hop HLS streams ok and rejects HTML pages and unsafe IPs', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://leaf.test/master.m3u8') {
+          return new Response(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000\nindex.m3u8\n',
+            { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } },
+          );
+        }
+        if (url === 'https://leaf.test/index.m3u8') {
+          return new Response(
+            '#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n',
+            { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } },
+          );
+        }
+        if (url === 'https://leaf.test/seg0.ts') {
+          return new Response(new Uint8Array([0x47]), { status: 206 });
+        }
+        if (url === 'https://fake.test/page.m3u8') {
+          return new Response('<!DOCTYPE html><html><body>Ads</body></html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        if (url === 'https://waf.test/live.m3u8') {
+          return new Response('Forbidden', { status: 403 });
+        }
+        return new Response('Not Found', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/sports/probe-streams',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          urls: [
+            'https://leaf.test/master.m3u8',
+            'https://fake.test/page.m3u8',
+            'https://waf.test/live.m3u8',
+            'http://127.0.0.1/internal.m3u8',
+          ],
+        }),
+      },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      results: Array<{ url: string; status: string; reason?: string }>;
+    };
+    const byUrl = Object.fromEntries(data.results.map((r) => [r.url, r]));
+    expect(byUrl['https://leaf.test/master.m3u8'].status).toBe('ok');
+    expect(byUrl['https://fake.test/page.m3u8']).toMatchObject({ status: 'dead', reason: 'HTML page' });
+    expect(byUrl['https://waf.test/live.m3u8']).toMatchObject({ status: 'blocked', reason: 'HTTP 403' });
+    expect(byUrl['http://127.0.0.1/internal.m3u8']).toMatchObject({ status: 'blocked', reason: 'Unsafe URL' });
+  });
+});

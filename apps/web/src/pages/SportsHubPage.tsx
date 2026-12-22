@@ -16,6 +16,7 @@ import {
   type SportMatchSummary,
   type SportsAddonCatalogGroup,
   type SportsAddonPreset,
+  type StreamProbeResult,
   type StremioMetaPreview,
   type StremioVideoEpisode,
   isBlockedDrmOrDashStream,
@@ -36,6 +37,7 @@ import {
   fetchSportsAddonCatalogs,
   fetchSportsAddonItemStreams,
   fetchSportsScoreboard,
+  probeSportsStreams,
 } from '../lib/api';
 import {
   findInstalledSportsPreset,
@@ -198,6 +200,9 @@ export const SportsHubPage: React.FC = () => {
   const [modalInitialTab, setModalInitialTab] = useState<ModalTab>('stats');
   const [syncingLivePreview, setSyncingLivePreview] = useState(false);
   const [matchedStreams, setMatchedStreams] = useState<MatchedSportStream[]>(DEMO_SPORT_STREAMS);
+  const [streamHealth, setStreamHealth] = useState<Record<string, StreamProbeResult>>({});
+  const [probingStreams, setProbingStreams] = useState(false);
+  const [hideDeadStreams, setHideDeadStreams] = useState(true);
   const [scannedAddons, setScannedAddons] = useState<ScannedSportsAddonSummary[]>([]);
   const [previewStream, setPreviewStream] = useState<MatchedSportStream | null>(
     DEMO_SPORT_STREAMS[0],
@@ -412,6 +417,145 @@ export const SportsHubPage: React.FC = () => {
       cancelled = true;
     };
   }, [activeMatch?.id, addons, byoChannels, includeFtaFallback, titleOptimizer, hasConfiguredSportsSources]);
+
+  const probeCandidateBatch = async (streamsToProbe: MatchedSportStream[], force = false) => {
+    if (streamsToProbe.length === 0) return;
+    // Sample round-robin across (sourceName, hostname) so one dead provider (e.g. 67 Kaizu feeds)
+    // doesn't consume all 24 probe slots before checking Leaf/Sports Streams/Nebula.
+    const buckets = new Map<string, string[]>();
+    for (const st of streamsToProbe) {
+      if (!st.url || !/^https?:\/\//i.test(st.url)) continue;
+      let host = 'other';
+      try {
+        host = new URL(st.url).hostname.toLowerCase();
+      } catch {
+        host = 'other';
+      }
+      const key = `${st.sourceName}|${host}`;
+      const list = buckets.get(key) ?? [];
+      list.push(st.url);
+      buckets.set(key, list);
+    }
+    const picked: string[] = [];
+    let round = 0;
+    while (picked.length < 24) {
+      let addedAny = false;
+      for (const list of buckets.values()) {
+        if (round < list.length && picked.length < 24) {
+          picked.push(list[round]);
+          addedAny = true;
+        }
+      }
+      if (!addedAny) break;
+      round++;
+    }
+    if (picked.length === 0) return;
+
+    setProbingStreams(true);
+    try {
+      const results = await probeSportsStreams(picked, { force });
+      const next: Record<string, StreamProbeResult> = {};
+      const hostStats = new Map<string, { ok: number; dead: number; reason?: string; code?: number }>();
+      for (const r of results) {
+        next[r.url] = r;
+        try {
+          const h = new URL(r.url).hostname.toLowerCase();
+          const cur = hostStats.get(h) ?? { ok: 0, dead: 0 };
+          if (r.status === 'ok') cur.ok++;
+          else if (r.status === 'dead' || r.status === 'timeout') {
+            cur.dead++;
+            if (!cur.reason) cur.reason = r.reason;
+            if (!cur.code) cur.code = r.httpCode;
+          }
+          hostStats.set(h, cur);
+        } catch {
+          // ignore
+        }
+      }
+      // Infer likely-dead status on untested URLs from the exact same host when >= 2 probed links failed and 0 passed
+      for (const st of streamsToProbe) {
+        if (!st.url || next[st.url]) continue;
+        try {
+          const h = new URL(st.url).hostname.toLowerCase();
+          const hs = hostStats.get(h);
+          if (hs && hs.ok === 0 && hs.dead >= 2) {
+            next[st.url] = {
+              url: st.url,
+              status: 'dead',
+              httpCode: hs.code,
+              reason: hs.reason ? `Host failing (${hs.reason})` : 'Host failing',
+              inferred: true,
+            };
+          }
+        } catch {
+          // ignore
+        }
+      }
+      setStreamHealth((prev) => ({ ...prev, ...next }));
+      // If current preview stream is confirmed dead, automatically jump to the fastest verified working stream
+      const firstOk = streamsToProbe.find((s) => next[s.url]?.status === 'ok');
+      if (firstOk) {
+        setPreviewStream((cur) => (!cur || next[cur.url]?.status === 'dead' ? firstOk : cur));
+      }
+    } catch {
+      // Non-fatal; leave streams usable
+    } finally {
+      setProbingStreams(false);
+    }
+  };
+
+  useEffect(() => {
+    setStreamHealth({});
+    if (matchedStreams.length === 0 || matchedStreams === DEMO_SPORT_STREAMS) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) void probeCandidateBatch(matchedStreams, false);
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeMatch?.id, matchedStreams]);
+
+  const sortedMatchedStreams = useMemo(() => {
+    const rank = (st: MatchedSportStream): number => {
+      const h = streamHealth[st.url];
+      if (!h) return 1;
+      if (h.status === 'ok') return 0;
+      if (h.status === 'blocked') return 2;
+      if (h.status === 'timeout') return 3;
+      return 4;
+    };
+    return [...matchedStreams].sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      if (ra === 0) {
+        const la = streamHealth[a.url]?.latencyMs ?? 9999;
+        const lb = streamHealth[b.url]?.latencyMs ?? 9999;
+        if (la !== lb) return la - lb;
+      }
+      return b.score - a.score;
+    });
+  }, [matchedStreams, streamHealth]);
+
+  const deadStreamsCount = useMemo(
+    () =>
+      sortedMatchedStreams.filter((st) => {
+        const s = streamHealth[st.url]?.status;
+        return s === 'dead' || s === 'timeout';
+      }).length,
+    [sortedMatchedStreams, streamHealth],
+  );
+
+  const visibleMatchedStreams = useMemo(() => {
+    if (!hideDeadStreams) return sortedMatchedStreams;
+    const filtered = sortedMatchedStreams.filter((st) => {
+      const s = streamHealth[st.url]?.status;
+      return s !== 'dead' && s !== 'timeout';
+    });
+    return filtered.length > 0 ? filtered : sortedMatchedStreams;
+  }, [sortedMatchedStreams, streamHealth, hideDeadStreams]);
 
   const loadSportsAddonCatalogs = async (overrideAddons = addons) => {
     setLoadingAddonCatalogs(true);
@@ -2324,18 +2468,50 @@ export const SportsHubPage: React.FC = () => {
 
             {/* Matched Channels (Stremio Addons + BYO M3U + FTA Fallback) */}
             <div className="tv-panel flex-1 space-y-2 rounded-3xl p-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
                   <Tv className="h-3.5 w-3.5" />
                   <span>Matched Channels</span>
+                  {probingStreams && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-zinc-300">
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      Checking…
+                    </span>
+                  )}
                 </div>
-                <span className="text-[11px] text-zinc-500">
-                  Addons + BYO M3U {includeFtaFallback ? '+ FTA' : ''}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {deadStreamsCount > 0 && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => setHideDeadStreams((v) => !v)}
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                        hideDeadStreams
+                          ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                          : 'border-white/15 bg-white/5 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {hideDeadStreams ? `Hiding ${deadStreamsCount} dead` : `Show all (${matchedStreams.length})`}
+                    </button>
+                  )}
+                  {matchedStreams.length > 0 && matchedStreams !== DEMO_SPORT_STREAMS && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={probingStreams}
+                      onClick={() => void probeCandidateBatch(matchedStreams, true)}
+                      title="Re-check stream health"
+                      className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-zinc-300 hover:bg-white/15 hover:text-white disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-2.5 w-2.5 ${probingStreams ? 'animate-spin' : ''}`} />
+                      <span>Check</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
-                {matchedStreams.length === 0 ? (
+                {visibleMatchedStreams.length === 0 ? (
                   <div className="rounded-2xl border border-white/10 bg-zinc-950/60 p-4 text-center text-xs text-zinc-400 space-y-2.5">
                     <p>
                       {activeMatch ? (
@@ -2361,16 +2537,19 @@ export const SportsHubPage: React.FC = () => {
                     </button>
                   </div>
                 ) : (
-                  matchedStreams.map((st) => {
+                  visibleMatchedStreams.map((st) => {
                     const isPreviewing = previewStream?.id === st.id;
                     const inMultiView = multiViewStreams.some((m) => m.id === st.id);
+                    const health = streamHealth[st.url];
                     return (
                       <div
                         key={st.id}
                         className={`flex w-full items-center gap-2 rounded-2xl border px-3.5 py-2.5 transition ${
                           isPreviewing
                             ? 'border-white bg-white/10'
-                            : 'border-white/10 bg-zinc-950/60 hover:border-white/30'
+                            : health?.status === 'dead' || health?.status === 'timeout'
+                              ? 'border-rose-500/25 bg-zinc-950/40 opacity-65 hover:opacity-100'
+                              : 'border-white/10 bg-zinc-950/60 hover:border-white/30'
                         }`}
                       >
                         <button
@@ -2381,11 +2560,38 @@ export const SportsHubPage: React.FC = () => {
                           className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-semibold text-white">
-                              {st.cleanTitle}
+                            <div className="flex items-center gap-1.5">
+                              {health?.status === 'ok' && (
+                                <span
+                                  title={`Verified live (${health.latencyMs ?? 0}ms)`}
+                                  className="h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+                                />
+                              )}
+                              {(health?.status === 'dead' || health?.status === 'timeout') && (
+                                <span
+                                  title={health.reason || 'Stream offline'}
+                                  className="h-2 w-2 shrink-0 rounded-full bg-rose-500"
+                                />
+                              )}
+                              {health?.status === 'blocked' && (
+                                <span
+                                  title={health.reason || 'Blocked from server'}
+                                  className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
+                                />
+                              )}
+                              <div className="truncate text-xs font-semibold text-white">
+                                {st.cleanTitle}
+                              </div>
                             </div>
                             <div className="truncate text-[11px] text-zinc-400">
                               {st.subtitle ?? st.sourceName}
+                              {health?.status === 'ok' && typeof health.latencyMs === 'number'
+                                ? ` · ${health.latencyMs}ms`
+                                : health?.status === 'dead' || health?.status === 'timeout'
+                                  ? ` · ${health.reason || 'Dead'}`
+                                  : health?.status === 'blocked'
+                                    ? ` · ${health.reason || 'Blocked'}`
+                                    : ''}
                             </div>
                           </div>
 
@@ -2430,7 +2636,13 @@ export const SportsHubPage: React.FC = () => {
           match={activeMatch}
           summary={activeMatchSummary}
           loadingSummary={loadingSummary}
-          streams={matchedStreams}
+          streams={visibleMatchedStreams}
+          streamHealth={streamHealth}
+          probingStreams={probingStreams}
+          deadCount={deadStreamsCount}
+          hideDeadStreams={hideDeadStreams}
+          onToggleHideDead={() => setHideDeadStreams((v) => !v)}
+          onRecheckHealth={() => void probeCandidateBatch(matchedStreams, true)}
           initialTab={modalInitialTab}
           onWatchStream={(st) => launchFullscreenStream(st)}
           onClose={() => setModalOpen(false)}

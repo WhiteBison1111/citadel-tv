@@ -6,6 +6,7 @@ import {
   type MatchedSportStream,
   type SportMatch,
   type SportMatchSummary,
+  type StreamProbeResult,
 } from '@normandy/shared';
 import { SportsPitchStats } from './SportsPitchStats';
 import { useAppStore } from '../store/useAppStore';
@@ -25,6 +26,12 @@ interface SportsMatchModalProps {
   summary?: SportMatchSummary | null;
   loadingSummary?: boolean;
   streams: MatchedSportStream[];
+  streamHealth?: Record<string, StreamProbeResult>;
+  probingStreams?: boolean;
+  deadCount?: number;
+  hideDeadStreams?: boolean;
+  onToggleHideDead?: () => void;
+  onRecheckHealth?: () => void;
   initialTab?: ModalTab;
   onWatchStream: (stream: MatchedSportStream) => void;
   onClose: () => void;
@@ -63,6 +70,12 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
   summary,
   loadingSummary,
   streams,
+  streamHealth,
+  probingStreams,
+  deadCount = 0,
+  hideDeadStreams = true,
+  onToggleHideDead,
+  onRecheckHealth,
   initialTab = 'stats',
   onWatchStream,
   onClose,
@@ -412,36 +425,100 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
           <div className="mt-5 flex-1 space-y-4 overflow-y-auto pr-1">
             {activeTab === 'channels' && (
               <div className="space-y-2.5">
+                {(probingStreams || deadCount > 0 || onRecheckHealth) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <span className="text-[11px] text-zinc-400">
+                      {probingStreams
+                        ? 'Checking outer playlist + inner stream health…'
+                        : `${streams.length} shown${deadCount > 0 && hideDeadStreams ? ` · ${deadCount} dead hidden` : ''}`}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {deadCount > 0 && onToggleHideDead && (
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          onClick={onToggleHideDead}
+                          className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                            hideDeadStreams
+                              ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                              : 'border-white/15 bg-zinc-900/70 text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          {hideDeadStreams ? `Hide dead (${deadCount})` : 'Show working only'}
+                        </button>
+                      )}
+                      {onRecheckHealth && (
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          disabled={probingStreams}
+                          onClick={onRecheckHealth}
+                          className="rounded-full border border-white/15 bg-zinc-900/70 px-2.5 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                        >
+                          {probingStreams ? 'Checking…' : 'Recheck'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {streams.length === 0 ? (
                   <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-6 text-center text-sm text-zinc-400">
                     No matching channels found yet. Add your M3U/Xtream guide or sports addon in Settings.
                   </div>
                 ) : (
-                  streams.map((st) => (
-                    <button
-                      key={st.id}
-                      data-focusable="true"
-                      onClick={() => onWatchStream(st)}
-                      className="flex w-full items-center justify-between rounded-2xl border border-white/10 bg-zinc-900/70 px-4 py-3.5 text-left hover:border-white/40 hover:bg-white/5"
-                    >
-                      <div>
-                        <div className="text-sm font-semibold text-white">{st.cleanTitle}</div>
-                        <div className="mt-0.5 text-xs text-zinc-400">
-                          {st.sourceName} · {st.subtitle}
+                  streams.map((st) => {
+                    const health = streamHealth?.[st.url];
+                    return (
+                      <button
+                        key={st.id}
+                        data-focusable="true"
+                        onClick={() => onWatchStream(st)}
+                        className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left transition ${
+                          health?.status === 'dead' || health?.status === 'timeout'
+                            ? 'border-rose-500/25 bg-zinc-900/40 opacity-65 hover:opacity-100'
+                            : 'border-white/10 bg-zinc-900/70 hover:border-white/40 hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            {health?.status === 'ok' && (
+                              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                            )}
+                            {(health?.status === 'dead' || health?.status === 'timeout') && (
+                              <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
+                            )}
+                            {health?.status === 'blocked' && (
+                              <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+                            )}
+                            <div className="truncate text-sm font-semibold text-white">
+                              {st.cleanTitle}
+                            </div>
+                          </div>
+                          <div className="mt-0.5 truncate text-xs text-zinc-400">
+                            {st.sourceName} · {st.subtitle}
+                            {health?.status === 'ok' && typeof health.latencyMs === 'number'
+                              ? ` · Verified ${health.latencyMs}ms`
+                              : health?.status === 'dead' || health?.status === 'timeout'
+                                ? ` · ${health.reason || 'Dead'}`
+                                : health?.status === 'blocked'
+                                  ? ` · ${health.reason || 'Blocked'}`
+                                  : ''}
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {st.badges.resolution && (
-                          <span className="rounded bg-white/15 px-2 py-0.5 text-[11px] font-bold text-white">
-                            {st.badges.resolution}
+                        <div className="flex shrink-0 items-center gap-2">
+                          {st.badges.resolution && (
+                            <span className="rounded bg-white/15 px-2 py-0.5 text-[11px] font-bold text-white">
+                              {st.badges.resolution}
+                            </span>
+                          )}
+                          <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-black">
+                            Watch
                           </span>
-                        )}
-                        <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-black">
-                          Watch
-                        </span>
-                      </div>
-                    </button>
-                  ))
+                        </div>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             )}
