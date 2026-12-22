@@ -1078,7 +1078,11 @@ sportsRoutes.post('/streams', async (c) => {
             ) {
               continue;
             }
-            const optimized = optimizeTitle(s.title || s.name || meta.name, optConfig);
+            const combinedLabel =
+              s.name && s.title && !s.title.toLowerCase().includes(s.name.toLowerCase())
+                ? `${s.name} · ${s.title}`
+                : s.title || s.name || meta.name;
+            const optimized = optimizeTitle(combinedLabel, optConfig);
             const cleanTitle = optimized.cleanTitle || meta.name;
             const dedupeKey = `${cleanTitle.toLowerCase()}|${optimized.extractedBadges.resolution ?? ''}|${s.url}`;
             if (seenStreamKeys.has(dedupeKey)) continue;

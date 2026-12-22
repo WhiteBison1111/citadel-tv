@@ -1036,7 +1036,11 @@ async function fetchMatchedSportStreamsDirect(
             ) {
               continue;
             }
-            const opt = optimizeTitle(s.title || s.name || meta.name, optimizerConfig);
+            const combinedLabel =
+              s.name && s.title && !s.title.toLowerCase().includes(s.name.toLowerCase())
+                ? `${s.name} · ${s.title}`
+                : s.title || s.name || meta.name;
+            const opt = optimizeTitle(combinedLabel, optimizerConfig);
             matchesFound++;
             streams.push({
               id: `direct-${addon.id}-${meta.id}-${idx}`,
