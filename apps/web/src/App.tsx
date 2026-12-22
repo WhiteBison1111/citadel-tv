@@ -217,7 +217,9 @@ export const App: React.FC = () => {
           className={
             activeTab === 'home' && !selectedTitle
               ? ''
-              : 'pt-14 md:pl-[76px] md:pt-14'
+              : activeTab === 'home' && selectedTitle
+                ? 'pt-2 md:pl-[76px] md:pt-3'
+                : 'pt-14 md:pl-[76px] md:pt-14'
           }
         >
           <Suspense fallback={<LazyFallback />}>

@@ -28,6 +28,56 @@ import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
 export const tmdbRoutes = new Hono<{ Bindings: WorkerEnv }>();
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
+
+export interface WikiRelatedRef {
+  title: string;
+  mediaHint?: 'movie' | 'tv';
+}
+
+const WIKI_SKIP_TARGET_RE =
+  /\((?:franchise|universe|comic(?: book|s)?|novel(?: series)?|book(?: series)?|video game|disambiguation|character|media franchise|podcast|radio series|soundtrack)\)|^list of\b|^category:|^template:|^file:|^wikipedia:/i;
+
+function stripWikiDisambiguation(rawTitle: string): string {
+  return rawTitle
+    .replace(/\s*\((?:\d{4}\s+)?(?:[a-z]+\s+)?(?:tv series|television series|miniseries|animated series|web series|film|movie|serial)\)\s*$/i, '')
+    .trim();
+}
+
+export function extractRelatedTitlesFromWikitext(wikitext: string): WikiRelatedRef[] {
+  if (!wikitext) return [];
+  const fieldMatch = wikitext.match(
+    /^\s*\|\s*(?:related|spin-?offs?)\s*=\s*([\s\S]*?)(?=^\s*\|\s*[a-zA-Z0-9_ -]+\s*=|\r?\n\}\}\s*(?:\r?\n|$))/im,
+  );
+  if (!fieldMatch) return [];
+  const rawBlock = fieldMatch[1];
+  const links = rawBlock.matchAll(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g);
+  const out: WikiRelatedRef[] = [];
+  const seen = new Set<string>();
+
+  for (const m of links) {
+    const rawTarget = (m[1] ?? '').trim();
+    const rawDisplay = (m[2] ?? '').replace(/''+/g, '').trim();
+    if (!rawTarget || WIKI_SKIP_TARGET_RE.test(rawTarget)) continue;
+    if (rawDisplay && /\b(franchise|universe|list of)\b/i.test(rawDisplay)) continue;
+
+    let mediaHint: 'movie' | 'tv' | undefined;
+    if (/\((?:\d{4}\s+)?(?:[a-z]+\s+)?(?:tv series|television series|miniseries|animated series|web series)\)/i.test(rawTarget)) {
+      mediaHint = 'tv';
+    } else if (/\((?:\d{4}\s+)?(?:film|movie)\)/i.test(rawTarget)) {
+      mediaHint = 'movie';
+    }
+
+    const cleanTitle = stripWikiDisambiguation(rawDisplay || rawTarget).replace(/''+/g, '').trim();
+    if (!cleanTitle || cleanTitle.length < 2) continue;
+    const key = cleanTitle.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ title: cleanTitle, mediaHint });
+    if (out.length >= 12) break;
+  }
+
+  return out;
+}
 const TMDB_IMG = 'https://image.tmdb.org/t/p';
 
 function tmdbImage(path?: string | null, size = 'w500'): string | undefined {
@@ -525,7 +575,7 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
   const cacheId = trimmedId.startsWith('tmdb:')
     ? `tmdb:${trimmedId.slice(5).split(':')[0]?.trim() || ''}`
     : trimmedId.split(':')[0]?.trim() || trimmedId;
-  const cacheKey = `tmdb_details:v2:${mediaType}:${cacheId}`;
+  const cacheKey = `tmdb_details:v3:${mediaType}:${cacheId}`;
   const cached = await getCachedJson<TmdbTitleDetails>(c.env, cacheKey);
   if (cached) {
     return c.json({ details: cached, configured: true, source: 'kv-cache' });
@@ -752,73 +802,96 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     };
   };
 
-  const GENERIC_FRANCHISE_ROOTS = new Set([
-    'hello',
-    'world',
-    'house',
-    'power',
-    'night',
-    'black',
-    'white',
-    'other',
-    'after',
-    'under',
-    'never',
-    'still',
-    'first',
-    'great',
-    'young',
-    'super',
-    'american',
-    'little',
-    'secret',
-    'love',
-    'life',
-    'story',
-    'family',
-    'dark',
-  ]);
-
-  const extractFranchiseRoot = (title: string): string | null => {
-    const stripped = title
-      .replace(/\s*\(\d{4}\)\s*$/g, '')
-      .split(':')[0]
-      .split(' - ')[0]
-      .replace(/\s+(?:part|chapter|vol\.?|volume)\s+(?:\d+|[ivx]+)$/i, '')
-      .replace(/\s+(?:\d+|[ivx]{1,4})$/i, '')
+  // Direct, verified Spin-Offs via Wikipedia TV/Film infobox `| related =` + TMDB exact-title resolution.
+  // Eliminates false positives like unrelated "Avengers" titles (1961/1976/1978/1998) on Avengers: Doomsday.
+  const normalizeExactTitle = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/['’‘"`]/g, '')
+      .replace(/&/g, 'and')
+      .replace(/[^a-z0-9]+/g, ' ')
       .trim();
-    if (stripped.length < 5) return null;
-    const normalized = stripped.toLowerCase().replace(/^the\s+/, '').trim();
-    if (normalized.length < 5) return null;
-    if (GENERIC_FRANCHISE_ROOTS.has(normalized)) return null;
-    return stripped;
-  };
 
-  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const franchiseRoot = extractFranchiseRoot(currentTitleText);
-  const franchiseRegex = franchiseRoot
-    ? new RegExp(`\\b${escapeRegex(franchiseRoot)}\\b`, 'i')
-    : null;
-  const titlePrefix = currentTitleText.includes(':')
-    ? currentTitleText.split(':')[0].trim().toLowerCase()
-    : null;
+  const wikiRelatedCacheKey = `wiki_related:v1:${mediaType}:${normalizeExactTitle(currentTitleText)}:${(raw.release_date || raw.first_air_date || '').slice(0, 4)}`;
+  let wikiRelatedRefs: WikiRelatedRef[] | null = await getCachedJson<WikiRelatedRef[]>(
+    c.env,
+    wikiRelatedCacheKey,
+  );
 
-  const matchesFranchise = (candidateName: string): boolean => {
-    if (!candidateName) return false;
-    if (franchiseRegex && franchiseRegex.test(candidateName)) return true;
-    if (
-      titlePrefix &&
-      titlePrefix.length >= 5 &&
-      !GENERIC_FRANCHISE_ROOTS.has(titlePrefix) &&
-      candidateName.toLowerCase().startsWith(`${titlePrefix}:`)
-    ) {
-      return true;
+  if (!wikiRelatedRefs) {
+    try {
+      const yearStr = (raw.release_date || raw.first_air_date || '').slice(0, 4);
+      const candidates =
+        mediaType === 'tv'
+          ? [
+              `${currentTitleText} (TV series)`,
+              `${currentTitleText} (American TV series)`,
+              yearStr ? `${currentTitleText} (${yearStr} TV series)` : '',
+              currentTitleText,
+            ]
+          : [
+              yearStr ? `${currentTitleText} (${yearStr} film)` : '',
+              `${currentTitleText} (film)`,
+              currentTitleText,
+            ];
+      const uniqueTitles = [...new Set(candidates.filter(Boolean))];
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&rvsection=0&redirects=1&format=json&titles=${encodeURIComponent(uniqueTitles.join('|'))}`;
+      const wikiRes = await fetch(wikiUrl, {
+        headers: {
+          'User-Agent': 'CitadelTV/1.0 (https://github.com/WhiteBison1111/citadel-tv)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (wikiRes.ok) {
+        const wikiJson = (await wikiRes.json()) as {
+          query?: {
+            pages?: Record<
+              string,
+              { title?: string; missing?: string; revisions?: Array<{ slots?: { main?: { '*'?: string } } }> }
+            >;
+          };
+        };
+        const pages = Object.values(wikiJson.query?.pages ?? {}).filter(
+          (p) => p && p.missing === undefined && p.revisions?.[0]?.slots?.main?.['*'],
+        );
+        // Prefer pages whose infobox matches the requested media type (TV vs Film)
+        const scoredPages = pages
+          .map((p) => {
+            const wt = p.revisions?.[0]?.slots?.main?.['*'] ?? '';
+            const isTvBox = /\{\{\s*infobox\s+television\b/i.test(wt);
+            const isFilmBox = /\{\{\s*infobox\s+film\b/i.test(wt);
+            const titleLower = (p.title ?? '').toLowerCase();
+            let score = 0;
+            if (mediaType === 'tv' && isTvBox) score += 10;
+            if (mediaType === 'movie' && isFilmBox) score += 10;
+            if (mediaType === 'tv' && titleLower.includes('(tv series)')) score += 5;
+            if (mediaType === 'movie' && titleLower.includes('(film)')) score += 5;
+            if (isTvBox || isFilmBox) score += 1;
+            if (yearStr && wt.includes(yearStr)) score += 2;
+            return { wt, score };
+          })
+          .filter((p) => p.score >= 10)
+          .sort((a, b) => b.score - a.score);
+
+        wikiRelatedRefs =
+          scoredPages.length > 0 ? extractRelatedTitlesFromWikitext(scoredPages[0].wt) : [];
+        await setCachedJson(
+          c.env,
+          wikiRelatedCacheKey,
+          wikiRelatedRefs,
+          wikiRelatedRefs.length > 0 ? 7 * 86400 : 86400,
+        );
+      } else {
+        wikiRelatedRefs = [];
+      }
+    } catch {
+      wikiRelatedRefs = [];
     }
-    return false;
-  };
+  }
 
-  // Fetch official TMDB movie collection & franchise/spin-off search in parallel
-  const [collectionRaw, franchiseSearchRaw] = await Promise.all([
+  // Fetch official TMDB movie collection & resolve each verified spin-off title on TMDB in parallel
+  const [collectionRaw, ...spinOffSearchResults] = await Promise.all([
     mediaType === 'movie' && raw.belongs_to_collection?.id
       ? tmdbFetch<{
           id: number;
@@ -828,17 +901,17 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
           parts?: RelatedRow[];
         }>(c.env, `/collection/${raw.belongs_to_collection.id}`, overrideKey)
       : Promise.resolve(null),
-    franchiseRoot
-      ? tmdbFetch<{ results?: RelatedRow[] }>(
-          c.env,
-          `/search/multi?${new URLSearchParams({
-            query: franchiseRoot,
-            include_adult: 'false',
-            language: 'en-US',
-          }).toString()}`,
-          overrideKey,
-        )
-      : Promise.resolve(null),
+    ...(wikiRelatedRefs ?? []).slice(0, 10).map((ref) =>
+      tmdbFetch<{ results?: RelatedRow[] }>(
+        c.env,
+        `/search/multi?${new URLSearchParams({
+          query: ref.title,
+          include_adult: 'false',
+          language: 'en-US',
+        }).toString()}`,
+        overrideKey,
+      ).then((res) => ({ ref, results: res?.results ?? [] })),
+    ),
   ]);
 
   let collection: TmdbCollectionInfo | undefined;
@@ -862,32 +935,44 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     };
   }
 
-  // High-precision Spin-Offs & Related Franchise entries
+  // High-precision Spin-Offs (strict exact-title match on verified Wikipedia infobox relations)
   const franchiseSeen = new Set<string>();
   const franchiseCandidates: Array<{ item: StremioMetaPreview; date: string; pop: number }> = [];
-  const pushFranchiseRow = (r: RelatedRow, fallbackType: 'movie' | 'tv') => {
-    if (r.media_type && r.media_type !== 'movie' && r.media_type !== 'tv') return;
-    const item = toPreviewRow(r, fallbackType);
-    if (item.tmdbId === raw.id && item.type === currentMediaType) return;
-    if (item.type === 'movie' && item.tmdbId && collectionMovieIds.has(item.tmdbId)) return;
-    if (!r.poster_path) return;
-    if ((r.vote_count ?? 0) < 15) return;
-    if (!matchesFranchise(item.name)) return;
+  const selfNorm = normalizeExactTitle(currentTitleText);
+
+  for (const entry of spinOffSearchResults) {
+    if (!entry) continue;
+    const { ref, results } = entry;
+    const targetNorm = normalizeExactTitle(ref.title);
+    if (!targetNorm || targetNorm === selfNorm) continue;
+
+    const match = results
+      .filter((r) => r.media_type === 'movie' || r.media_type === 'tv')
+      .filter((r) => {
+        if (r.id === raw.id && (r.media_type === 'tv' ? 'series' : 'movie') === currentMediaType) {
+          return false;
+        }
+        const candTitle = r.title || r.name || '';
+        const candNorm = normalizeExactTitle(candTitle);
+        if (candNorm !== targetNorm) return false;
+        if (ref.mediaHint && r.media_type !== ref.mediaHint) return false;
+        if (!r.poster_path) return false;
+        return true;
+      })
+      .sort((a, b) => (b.vote_count ?? 0) + (b.popularity ?? 0) - ((a.vote_count ?? 0) + (a.popularity ?? 0)))[0];
+
+    if (!match) continue;
+    const fallbackType: 'movie' | 'tv' = match.media_type === 'tv' ? 'tv' : 'movie';
+    const item = toPreviewRow(match, fallbackType);
+    if (item.type === 'movie' && item.tmdbId && collectionMovieIds.has(item.tmdbId)) continue;
     const key = `${item.type}:${item.tmdbId}`;
-    if (franchiseSeen.has(key)) return;
+    if (franchiseSeen.has(key)) continue;
     franchiseSeen.add(key);
     franchiseCandidates.push({
       item,
-      date: r.release_date || r.first_air_date || '9999-12-31',
-      pop: r.popularity ?? r.vote_count ?? 0,
+      date: match.release_date || match.first_air_date || '9999-12-31',
+      pop: match.popularity ?? match.vote_count ?? 0,
     });
-  };
-
-  for (const r of franchiseSearchRaw?.results ?? []) {
-    pushFranchiseRow(r, mediaType);
-  }
-  for (const r of (raw.recommendations?.results ?? []).slice(0, 8)) {
-    pushFranchiseRow(r, mediaType);
   }
 
   franchiseCandidates.sort((a, b) => {

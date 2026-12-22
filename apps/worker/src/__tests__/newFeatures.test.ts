@@ -912,6 +912,29 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
+        if (url.includes('en.wikipedia.org/w/api.php')) {
+          return new Response(
+            JSON.stringify({
+              query: {
+                pages: {
+                  '1': {
+                    title: 'Breaking Bad',
+                    revisions: [
+                      {
+                        slots: {
+                          main: {
+                            '*': `{{Infobox television\n| name = Breaking Bad\n| related = {{Plainlist|\n* ''[[El Camino: A Breaking Bad Movie]]''\n}}\n| first_aired = 2008\n}}`,
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.includes('/search/multi')) {
           return new Response(
             JSON.stringify({
