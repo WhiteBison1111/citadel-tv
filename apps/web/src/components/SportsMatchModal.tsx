@@ -436,7 +436,7 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
                     <span className="text-[11px] text-zinc-400">
                       {probingStreams
                         ? 'Checking outer playlist + inner stream health…'
-                        : `${streams.length} shown${deadCount > 0 && hideDeadStreams ? ` · ${deadCount} dead hidden` : ''}`}
+                        : `${streams.length} shown${deadCount > 0 && hideDeadStreams ? ` · ${deadCount} invalid ${deadCount === 1 ? 'link' : 'links'} hidden` : ''}`}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {verifiedCount > 0 && onToggleVerifiedOnly && (
@@ -464,7 +464,7 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
                               : 'border-white/15 bg-zinc-900/70 text-zinc-300 hover:text-white'
                           }`}
                         >
-                          {hideDeadStreams ? `Hide dead (${deadCount})` : 'Show working only'}
+                          {hideDeadStreams ? `Hide invalid links (${deadCount})` : 'Show working only'}
                         </button>
                       )}
                       {onRecheckHealth && (
@@ -520,7 +520,7 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
                             {health?.status === 'ok' && typeof health.latencyMs === 'number'
                               ? ` · Verified ${health.latencyMs}ms`
                               : health?.status === 'dead' || health?.status === 'timeout'
-                                ? ` · ${health.reason || 'Dead'}`
+                                ? ` · ${health.reason || 'Invalid link'}`
                                 : health?.status === 'blocked'
                                   ? ` · ${health.reason || 'Blocked'}`
                                   : ''}

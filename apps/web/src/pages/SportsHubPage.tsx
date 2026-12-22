@@ -2576,7 +2576,9 @@ export const SportsHubPage: React.FC = () => {
                           : 'border-white/15 bg-white/5 text-zinc-300 hover:text-white'
                       }`}
                     >
-                      {hideDeadStreams ? `Hiding ${deadStreamsCount} dead` : `Show all (${matchedStreams.length})`}
+                      {hideDeadStreams
+                        ? `Hiding ${deadStreamsCount} invalid ${deadStreamsCount === 1 ? 'link' : 'links'}`
+                        : `Show all (${matchedStreams.length})`}
                     </button>
                   )}
                   {matchedStreams.length > 0 && matchedStreams !== DEMO_SPORT_STREAMS && (
@@ -2673,7 +2675,7 @@ export const SportsHubPage: React.FC = () => {
                               {health?.status === 'ok' && typeof health.latencyMs === 'number'
                                 ? ` · ${health.latencyMs}ms`
                                 : health?.status === 'dead' || health?.status === 'timeout'
-                                  ? ` · ${health.reason || 'Dead'}`
+                                  ? ` · ${health.reason || 'Invalid link'}`
                                   : health?.status === 'blocked'
                                     ? ` · ${health.reason || 'Blocked'}`
                                     : ''}
