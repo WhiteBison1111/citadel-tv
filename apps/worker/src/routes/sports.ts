@@ -1030,9 +1030,33 @@ sportsRoutes.post('/streams', async (c) => {
   const channels: M3UChannel[] = [...(body.byoChannels ?? [])];
 
   if (body.includeFallback !== false && c.env.DB) {
-    const rows = await c.env.DB.prepare(
-      'SELECT id, source_id, priority, name, clean_name, logo, group_title, tvg_id, url, badges_json, is_healthy, latency_ms FROM m3u_channels WHERE is_healthy = 1 LIMIT 500',
-    ).all<{
+    // Build targeted LIKE filters so we scan relevant channels across the ENTIRE D1 table
+    // instead of stopping at the first 500 alphabetically (which only returned A* channels).
+    const terms = new Set<string>();
+    for (const rawTerm of [
+      body.match.home.shortName,
+      body.match.away.shortName,
+      body.match.home.abbreviation,
+      body.match.away.abbreviation,
+      body.match.leagueName,
+      ...(body.match.leagueId === 'nfl'
+        ? ['nfl', 'redzone', 'cbs', 'fox', 'nbc', 'espn']
+        : netKeywords),
+    ]) {
+      const cleaned = (rawTerm ?? '').trim().toLowerCase();
+      if (cleaned.length >= 3) terms.add(cleaned);
+    }
+    const termList = [...terms].slice(0, 12);
+    const whereClause =
+      termList.length > 0
+        ? `is_healthy = 1 AND (${termList.map(() => '(LOWER(name) LIKE ? OR LOWER(clean_name) LIKE ?)').join(' OR ')})`
+        : 'is_healthy = 1';
+    const bindParams = termList.flatMap((t) => [`%${t}%`, `%${t}%`]);
+
+    const stmt = c.env.DB.prepare(
+      `SELECT id, source_id, priority, name, clean_name, logo, group_title, tvg_id, url, badges_json, is_healthy, latency_ms FROM m3u_channels WHERE ${whereClause} LIMIT 500`,
+    );
+    const rows = await (bindParams.length > 0 ? stmt.bind(...bindParams) : stmt).all<{
       id: string;
       source_id: string;
       priority: 'byo' | 'fallback';

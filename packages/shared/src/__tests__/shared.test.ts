@@ -129,6 +129,118 @@ describe('Sports Stream Matcher', () => {
     expect(matched[0].sourceKind).toBe('byo-m3u');
     expect(matched[1].sourceKind).toBe('fallback-fta');
   });
+
+  it('rejects unrelated public FTA Sports channels (cornhole, golf, soccer, college) on NFL games', () => {
+    const match: SportMatch = {
+      id: '401873139',
+      sport: 'football',
+      leagueId: 'nfl',
+      leagueName: 'NFL',
+      status: 'scheduled',
+      statusText: 'Sun 1:00 PM',
+      startTime: new Date().toISOString(),
+      home: { id: 'kc', name: 'Kansas City Chiefs', shortName: 'Chiefs', abbreviation: 'KC' },
+      away: { id: 'ne', name: 'New England Patriots', shortName: 'Patriots', abbreviation: 'NE' },
+    };
+
+    const channels = [
+      {
+        id: 'fta-cornhole',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'ACL Cornhole TV (1080p)',
+        cleanName: 'ACL Cornhole TV',
+        groupTitle: 'Sports',
+        url: 'https://fta.test/cornhole.m3u8',
+        badges: { resolution: '1080p' },
+      },
+      {
+        id: 'fta-golf',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: '30A Golf Kingdom (720p)',
+        cleanName: '30A Golf Kingdom',
+        groupTitle: 'Sports',
+        url: 'https://fta.test/golf.m3u8',
+        badges: { resolution: '720p' },
+      },
+      {
+        id: 'fta-alkass',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'Alkass One (1080p)',
+        cleanName: 'Alkass One',
+        groupTitle: 'Sports',
+        url: 'https://fta.test/alkass1.m3u8',
+        badges: { resolution: '1080p' },
+      },
+      {
+        id: 'fta-arena',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'Arena Sport 1 Premium',
+        cleanName: 'Arena Sport 1 Premium',
+        groupTitle: 'Sports',
+        url: 'http://fta.test/arena1',
+        badges: {},
+      },
+      {
+        id: 'fta-acc',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'ACC Digital Network (1080p)',
+        cleanName: 'ACC Digital Network',
+        groupTitle: 'Sports',
+        url: 'https://fta.test/acc.m3u8',
+        badges: { resolution: '1080p' },
+      },
+      {
+        id: 'fta-foxnews',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'FOX News (1080p)',
+        cleanName: 'FOX News',
+        groupTitle: 'News',
+        url: 'https://fta.test/foxnews.m3u8',
+        badges: { resolution: '1080p' },
+      },
+      {
+        id: 'fta-nfl',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'NFL Channel (1080p)',
+        cleanName: 'NFL Channel',
+        groupTitle: 'Sports',
+        url: 'https://fta.test/nfl.m3u8',
+        badges: { resolution: '1080p' },
+      },
+      {
+        id: 'fta-golazo',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'CBS Sports Golazo (720p)',
+        cleanName: 'CBS Sports Golazo',
+        groupTitle: 'Sports',
+        url: 'https://fta.test/golazo.m3u8',
+        badges: { resolution: '720p' },
+      },
+      {
+        id: 'fta-cbs',
+        sourceId: 'fta',
+        priority: 'fallback' as const,
+        name: 'CBS Network (1080p)',
+        cleanName: 'CBS Network',
+        groupTitle: 'General',
+        url: 'https://fta.test/cbs.m3u8',
+        badges: { resolution: '1080p' },
+      },
+    ];
+
+    const matched = matchStreamsForGame(match, [], channels);
+    expect(matched.map((m) => m.cleanTitle)).toEqual(['NFL Channel', 'CBS Network']);
+    expect(matched[0].subtitle).toBe('NFL channel');
+    expect(matched[1].subtitle).toContain('Possible broadcaster (CBS)');
+  });
 });
 
 describe('Stremio & Nuvio Addon Transfer Parser', () => {

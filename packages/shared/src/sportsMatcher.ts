@@ -19,15 +19,65 @@ const TEAM_ALIASES: Record<string, string[]> = {
 };
 
 const BROADCAST_KEYWORDS: Record<string, string[]> = {
-  soccer: ['sport', 'futbol', 'football', 'soccer', 'calcio', 'arena', 'bein', 'dazn', 'espn', 'sky', 'tnt', 'premier', 'uefa', 'euro'],
-  basketball: ['nba', 'wnba', 'espn', 'tnt', 'sport', 'basket', 'arena'],
-  football: ['nfl', 'cfl', 'ncaa', 'college', 'redzone', 'fox', 'cbs', 'nbc', 'espn', 'sport'],
-  baseball: ['mlb', 'ncaa', 'espn', 'fox', 'sport', 'yes'],
-  hockey: ['nhl', 'espn', 'tnt', 'sport', 'hockey'],
-  mma: ['ufc', 'ppv', 'fight', 'espn', 'sport', 'boxing'],
-  tennis: ['tennis', 'atp', 'wta', 'espn', 'sport', 'tennis channel'],
-  golf: ['golf', 'pga', 'lpga', 'espn', 'sport', 'golf channel'],
-  racing: ['f1', 'formula', 'nascar', 'racing', 'motor', 'espn', 'sport'],
+  soccer: ['futbol', 'football', 'soccer', 'calcio', 'bein', 'dazn', 'premier league', 'uefa', 'champions league', 'la liga', 'serie a', 'bundesliga', 'mls', 'gol tv', 'fox soccer'],
+  basketball: ['nba', 'wnba', 'basketball', 'nba tv'],
+  football: ['nfl', 'redzone', 'red zone', 'nfl network'],
+  baseball: ['mlb', 'mlb network', 'baseball', 'yes network'],
+  hockey: ['nhl', 'nhl network', 'hockey'],
+  mma: ['ufc', 'mma', 'fight network', 'bellator', 'pfl', 'boxing'],
+  tennis: ['tennis channel', 'atp', 'wta', 'tennis'],
+  golf: ['golf channel', 'pga', 'lpga', 'golf'],
+  racing: ['formula 1', 'f1', 'nascar', 'indycar', 'motogp', 'motorsport', 'racing'],
+};
+
+const LEAGUE_BROADCAST_KEYWORDS: Record<string, string[]> = {
+  nfl: ['nfl', 'redzone', 'red zone', 'nfl network', 'cbs', 'fox', 'nbc', 'espn'],
+  cfl: ['cfl', 'tsn'],
+  'college-football': ['ncaa', 'college football', 'sec network', 'big ten', 'acc network', 'espn', 'cbs', 'fox'],
+  nba: ['nba', 'nba tv', 'tnt', 'espn', 'abc'],
+  wnba: ['wnba', 'nba tv', 'espn'],
+  mlb: ['mlb', 'mlb network', 'yes network', 'fs1', 'fox', 'espn', 'tbs'],
+  nhl: ['nhl', 'nhl network', 'tnt', 'espn'],
+};
+
+const WRONG_SPORT_TERMS: Record<string, string[]> = {
+  football: [
+    'golf',
+    'cornhole',
+    'cricket',
+    'soccer',
+    'futbol',
+    'calcio',
+    'tennis',
+    'hockey',
+    'baseball',
+    'boxing',
+    'ufc',
+    'mma',
+    'racing',
+    'formula 1',
+    'f1',
+    'nascar',
+    'motogp',
+    'motorsport',
+    'poker',
+    'billiards',
+    'snooker',
+    'darts',
+    'rugby',
+    'volleyball',
+    'bowling',
+    'equestrian',
+    'cycling',
+    'surfing',
+    'pickleball',
+    'lacrosse',
+    'golazo',
+  ],
+  basketball: ['golf', 'cornhole', 'cricket', 'soccer', 'futbol', 'tennis', 'hockey', 'baseball', 'poker', 'darts', 'snooker', 'rugby', 'racing', 'nascar', 'f1'],
+  baseball: ['golf', 'cornhole', 'cricket', 'soccer', 'futbol', 'tennis', 'hockey', 'basketball', 'poker', 'darts', 'snooker', 'rugby', 'racing', 'nascar', 'f1'],
+  hockey: ['golf', 'cornhole', 'cricket', 'soccer', 'futbol', 'tennis', 'baseball', 'basketball', 'poker', 'darts', 'snooker', 'rugby', 'racing', 'nascar', 'f1'],
+  soccer: ['golf', 'cornhole', 'cricket', 'hockey', 'baseball', 'basketball', 'nfl', 'poker', 'darts', 'snooker', 'nascar', 'f1', 'bowling'],
 };
 
 function normalizeText(value: string): string {
@@ -36,6 +86,16 @@ function normalizeText(value: string): string {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasWholeTerm(haystack: string, rawTerm: string): boolean {
+  const term = normalizeText(rawTerm);
+  if (!term || !haystack) return false;
+  return new RegExp(`(?:^|\\s)${escapeRegExp(term)}(?:\\s|$)`).test(haystack);
 }
 
 function expandTeamTokens(name: string, shortName: string, abbr: string): string[] {
@@ -52,8 +112,33 @@ function expandTeamTokens(name: string, shortName: string, abbr: string): string
     }
   }
 
+  // Only keep distinctive words (>= 4 chars) and skip generic city/club modifiers
+  const GENERIC_TEAM_WORDS = new Set([
+    'club',
+    'united',
+    'city',
+    'sport',
+    'sports',
+    'state',
+    'new',
+    'san',
+    'los',
+    'las',
+    'bay',
+    'york',
+    'england',
+    'kansas',
+    'north',
+    'south',
+    'east',
+    'west',
+    'saint',
+    'real',
+    'athletic',
+    'inter',
+  ]);
   for (const word of normName.split(' ')) {
-    if (word.length >= 4 && word !== 'club' && word !== 'united' && word !== 'city' && word !== 'sport') {
+    if (word.length >= 4 && !GENERIC_TEAM_WORDS.has(word)) {
       tokens.add(word);
     }
   }
@@ -66,6 +151,11 @@ function isWebCompatibleUrl(url: string): boolean {
   return lower.includes('.m3u8') || lower.includes('.mp4') || lower.includes('hls');
 }
 
+// Require exact network name boundaries for broad US broadcast networks so e.g. "FOX News"
+// or "CBS News" or "FOX Weather" never matches an NFL/MLB/NBA game.
+const NON_SPORTS_NETWORK_NOISE =
+  /\b(news|weather|business|movies?|cinema|music|kids|shopping|comedy|drama|nature|history|travel|food|lifestyle|reality|religion|spanish\s+novelas|radio|classic\s+tv|game\s+show)\b/i;
+
 export function matchStreamsForGame(
   match: SportMatch,
   addonStreams: MatchedSportStream[],
@@ -74,32 +164,83 @@ export function matchStreamsForGame(
   const homeTerms = expandTeamTokens(match.home.name, match.home.shortName, match.home.abbreviation);
   const awayTerms = expandTeamTokens(match.away.name, match.away.shortName, match.away.abbreviation);
   const leagueNorm = normalizeText(match.leagueName);
-  const sportTerms = BROADCAST_KEYWORDS[match.sport] ?? ['sport'];
+  const leagueIdNorm = normalizeText(match.leagueId).replace(/\s+/g, '-');
+  const sportTerms =
+    LEAGUE_BROADCAST_KEYWORDS[leagueIdNorm] ??
+    LEAGUE_BROADCAST_KEYWORDS[leagueNorm] ??
+    BROADCAST_KEYWORDS[match.sport] ??
+    [];
+  const wrongSportTerms = WRONG_SPORT_TERMS[match.sport] ?? [];
 
   const m3uMatches: MatchedSportStream[] = [];
 
   for (const channel of channels) {
-    const haystack = normalizeText(`${channel.cleanName} ${channel.name} ${channel.groupTitle ?? ''}`);
+    // Match team/league/network strictly against the channel name — NOT groupTitle ("Sports"),
+    // which previously caused every iptv-org sports channel (cornhole, golf, soccer, etc.)
+    // to falsely match NFL/NBA/MLB matchups.
+    const nameText = normalizeText(`${channel.cleanName} ${channel.name}`);
+    const fullText = normalizeText(`${channel.cleanName} ${channel.name} ${channel.groupTitle ?? ''}`);
+    if (!nameText) continue;
+
     let score = 0;
 
-    const hitsHome = homeTerms.some((t) => haystack.includes(t));
-    const hitsAway = awayTerms.some((t) => haystack.includes(t));
+    const hitsHome = homeTerms.some((t) => hasWholeTerm(nameText, t));
+    const hitsAway = awayTerms.some((t) => hasWholeTerm(nameText, t));
     if (hitsHome && hitsAway) {
       score += 100;
     } else if (hitsHome || hitsAway) {
       score += 65;
     }
 
-    if (leagueNorm && haystack.includes(leagueNorm)) {
+    const hitsLeague = Boolean(leagueNorm && hasWholeTerm(nameText, leagueNorm));
+    if (hitsLeague) {
       score += 40;
     }
 
-    const sportHits = sportTerms.filter((kw) => haystack.includes(kw)).length;
-    if (sportHits > 0) {
-      score += Math.min(35, sportHits * 15);
+    // For pro football (NFL), don't let college networks (ACC Digital Network, SEC, etc.) match
+    const isProFootball = match.sport === 'football' && (leagueNorm === 'nfl' || leagueIdNorm === 'nfl');
+    const isCollegeChannel = isProFootball && /\b(acc|sec|big\s*ten|pac\s*12|ncaa|college)\b/i.test(nameText);
+
+    const isWrongSport =
+      !hitsHome &&
+      !hitsAway &&
+      !hitsLeague &&
+      (wrongSportTerms.some((kw) => hasWholeTerm(nameText, kw)) || isCollegeChannel);
+
+    const isNoiseNetwork =
+      !hitsHome &&
+      !hitsAway &&
+      !hitsLeague &&
+      NON_SPORTS_NETWORK_NOISE.test(`${channel.cleanName} ${channel.name} ${channel.groupTitle ?? ''}`);
+
+    const matchedSportTerms =
+      isWrongSport || isNoiseNetwork
+        ? []
+        : sportTerms.filter((kw) => hasWholeTerm(nameText, kw));
+
+    if (matchedSportTerms.length > 0) {
+      score += Math.min(35, matchedSportTerms.length * 15);
     }
 
-    if (score === 0) continue;
+    // On public FTA fallback channels, never emit generic/non-matching channels
+    if (channel.priority === 'fallback') {
+      if (!hitsHome && !hitsAway && !hitsLeague && matchedSportTerms.length === 0) {
+        continue;
+      }
+      if (isWrongSport || isNoiseNetwork) {
+        continue;
+      }
+    } else if (score === 0) {
+      // For user's BYO M3U playlist, still allow matching explicit team names inside groupTitle
+      const groupHitsBoth =
+        homeTerms.some((t) => hasWholeTerm(fullText, t)) &&
+        awayTerms.some((t) => hasWholeTerm(fullText, t));
+      if (groupHitsBoth) {
+        score += 100;
+      } else {
+        continue;
+      }
+    }
 
     // Priority tier bonus: BYO playlists outrank public fallback playlists
     const tierBonus = channel.priority === 'byo' ? 50 : 0;
@@ -112,13 +253,22 @@ export function matchStreamsForGame(
             ? 4
             : 0;
 
+    const subtitle =
+      hitsHome && hitsAway
+        ? `${match.home.shortName} vs ${match.away.shortName} · ${match.leagueName}`
+        : hitsHome || hitsAway
+          ? `Team channel · ${match.leagueName}`
+          : hitsLeague
+            ? `${match.leagueName} channel`
+            : `Possible broadcaster (${matchedSportTerms[0]?.toUpperCase() || match.leagueName}) · verify live feed`;
+
     m3uMatches.push({
       id: `m3u-${channel.id}`,
       sourceKind: channel.priority === 'byo' ? 'byo-m3u' : 'fallback-fta',
       sourceName: channel.priority === 'byo' ? 'Your M3U Playlist' : 'Public FTA Fallback',
       channelName: channel.name,
       cleanTitle: channel.cleanName,
-      subtitle: `${match.home.shortName} vs ${match.away.shortName} · ${match.leagueName}`,
+      subtitle,
       logo: channel.logo,
       url: channel.url,
       badges: channel.badges,
