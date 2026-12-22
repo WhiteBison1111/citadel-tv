@@ -4,6 +4,7 @@ import {
   SPORT_LEAGUES,
   buildXtreamM3uUrl,
   extractM3uHeaderEpgUrls,
+  isBlockedDrmOrDashStream,
   matchStreamsForGame,
   optimizeTitle,
   parseEspnMatchSummary,
@@ -801,6 +802,10 @@ sportsRoutes.post('/addon-stream', async (c) => {
       skippedNonPlayable++;
       continue;
     }
+    if (isBlockedDrmOrDashStream(s)) {
+      skippedNonPlayable++;
+      continue;
+    }
 
     const directUrl =
       typeof s.url === 'string' && /^https?:\/\//i.test(s.url)
@@ -923,14 +928,27 @@ sportsRoutes.post('/streams', async (c) => {
       const allCats = manifest?.catalogs ?? [];
 
       const relevantCats = allCats.filter(
-        (cat) => isSportsOrLiveCatalog(addon, cat) && catalogUsableForScan(cat),
+        (cat) =>
+          isSportsOrLiveCatalog(addon, cat) &&
+          !isReplayCatalog(cat) &&
+          catalogUsableForScan(cat),
       );
       if (relevantCats.length === 0 && addon.kind === 'sports') {
         relevantCats.push({ type: 'tv', id: 'live', name: 'Live TV' });
       }
       if (relevantCats.length === 0) return;
 
-      // Prioritize catalogs whose ID/name mentions the active sport or league
+      const hasWholeToken = (haystack: string, rawTerm: string): boolean => {
+        const clean = rawTerm.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!clean || !haystack) return false;
+        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(haystack);
+      };
+
+      const normMatchText = (raw: string): string =>
+        raw.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+
+      // Prioritize live catalogs whose ID/name mentions the active sport or league
       const sortedCats = [...relevantCats].sort((a, b) => {
         const aHit =
           `${a.id} ${a.name ?? ''}`.toLowerCase().includes(body.match.sport) ||
@@ -945,8 +963,14 @@ sportsRoutes.post('/streams', async (c) => {
         return bHit - aHit;
       });
 
-      const discoveredMetas: Array<{ meta: StremioMetaPreview; fallbackType: string; matchScore: number }> = [];
+      const discoveredMetas: Array<{
+        meta: StremioMetaPreview;
+        fallbackType: string;
+        matchScore: number;
+        hitBothTeams: boolean;
+      }> = [];
       let catalogsScanned = 0;
+      const isLiveOrScheduled = body.match.status !== 'final';
 
       for (const cat of sortedCats.slice(0, 4)) {
         const supportsSearch = cat.extra?.some((e) => e.name === 'search');
@@ -965,20 +989,33 @@ sportsRoutes.post('/streams', async (c) => {
         );
 
         for (const meta of metas) {
-          const text = `${meta.name} ${meta.description ?? ''}`.toLowerCase();
-          const hitHome = homeTokens.some((t) => text.includes(t));
-          const hitAway = awayTokens.some((t) => text.includes(t));
-          const hitLeague = leagueLower.length >= 3 && text.includes(leagueLower);
-          const hitNetwork = netKeywords.some((k) => text.includes(k));
+          const rawMetaText = `${meta.name} ${meta.description ?? ''} ${(meta.genres ?? []).join(' ')}`;
+          const isReplayMeta =
+            ADDON_REPLAY_TEXT_RE.test(rawMetaText) ||
+            isReplayCatalogText(rawMetaText) ||
+            /\bnflvideo\b|\bcondensed\s+game\b/i.test(rawMetaText);
+          if (isReplayMeta) continue;
+
+          const normText = normMatchText(rawMetaText);
+          const hitHome = homeTokens.some((t) => hasWholeToken(normText, t));
+          const hitAway = awayTokens.some((t) => hasWholeToken(normText, t));
+          const hitLeague = leagueLower.length >= 3 && hasWholeToken(normText, leagueLower);
+          const hitNetwork = netKeywords.some((k) => hasWholeToken(normText, k));
 
           let score = 0;
           if (hitHome && hitAway) score += 160;
           else if (hitHome || hitAway) score += 110;
-          else if (hitLeague) score += 80;
-          else if (hitNetwork && addon.kind === 'sports') score += 55;
+          else if (!isLiveOrScheduled && hitLeague) score += 80;
+          else if (hitLeague && hitNetwork) score += 70;
+          else if (hitNetwork && addon.kind === 'sports' && /\blive\b/i.test(meta.name)) score += 55;
 
           if (score > 0) {
-            discoveredMetas.push({ meta, fallbackType: cat.type, matchScore: score });
+            discoveredMetas.push({
+              meta,
+              fallbackType: cat.type,
+              matchScore: score,
+              hitBothTeams: hitHome && hitAway,
+            });
           }
         }
       }
@@ -986,9 +1023,10 @@ sportsRoutes.post('/streams', async (c) => {
       discoveredMetas.sort((a, b) => b.matchScore - a.matchScore);
       const topMetas = discoveredMetas.slice(0, 4);
       let addonMatchesCount = 0;
+      const seenStreamKeys = new Set<string>();
 
       await Promise.allSettled(
-        topMetas.map(async ({ meta, fallbackType, matchScore }) => {
+        topMetas.map(async ({ meta, fallbackType, matchScore, hitBothTeams }) => {
           const streamType = meta.type || fallbackType || 'tv';
           const streamRes = await fetch(
             addonResourceUrl(addon.manifestUrl, 'stream', streamType, meta.id),
@@ -997,20 +1035,44 @@ sportsRoutes.post('/streams', async (c) => {
           if (!streamRes.ok) return;
           const streamPayload = (await streamRes.json()) as { streams?: StremioStream[] };
           for (const [idx, s] of (streamPayload.streams ?? []).entries()) {
-            if (!s.url) continue;
-            addonMatchesCount++;
+            if (!s?.url || !/^https?:\/\//i.test(s.url)) continue;
+            if (isBlockedDrmOrDashStream(s)) continue;
+            const rawInfo = [s.name, s.title, s.description].filter(Boolean).join(' · ');
+            if (ADDON_NOT_A_STREAM_RE.test(rawInfo)) continue;
+            // Never mix replays, condensed games, highlights, or NFLVideo archives into live match channels
+            if (
+              ADDON_REPLAY_TEXT_RE.test(rawInfo) ||
+              /\bnflvideo\b|\bcondensed\s+game\b/i.test(rawInfo)
+            ) {
+              continue;
+            }
             const optimized = optimizeTitle(s.title || s.name || meta.name, optConfig);
+            const cleanTitle = optimized.cleanTitle || meta.name;
+            const dedupeKey = `${cleanTitle.toLowerCase()}|${optimized.extractedBadges.resolution ?? ''}|${s.url}`;
+            if (seenStreamKeys.has(dedupeKey)) continue;
+            seenStreamKeys.add(dedupeKey);
+
+            // Demote streams requiring unforwarded custom proxy headers below clean direct streams
+            const needsCustomHeaders = Boolean(
+              (s.behaviorHints as { proxyHeaders?: { request?: Record<string, string> } } | undefined)
+                ?.proxyHeaders?.request,
+            );
+            const subtitle = hitBothTeams
+              ? `${body.match.home.shortName} vs ${body.match.away.shortName}`
+              : optimizeTitle(meta.name, optConfig).cleanTitle || meta.name;
+
+            addonMatchesCount++;
             addonStreams.push({
               id: `addon-${addon.id}-${meta.id}-${idx}`,
               sourceKind: 'stremio-addon',
               sourceName: manifest?.name || addon.name,
               channelName: meta.name,
-              cleanTitle: optimized.cleanTitle || meta.name,
-              subtitle: `${body.match.home.shortName} vs ${body.match.away.shortName}`,
+              cleanTitle,
+              subtitle,
               logo: meta.poster,
               url: s.url,
               badges: optimized.extractedBadges,
-              score: matchScore,
+              score: needsCustomHeaders ? matchScore - 30 : matchScore,
               webCompatible: s.url.includes('.m3u8') || s.url.includes('.mp4') || s.url.includes('hls'),
             });
           }
@@ -1027,7 +1089,15 @@ sportsRoutes.post('/streams', async (c) => {
   );
 
   // Adapter 2: BYO M3U/Xtream channels + Health-checked Public FTA Fallback channels from D1
-  const channels: M3UChannel[] = [...(body.byoChannels ?? [])];
+  const channels: M3UChannel[] = (body.byoChannels ?? []).filter(
+    (ch) =>
+      !isBlockedDrmOrDashStream({
+        url: ch.url,
+        name: ch.name,
+        title: ch.cleanName,
+        description: ch.groupTitle,
+      }),
+  );
 
   if (body.includeFallback !== false && c.env.DB) {
     // Build targeted LIKE filters so we scan relevant channels across the ENTIRE D1 table
@@ -1072,6 +1142,16 @@ sportsRoutes.post('/streams', async (c) => {
     }>();
 
     for (const r of rows.results ?? []) {
+      if (
+        isBlockedDrmOrDashStream({
+          url: r.url,
+          name: r.name,
+          title: r.clean_name,
+          description: r.group_title ?? undefined,
+        })
+      ) {
+        continue;
+      }
       channels.push({
         id: r.id,
         sourceId: r.source_id,
