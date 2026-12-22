@@ -188,6 +188,8 @@ export const SettingsPage: React.FC = () => {
   const [addonUrl, setAddonUrl] = useState('');
   const [addonKind, setAddonKind] = useState<InstalledAddon['kind']>('stremio');
   const [addonMsg, setAddonMsg] = useState<string | null>(null);
+  const [addonTestMsg, setAddonTestMsg] = useState<string | null>(null);
+  const [addonTestBusy, setAddonTestBusy] = useState(false);
 
   // Recommended sports add-ons served by the Worker (falls back to shared defaults)
   const [recommendedSportsAddons, setRecommendedSportsAddons] =
@@ -302,6 +304,34 @@ export const SettingsPage: React.FC = () => {
       ...titleOptimizer,
       removeWords: titleOptimizer.removeWords.filter((w) => w !== word),
     });
+  };
+
+  const handleTestAddonManifest = async () => {
+    const url = addonUrl.trim();
+    if (!url) {
+      setAddonTestMsg('Enter a manifest URL first.');
+      return;
+    }
+    setAddonTestBusy(true);
+    setAddonTestMsg('Fetching manifest...');
+    try {
+      const manifest = await fetchAddonManifest(url);
+      const catalogs = Array.isArray(manifest.catalogs)
+        ? manifest.catalogs.map((c) => `${c.type}:${c.id}`).join(', ')
+        : '';
+      const resources = Array.isArray(manifest.resources)
+        ? manifest.resources
+            .map((r) => (typeof r === 'string' ? r : r.name))
+            .join(', ')
+        : '';
+      setAddonTestMsg(
+        `OK — ${manifest.name ?? 'Unnamed'} v${manifest.version ?? '?'} · resources: ${resources || 'none'} · catalogs: ${catalogs || 'none'}`,
+      );
+    } catch (err) {
+      setAddonTestMsg(`Failed: ${err instanceof Error ? err.message : 'unknown error'}`);
+    } finally {
+      setAddonTestBusy(false);
+    }
   };
 
   const handleInstallAddon = async (e: React.FormEvent) => {
@@ -3130,6 +3160,15 @@ export const SettingsPage: React.FC = () => {
                   <option value="sports">Sports Addon</option>
                 </select>
                 <button
+                  type="button"
+                  data-focusable="true"
+                  disabled={addonTestBusy}
+                  onClick={() => void handleTestAddonManifest()}
+                  className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-60"
+                >
+                  {addonTestBusy ? 'Testing...' : 'Test URL'}
+                </button>
+                <button
                   type="submit"
                   data-focusable="true"
                   className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-black"
@@ -3137,6 +3176,9 @@ export const SettingsPage: React.FC = () => {
                   Install
                 </button>
               </form>
+              {addonTestMsg && (
+                <div className="text-xs text-zinc-300 break-words">{addonTestMsg}</div>
+              )}
               {addonMsg && <div className="text-xs text-emerald-300">{addonMsg}</div>}
 
               {recommendedSportsAddons.length > 0 && (

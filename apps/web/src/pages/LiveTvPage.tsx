@@ -22,6 +22,7 @@ import {
   KIDS_LIVE_CHANNEL_RE,
   PUBLIC_IPTV_PRESETS,
   buildXtreamEpgUrl,
+  isBlockedDrmOrDashStream,
   type EpgProgram,
   type M3UChannel,
   type PublicIptvPreset,
@@ -373,6 +374,18 @@ export const LiveTvPage: React.FC = () => {
       }
       base = merged;
     }
+
+    // Drop DASH-only / ClearKey-DRM / player-locked streams from all sources (including
+    // previously stored channels parsed before this filter existed).
+    base = base.filter(
+      (ch) =>
+        !isBlockedDrmOrDashStream({
+          url: ch.url,
+          name: ch.name,
+          title: ch.cleanName,
+          description: ch.groupTitle,
+        }),
+    );
 
     if (isKidsMode) {
       return base.filter((ch) => {

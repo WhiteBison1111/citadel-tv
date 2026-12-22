@@ -5,6 +5,7 @@ import {
   buildXtreamPlayerApiUrl,
   buildXtreamSeriesStreamUrl,
   buildXtreamVodStreamUrl,
+  isBlockedDrmOrDashStream,
   optimizeTitle,
   parseM3U,
   parseXmltvEpg,
@@ -611,8 +612,14 @@ liveTvRoutes.get('/public/presets', async (c) => {
 function extractM3uEpgUrl(m3uText: string): string | undefined {
   const head = m3uText.split(/\r?\n/).slice(0, 5).join('\n');
   const match = head.match(/(?:x-tvg-url|url-tvg)="([^"]+)"/i) ?? head.match(/(?:x-tvg-url|url-tvg)=([^,\s]+)/i);
-  const candidate = match?.[1]?.trim();
-  return candidate && isSafeExternalUrl(candidate) ? candidate : undefined;
+  const raw = match?.[1]?.trim();
+  if (!raw) return undefined;
+  // Some playlists advertise several comma/space-separated XMLTV URLs; only the first is used.
+  const first = raw
+    .split(/[,\s]+/)
+    .map((u) => u.trim())
+    .find((u) => u.length > 0 && isSafeExternalUrl(u));
+  return first;
 }
 
 const PUBLIC_D1_GUIDE_URL = 'https://epg.kanya.io/us/guide.xml.gz';
@@ -638,30 +645,40 @@ async function loadPublicPresetChannels(
          LIMIT 250`,
       ).all<D1ChannelRow>();
       const rows = Array.isArray(res.results) ? res.results : [];
-      const channels: M3UChannel[] = rows.map((r) => {
-        let badges: M3UChannel['badges'] = {};
-        if (r.badges_json) {
-          try {
-            badges = JSON.parse(r.badges_json) as M3UChannel['badges'];
-          } catch {
-            badges = {};
+      const channels: M3UChannel[] = rows
+        .map((r) => {
+          let badges: M3UChannel['badges'] = {};
+          if (r.badges_json) {
+            try {
+              badges = JSON.parse(r.badges_json) as M3UChannel['badges'];
+            } catch {
+              badges = {};
+            }
           }
-        }
-        return {
-          id: r.id,
-          sourceId: r.source_id || 'verified-fta',
-          priority: 'fallback',
-          name: r.name,
-          cleanName: r.clean_name || r.name,
-          logo: r.logo ?? undefined,
-          groupTitle: r.group_title ? `FTA · ${r.group_title}` : 'Verified Free TV',
-          tvgId: r.tvg_id ?? undefined,
-          url: r.url,
-          badges,
-          isHealthy: Boolean(r.is_healthy),
-          latencyMs: r.latency_ms ?? undefined,
-        };
-      });
+          return {
+            id: r.id,
+            sourceId: r.source_id || 'verified-fta',
+            priority: 'fallback' as const,
+            name: r.name,
+            cleanName: r.clean_name || r.name,
+            logo: r.logo ?? undefined,
+            groupTitle: r.group_title ? `FTA · ${r.group_title}` : 'Verified Free TV',
+            tvgId: r.tvg_id ?? undefined,
+            url: r.url,
+            badges,
+            isHealthy: Boolean(r.is_healthy),
+            latencyMs: r.latency_ms ?? undefined,
+          };
+        })
+        .filter(
+          (ch) =>
+            !isBlockedDrmOrDashStream({
+              url: ch.url,
+              name: ch.name,
+              title: ch.cleanName,
+              description: ch.groupTitle,
+            }),
+        );
       return { channels, epgUrl: preset.epgUrl ?? PUBLIC_D1_GUIDE_URL };
     } catch (err) {
       return {
@@ -671,57 +688,84 @@ async function loadPublicPresetChannels(
     }
   }
 
-  const cacheKey = `livetv:public:v3:${preset.id}:${quickHash(preset.url)}`;
+  const primaryUrl = preset.url;
+  const candidateUrls = [
+    primaryUrl,
+    ...(Array.isArray(preset.fallbackUrls) ? preset.fallbackUrls : []),
+  ]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter((u, i, arr) => Boolean(u) && arr.indexOf(u) === i);
+
+  // Cache under the primary URL so fallback swaps invalidate naturally. Bump the
+  // version when the parsed channel set changes (v4 drops ClearKey/DASH listings).
+  const cacheKey = `livetv:public:v4:${preset.id}:${quickHash(primaryUrl)}`;
   const cached = await getCachedJson<{ channels: M3UChannel[]; epgUrl?: string }>(env, cacheKey);
   if (cached && Array.isArray(cached.channels) && cached.channels.length > 0) {
     return { channels: cached.channels, epgUrl: cached.epgUrl ?? preset.epgUrl };
   }
 
-  if (!isSafeExternalUrl(preset.url)) {
-    return { channels: [], error: `Blocked URL for ${preset.id}` };
+  const errors: string[] = [];
+  for (const candidateUrl of candidateUrls) {
+    if (!isSafeExternalUrl(candidateUrl)) {
+      errors.push(`Blocked URL for ${preset.id}`);
+      continue;
+    }
+    try {
+      const res = await fetch(candidateUrl, {
+        headers: {
+          'User-Agent': 'CitadelTV/1.0 (+PublicIPTV)',
+          Accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        errors.push(`${preset.name}: HTTP ${res.status}`);
+        continue;
+      }
+      const text = await res.text();
+      const rawParsed = parseM3U(text, preset.id, 'fallback', DEFAULT_TITLE_OPTIMIZER_CONFIG);
+      const epgUrl = extractM3uEpgUrl(text) ?? preset.epgUrl;
+
+      const keywords = Array.isArray(preset.includeKeywords)
+        ? preset.includeKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean)
+        : [];
+      const filtered =
+        keywords.length > 0
+          ? rawParsed.filter((ch) => {
+              const haystack = `${ch.name} ${ch.groupTitle ?? ''} ${ch.tvgId ?? ''}`.toLowerCase();
+              return keywords.some((keyword) => haystack.includes(keyword));
+            })
+          : rawParsed;
+
+      // Prefer HLS (.m3u8) streams with logos for best web/iOS/desktop compatibility
+      const ranked = [...filtered].sort((a, b) => {
+        const aScore = (a.logo ? 2 : 0) + (/\.m3u8(\?|$)/i.test(a.url) ? 3 : 0);
+        const bScore = (b.logo ? 2 : 0) + (/\.m3u8(\?|$)/i.test(b.url) ? 3 : 0);
+        return bScore - aScore;
+      });
+
+      const trimmed = ranked.slice(0, MAX_PUBLIC_CHANNELS_PER_PRESET).map((ch) => ({
+        ...ch,
+        sourceId: preset.id,
+        priority: 'fallback' as const,
+        groupTitle: ch.groupTitle
+          ? `${preset.shortName} · ${ch.groupTitle}`
+          : preset.name,
+      }));
+
+      if (trimmed.length > 0) {
+        await setCachedJson(env, cacheKey, { channels: trimmed, epgUrl }, 1800);
+        return { channels: trimmed, epgUrl };
+      }
+      errors.push(`${preset.name}: playlist had no channels`);
+    } catch (err) {
+      errors.push(
+        `${preset.name}: ${err instanceof Error ? err.message : 'fetch failed'}`,
+      );
+    }
   }
 
-  try {
-    const res = await fetch(preset.url, {
-      headers: {
-        'User-Agent': 'CitadelTV/1.0 (+PublicIPTV)',
-        Accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
-      },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) {
-      return { channels: [], error: `${preset.name}: HTTP ${res.status}` };
-    }
-    const text = await res.text();
-    const rawParsed = parseM3U(text, preset.id, 'fallback', DEFAULT_TITLE_OPTIMIZER_CONFIG);
-    const epgUrl = extractM3uEpgUrl(text) ?? preset.epgUrl;
-
-    // Prefer HLS (.m3u8) streams with logos for best web/iOS/desktop compatibility
-    const ranked = [...rawParsed].sort((a, b) => {
-      const aScore = (a.logo ? 2 : 0) + (/\.m3u8(\?|$)/i.test(a.url) ? 3 : 0);
-      const bScore = (b.logo ? 2 : 0) + (/\.m3u8(\?|$)/i.test(b.url) ? 3 : 0);
-      return bScore - aScore;
-    });
-
-    const trimmed = ranked.slice(0, MAX_PUBLIC_CHANNELS_PER_PRESET).map((ch) => ({
-      ...ch,
-      sourceId: preset.id,
-      priority: 'fallback' as const,
-      groupTitle: ch.groupTitle
-        ? `${preset.shortName} · ${ch.groupTitle}`
-        : preset.name,
-    }));
-
-    if (trimmed.length > 0) {
-      await setCachedJson(env, cacheKey, { channels: trimmed, epgUrl }, 1800);
-    }
-    return { channels: trimmed, epgUrl };
-  } catch (err) {
-    return {
-      channels: [],
-      error: `${preset.name}: ${err instanceof Error ? err.message : 'fetch failed'}`,
-    };
-  }
+  return { channels: [], error: errors[0] ?? `${preset.name}: no channels` };
 }
 
 liveTvRoutes.get('/public/channels', async (c) => {

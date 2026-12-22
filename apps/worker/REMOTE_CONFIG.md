@@ -67,6 +67,15 @@ health-checked D1 channels; `url` may be empty). The web Live TV tab renders
 whatever presets this endpoint returns and falls back to the shared defaults if
 the Worker is unreachable.
 
+Optional `m3u` fields:
+
+- `fallbackUrls`: array of alternate playlist URLs tried in order when `url`
+  returns an error, times out, or yields no channels (health-check fallback).
+- `epgUrl`: XMLTV guide URL used when the playlist header has no guide URL.
+- `includeKeywords`: array of case-insensitive keywords; when present only
+  channels whose name, group title, or tvg-id contain one are kept (used by
+  `free-tv-sports` to extract sports channels from the Free-TV playlist).
+
 ## Updating
 
 Use the Cloudflare KV dashboard for the `CACHE` namespace, or Wrangler:

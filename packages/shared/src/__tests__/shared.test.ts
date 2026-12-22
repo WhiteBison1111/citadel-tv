@@ -15,6 +15,7 @@ import {
   extractM3uHeaderEpgUrls,
   formatMediaTypeLabel,
   getGenreCategoryById,
+  isBlockedDrmOrDashStream,
   isBrowserAudioSafe,
   matchFaceDescriptorsToCast,
   matchGenreCategories,
@@ -79,6 +80,28 @@ https://stream.example.com/sky/live.m3u8`;
     expect(channels[0].badges.fps).toBe('60 fps');
     expect(channels[0].priority).toBe('byo');
     expect(channels[1].cleanName).toBe('Sky Sports Premier League');
+  });
+
+  it('drops ClearKey/DASH/player-locked entries from M3U playlists', () => {
+    const sample = `#EXTM3U
+#EXTINF:-1 group-title="Sports",Good Sports HD
+https://stream.example.com/good/index.m3u8
+#EXTINF:-1 group-title="Sports",ClearKey Sports DASH
+#KODIPROP:inputstream.adaptive.license_type=clearkey
+#KODIPROP:inputstream.adaptive.license_key=abc:def
+https://stream.example.com/ck/index.m3u8
+#EXTINF:-1 group-title="Sports",ERT Sports 1
+https://stream.example.com/ert-sports.mpd
+#EXTINF:-1 group-title="Sports",1080p ClearKey DASH Plays only in Nebula Player
+https://stream.example.com/nebula/index.m3u8
+#EXTINF:-1 group-title="Sports",Normal DASH-free Sports
+https://stream.example.com/normal/index.m3u8`;
+
+    const channels = parseM3U(sample, 'my-pl', 'byo');
+    expect(channels.map((c) => c.cleanName)).toEqual(['Good Sports', 'Normal DASH-free Sports']);
+    expect(isBlockedDrmOrDashStream({ url: 'https://x.test/a.mpd' })).toBe(true);
+    expect(isBlockedDrmOrDashStream({ url: 'https://x.test/a.m3u8', title: '1080p ClearKey DASH' })).toBe(true);
+    expect(isBlockedDrmOrDashStream({ url: 'https://x.test/a.m3u8', title: 'SD Sports' })).toBe(false);
   });
 
   it('builds valid Xtream Codes M3U URL', () => {

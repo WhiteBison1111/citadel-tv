@@ -4,6 +4,7 @@ import {
   detectAudioTag,
   detectStreamLanguages,
   extractFileSize,
+  isBlockedDrmOrDashStream,
   normalizeManifestUrl,
   optimizeTitle,
   type DebridProvider,
@@ -231,7 +232,9 @@ addonRoutes.post('/addons/streams', async (c) => {
       if (!res.ok) return [] as ResolvedStream[];
       const payload = (await res.json()) as { streams?: StremioStream[] };
 
-      return (payload.streams ?? []).map((stream, index): ResolvedStream => {
+      return (payload.streams ?? [])
+        .filter((stream) => !isBlockedDrmOrDashStream(stream))
+        .map((stream, index): ResolvedStream => {
         const raw = [stream.name, stream.title, stream.description].filter(Boolean).join(' · ') || 'Stream';
         const optimized = optimizeTitle(stream.title ?? stream.name ?? raw, optConfig);
         const fullText = `${raw} ${stream.behaviorHints?.filename ?? ''} ${stream.url ?? ''}`;

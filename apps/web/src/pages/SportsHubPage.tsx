@@ -7,6 +7,7 @@ import {
   findSportLeagueByKey,
   getSportCategory,
   sportLeagueKey,
+  type M3UChannel,
   type MatchedSportStream,
   type ScannedSportsAddonSummary,
   type SportKey,
@@ -17,6 +18,7 @@ import {
   type SportsAddonPreset,
   type StremioMetaPreview,
   type StremioVideoEpisode,
+  isBlockedDrmOrDashStream,
 } from '@normandy/shared';
 import { useAppStore, type ReplaySportSortMode } from '../store/useAppStore';
 import {
@@ -28,6 +30,7 @@ import {
   fetchAddonManifest,
   fetchAddonMeta,
   fetchMatchedSportStreams,
+  fetchPublicLiveTvChannels,
   fetchRecommendedSportsAddons,
   fetchSportMatchSummary,
   fetchSportsAddonCatalogs,
@@ -171,6 +174,8 @@ export const SportsHubPage: React.FC = () => {
     replaySportSort,
     toggleFavoriteReplaySport,
     setReplaySportSort,
+    includePublicLiveTv,
+    enabledPublicLivePresets,
   } = useAppStore();
 
   const [viewMode, setViewMode] = useState<SportsViewMode>('scoreboard');
@@ -206,6 +211,9 @@ export const SportsHubPage: React.FC = () => {
   const [addonSearch, setAddonSearch] = useState('');
   const [replaySearch, setReplaySearch] = useState('');
   const [loadingAddonCatalogs, setLoadingAddonCatalogs] = useState(false);
+  const [iptvSportsChannels, setIptvSportsChannels] = useState<M3UChannel[]>([]);
+  const [loadingIptvSports, setLoadingIptvSports] = useState(false);
+  const [iptvSportsError, setIptvSportsError] = useState<string | null>(null);
   const [resolvingAddonItemId, setResolvingAddonItemId] = useState<string | null>(null);
   const [addonStreamNotice, setAddonStreamNotice] = useState<string | null>(null);
   const [selectedAddonCollection, setSelectedAddonCollection] = useState<{
@@ -423,6 +431,45 @@ export const SportsHubPage: React.FC = () => {
       setLoadingAddonCatalogs(false);
     }
   };
+
+  const loadIptvSportsChannels = async (presetIds: string[] = enabledPublicLivePresets) => {
+    if (!includePublicLiveTv || presetIds.length === 0) {
+      setIptvSportsChannels([]);
+      setIptvSportsError(null);
+      return;
+    }
+    setLoadingIptvSports(true);
+    setIptvSportsError(null);
+    try {
+      const res = await fetchPublicLiveTvChannels(presetIds);
+      setIptvSportsChannels(
+        res.channels.filter(
+          (ch) =>
+            !isBlockedDrmOrDashStream({
+              url: ch.url,
+              name: ch.name,
+              title: ch.cleanName,
+              description: ch.groupTitle,
+            }),
+        ),
+      );
+      if (res.channels.length === 0 && res.errors.length > 0) {
+        setIptvSportsError(res.errors[0]);
+      }
+    } catch (err) {
+      setIptvSportsError(
+        err instanceof Error ? err.message : 'Could not load IPTV sports channels',
+      );
+    } finally {
+      setLoadingIptvSports(false);
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode !== 'addons') return;
+    if (iptvSportsChannels.length > 0 || loadingIptvSports) return;
+    void loadIptvSportsChannels();
+  }, [viewMode, includePublicLiveTv, enabledPublicLivePresets.join(',')]);
 
   const handleQuickInstallSportsPreset = async (preset: SportsAddonPreset) => {
     setInstallingPresetId(preset.id);
@@ -1109,8 +1156,121 @@ export const SportsHubPage: React.FC = () => {
               {presetNotice && <div className="mt-3 text-[11px] text-emerald-300">{presetNotice}</div>}
             </div>
           ) : (
-            activeAddonGroups.map((group) => {
-              const isReplayGroup = Boolean(group.isReplay);
+            <>
+              {viewMode === 'addons' && (loadingIptvSports || iptvSportsChannels.length > 0 || iptvSportsError) && (
+                <section className="tv-panel rounded-3xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-bold text-white">IPTV Sports Channels</h2>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-200">
+                          <Tv className="h-2.5 w-2.5" /> Public IPTV
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        {loadingIptvSports
+                          ? 'Loading public IPTV sports channels...'
+                          : `${iptvSportsChannels.length} channel(s) from your enabled Live TV presets`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={loadingIptvSports}
+                      onClick={() => void loadIptvSportsChannels()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-60"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loadingIptvSports ? 'animate-spin' : ''}`} />
+                      <span>Reload</span>
+                    </button>
+                  </div>
+                  {iptvSportsError && (
+                    <div className="text-[11px] text-amber-300">{iptvSportsError}</div>
+                  )}
+                  {loadingIptvSports && iptvSportsChannels.length === 0 ? (
+                    <div className="flex items-center justify-center py-8">
+                      <Loader2 className="h-6 w-6 animate-spin text-zinc-300" />
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                      {iptvSportsChannels.slice(0, 120).map((ch) => (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => {
+                            void stopActivePlayer();
+                            setModalOpen(false);
+                            startPlayback({
+                              mediaId: `iptv-sport-${ch.id}`,
+                              mediaType: 'sports',
+                              title: ch.cleanName || ch.name,
+                              poster: ch.logo,
+                              currentStream: {
+                                id: ch.id,
+                                addonId: ch.sourceId || 'iptv-sports',
+                                addonName: 'Public IPTV Sports',
+                                rawTitle: ch.name,
+                                cleanTitle: ch.cleanName || ch.name,
+                                subtitle: ch.groupTitle,
+                                url: ch.url,
+                                badges: ch.badges,
+                                webCompatible: /\.m3u8(\?|$)/i.test(ch.url),
+                              },
+                              versions: [
+                                {
+                                  id: ch.id,
+                                  addonId: ch.sourceId || 'iptv-sports',
+                                  addonName: 'Public IPTV Sports',
+                                  rawTitle: ch.name,
+                                  cleanTitle: ch.cleanName || ch.name,
+                                  subtitle: ch.groupTitle,
+                                  url: ch.url,
+                                  badges: ch.badges,
+                                  webCompatible: /\.m3u8(\?|$)/i.test(ch.url),
+                                },
+                              ],
+                              cast: [],
+                              initialPositionSec: 0,
+                              isLive: true,
+                            });
+                          }}
+                          className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/70 text-left transition hover:border-sky-300/50 hover:bg-white/5"
+                        >
+                          <div className="relative aspect-video w-full overflow-hidden bg-zinc-900">
+                            {ch.logo ? (
+                              <img
+                                src={ch.logo}
+                                alt={ch.name}
+                                className="h-full w-full object-contain p-3 transition duration-300 group-hover:scale-105"
+                              />
+                            ) : (
+                              <div className="flex h-full items-center justify-center text-zinc-600">
+                                <Tv className="h-6 w-6" />
+                              </div>
+                            )}
+                            <span className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full accent-bg shadow">
+                              <Play className="h-3 w-3 fill-current" />
+                            </span>
+                          </div>
+                          <div className="p-2.5">
+                            <div className="truncate text-xs font-semibold text-white">
+                              {ch.cleanName || ch.name}
+                            </div>
+                            {ch.groupTitle && (
+                              <div className="mt-0.5 truncate text-[10px] text-zinc-400">
+                                {ch.groupTitle}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+              {activeAddonGroups.map((group) => {
+                const isReplayGroup = Boolean(group.isReplay);
               const collections = isReplayGroup
                 ? group.items.filter(
                     (item) =>
@@ -1315,7 +1475,8 @@ export const SportsHubPage: React.FC = () => {
                   )}
                 </section>
               );
-            })
+            })}
+            </>
           )}
         </div>
       ) : (

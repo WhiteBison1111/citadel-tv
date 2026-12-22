@@ -1030,6 +1030,16 @@ describe('Vision LLM X-Ray & Sports Dual-Adapter Endpoints', () => {
                 title: 'Full Match · 720p',
                 url: 'https://cdn.example/master.m3u8?token=abc',
               },
+              {
+                name: '1080p ClearKey DASH',
+                title: 'Plays only in Nebula Player',
+                url: 'https://cdn.example/clearkey.m3u8',
+              },
+              {
+                name: 'DASH Stream',
+                title: '1080p',
+                url: 'https://cdn.example/manifest.mpd',
+              },
             ],
           }),
           { status: 200 },

@@ -50,6 +50,7 @@ function parsePublicIptvPreset(value: unknown): PublicIptvPreset | null {
     return null;
   }
   if (value.kind === 'd1-verified') {
+    const epgUrl = typeof value.epgUrl === 'string' ? value.epgUrl.trim() : '';
     return {
       id: value.id.trim(),
       name: value.name.trim(),
@@ -58,10 +59,22 @@ function parsePublicIptvPreset(value: unknown): PublicIptvPreset | null {
       description: value.description.trim(),
       url: typeof value.url === 'string' ? value.url.trim() : '',
       kind: 'd1-verified',
+      ...(isHttpUrl(epgUrl) ? { epgUrl } : {}),
     };
   }
   if (value.kind === 'm3u') {
     if (!isHttpUrl(value.url)) return null;
+    const fallbackUrls = Array.isArray(value.fallbackUrls)
+      ? value.fallbackUrls
+          .map((u) => (typeof u === 'string' ? u.trim() : ''))
+          .filter((u): u is string => isHttpUrl(u))
+      : [];
+    const epgUrl = typeof value.epgUrl === 'string' ? value.epgUrl.trim() : '';
+    const includeKeywords = Array.isArray(value.includeKeywords)
+      ? value.includeKeywords
+          .map((k) => (typeof k === 'string' ? k.trim() : ''))
+          .filter((k): k is string => k.length > 0)
+      : [];
     return {
       id: value.id.trim(),
       name: value.name.trim(),
@@ -70,6 +83,9 @@ function parsePublicIptvPreset(value: unknown): PublicIptvPreset | null {
       description: value.description.trim(),
       url: value.url.trim(),
       kind: 'm3u',
+      ...(isHttpUrl(epgUrl) ? { epgUrl } : {}),
+      ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
+      ...(includeKeywords.length > 0 ? { includeKeywords } : {}),
     };
   }
   return null;

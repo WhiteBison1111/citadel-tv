@@ -1,4 +1,5 @@
 import { DEFAULT_TITLE_OPTIMIZER_CONFIG, optimizeTitle } from './titleOptimizer.js';
+import { isBlockedDrmOrDashStream, isDrmDirectiveLine } from './streamFilters.js';
 import type { M3UChannel, TitleOptimizerConfig } from './types.js';
 
 function extractAttr(line: string, attr: string): string | undefined {
@@ -120,6 +121,7 @@ export function parseM3U(
     catchupDays?: number;
     catchupSource?: string;
   } | null = null;
+  let drmDirective = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -147,15 +149,29 @@ export function parseM3U(
             : undefined,
         catchupSource: extractAttr(line, 'catchup-source'),
       };
+      drmDirective = false;
       continue;
     }
 
     if (line.startsWith('#')) {
+      if (currentMeta && isDrmDirectiveLine(line)) drmDirective = true;
       continue;
     }
 
     if (/^https?:\/\//i.test(line)) {
       const rawName = currentMeta?.name ?? 'Live Stream';
+      if (
+        drmDirective ||
+        isBlockedDrmOrDashStream({
+          url: line,
+          name: rawName,
+          description: currentMeta?.groupTitle,
+        })
+      ) {
+        currentMeta = null;
+        drmDirective = false;
+        continue;
+      }
       const optimized = optimizeTitle(rawName, optimizerConfig);
       channels.push({
         id: `${sourceId}-${channels.length + 1}`,

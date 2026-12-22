@@ -126,6 +126,128 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(channelsData.channels[0]?.cleanName).toBe('Override Sports');
   });
 
+  it('falls back to fallbackUrls when a public IPTV preset primary URL fails', async () => {
+    const requested: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        if (url === 'https://example.com/primary.m3u') {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (url === 'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8') {
+          return new Response(
+            '#EXTM3U\n#EXTINF:-1 group-title="Sports",Fallback Sports\nhttps://example.com/fb.m3u8\n',
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+    const kv = new Map<string, string>();
+    const env = {
+      CACHE: {
+        get: async (key: string) => kv.get(key) ?? null,
+        put: async (key: string, value: string) => {
+          kv.set(key, value);
+        },
+      },
+    } as unknown as WorkerEnv;
+
+    const res = await app.request(
+      'http://localhost/api/livetv/public/channels?preset=world-iptv',
+      {},
+      env,
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      channels: Array<{ cleanName: string }>;
+      loadedPresets: string[];
+      errors: string[];
+    };
+    expect(data.loadedPresets).toEqual(['world-iptv']);
+    expect(data.channels[0]?.cleanName).toBe('Fallback Sports');
+    expect(requested).toContain(
+      'https://raw.githubusercontent.com/Romaxa55/world_ip_tv/master/output/index.m3u',
+    );
+    expect(requested).toContain(
+      'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
+    );
+  });
+
+  it('exposes the working sports presets and filters Free-TV sports channels', async () => {
+    const res = await app.request('http://localhost/api/livetv/public/presets', {}, {});
+    const data = (await res.json()) as {
+      presets: Array<{
+        id: string;
+        url: string;
+        epgUrl?: string;
+        fallbackUrls?: string[];
+        includeKeywords?: string[];
+      }>;
+    };
+    const worldIptv = data.presets.find((p) => p.id === 'world-iptv');
+    expect(worldIptv?.url).toBe(
+      'https://raw.githubusercontent.com/Romaxa55/world_ip_tv/master/output/index.m3u',
+    );
+    expect(worldIptv?.fallbackUrls?.length).toBeGreaterThanOrEqual(2);
+    const freeTvSports = data.presets.find((p) => p.id === 'free-tv-sports');
+    expect(freeTvSports?.url).toContain('Free-TV/IPTV');
+    expect(freeTvSports?.includeKeywords).toContain('sport');
+    expect(freeTvSports?.fallbackUrls).toContain(
+      'https://iptv-org.github.io/iptv/categories/sports.m3u',
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          [
+            '#EXTM3U',
+            '#EXTINF:-1 group-title="Italy",Rai Sport',
+            'https://example.com/rai-sport.m3u8',
+            '#EXTINF:-1 group-title="Italy",Rai 1',
+            'https://example.com/rai1.m3u8',
+            '#EXTINF:-1 group-title="Greece",ERT Sports 1',
+            'https://example.com/ert-sports.mpd',
+            '#EXTINF:-1 group-title="UK",1080p ClearKey DASH Plays only in Nebula Player',
+            'https://example.com/nebula-sports.m3u8',
+            '#EXTINF:-1 group-title="UK",BT Sport HD',
+            'https://example.com/bt-sport.m3u8',
+          ].join('\n'),
+          { status: 200 },
+        ),
+      ),
+    );
+    const kv = new Map<string, string>();
+    const env = {
+      CACHE: {
+        get: async (key: string) => kv.get(key) ?? null,
+        put: async (key: string, value: string) => {
+          kv.set(key, value);
+        },
+      },
+    } as unknown as WorkerEnv;
+    const channelsRes = await app.request(
+      'http://localhost/api/livetv/public/channels?preset=free-tv-sports',
+      {},
+      env,
+    );
+    expect(channelsRes.status).toBe(200);
+    const channelsData = (await channelsRes.json()) as {
+      channels: Array<{ cleanName: string }>;
+      loadedPresets: string[];
+    };
+    expect(channelsData.loadedPresets).toEqual(['free-tv-sports']);
+    const names = channelsData.channels.map((c) => c.cleanName);
+    expect(names).toContain('Rai Sport');
+    expect(names).toContain('BT Sport');
+    expect(names).not.toContain('Rai 1');
+    expect(names).not.toContain('ERT Sports 1');
+    expect(names.some((n) => /clearkey|nebula/i.test(n))).toBe(false);
+  });
+
   it('resolves TMDB streaming service shelves from watch providers', async () => {
     vi.stubGlobal(
       'fetch',

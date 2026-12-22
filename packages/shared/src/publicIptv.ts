@@ -8,6 +8,10 @@ export interface PublicIptvPreset {
   kind: 'm3u' | 'd1-verified';
   /** Default XMLTV guide URL for this preset (also auto-detected from the M3U header). */
   epgUrl?: string;
+  /** Alternate M3U URLs tried in order when `url` fails or returns no channels. */
+  fallbackUrls?: string[];
+  /** Optional case-insensitive keywords; when set, only channels whose name/group/tvg-id match are kept. */
+  includeKeywords?: string[];
 }
 
 const IPTV_ORG_US_EPG = 'https://epg.kanya.io/us/guide.xml.gz';
@@ -103,13 +107,55 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     kind: 'm3u',
   },
   {
+    id: 'free-tv-sports',
+    name: 'Free-TV Sports',
+    shortName: 'Free-TV Sports',
+    category: 'Sports',
+    description:
+      'Sports channels (Rai Sport, Sportitalia, M4 Sport, ERT Sports, CBC Sport, Eurosport & more) filtered from the Free-TV/IPTV playlist.',
+    url: 'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
+    kind: 'm3u',
+    includeKeywords: [
+      'sport',
+      'sports',
+      'football',
+      'soccer',
+      'calcio',
+      'tennis',
+      'basket',
+      'nba',
+      'nfl',
+      'mlb',
+      'nhl',
+      'formula',
+      'motogp',
+      'rugby',
+      'cricket',
+      'golf',
+      'cycling',
+      'boxing',
+      'ufc',
+      'wwe',
+      'eurosport',
+      'dazn',
+      'bein',
+    ],
+    fallbackUrls: ['https://iptv-org.github.io/iptv/categories/sports.m3u'],
+  },
+  {
     id: 'world-iptv',
     name: 'Romaxa55 World IPTV',
     shortName: 'World IPTV',
     category: 'Curated',
-    description: 'Public community IPTV list covering international channels (Romaxa55/world_ip_tv).',
-    url: 'https://raw.githubusercontent.com/Romaxa55/world_ip_tv/main/world_ip_tv.m3u',
+    description:
+      'Public community IPTV list covering international channels (Romaxa55/world_ip_tv). Falls back to other public lists if unavailable.',
+    url: 'https://raw.githubusercontent.com/Romaxa55/world_ip_tv/master/output/index.m3u',
     kind: 'm3u',
+    // Romaxa55's repo layout/branch has changed before; try these instead of showing nothing.
+    fallbackUrls: [
+      'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
+      'https://iptv-org.github.io/iptv/index.m3u',
+    ],
   },
 ];
 
