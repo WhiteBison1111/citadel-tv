@@ -50,14 +50,51 @@ export const App: React.FC = () => {
     keySyncMode,
     remoteKeyVault,
     vaultUnlocked,
+    byok,
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
+  const [vaultBannerHiddenForever, setVaultBannerHiddenForever] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('citadel:hide-vault-unlock-pill') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [syncedVaultTimestamp, setSyncedVaultTimestamp] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem('citadel:vault-synced-at');
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    if (vaultUnlocked && remoteKeyVault?.updatedAt) {
+      setSyncedVaultTimestamp(remoteKeyVault.updatedAt);
+      try {
+        window.localStorage.setItem('citadel:vault-synced-at', remoteKeyVault.updatedAt);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [vaultUnlocked, remoteKeyVault?.updatedAt]);
 
   useEffect(() => {
     if (vaultUnlocked || !remoteKeyVault) {
       setVaultBannerDismissed(false);
     }
   }, [vaultUnlocked, remoteKeyVault]);
+
+  const hasLocalSyncedKeys = Boolean(
+    byok.tmdbApiKey?.trim() ||
+      byok.geminiApiKey?.trim() ||
+      byok.groqApiKey?.trim() ||
+      byok.customWorkerUrl?.trim() ||
+      byok.customAiApiKey?.trim(),
+  );
+  const vaultAlreadySyncedHere =
+    hasLocalSyncedKeys ||
+    Boolean(remoteKeyVault?.updatedAt && syncedVaultTimestamp === remoteKeyVault.updatedAt);
 
   useEffect(() => {
     document.documentElement.dataset.accent = appearance.accentTheme || 'white';
@@ -255,10 +292,12 @@ export const App: React.FC = () => {
         keySyncMode === 'vault' &&
         remoteKeyVault &&
         !vaultUnlocked &&
+        !vaultAlreadySyncedHere &&
         !activePlayback &&
         !vaultBannerDismissed &&
+        !vaultBannerHiddenForever &&
         activeTab !== 'settings' && (
-          <div className="tv-glass fixed bottom-20 right-4 z-30 flex items-center gap-2.5 rounded-full border border-amber-400/30 px-4 py-2 text-xs shadow-glass md:bottom-5 md:right-6">
+          <div className="tv-glass fixed bottom-20 right-4 z-30 flex items-center gap-2 rounded-full border border-amber-400/30 px-4 py-2 text-xs shadow-glass md:bottom-5 md:right-6">
             <button
               data-focusable="true"
               onClick={() => {
@@ -273,6 +312,20 @@ export const App: React.FC = () => {
             >
               <KeyRound className="h-3.5 w-3.5 text-amber-300" />
               <span className="font-semibold">Encrypted API keys synced — Unlock in Settings</span>
+            </button>
+            <button
+              data-focusable="true"
+              onClick={() => {
+                setVaultBannerHiddenForever(true);
+                try {
+                  window.localStorage.setItem('citadel:hide-vault-unlock-pill', '1');
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+              className="rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-zinc-300 hover:bg-white/15 hover:text-white"
+            >
+              Don&apos;t show again
             </button>
             <button
               data-focusable="true"
