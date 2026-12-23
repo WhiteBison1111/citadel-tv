@@ -10,6 +10,7 @@ export interface WorkerEnv {
   GROQ_API_KEY?: string;
   PUBLIC_FALLBACK_M3U_URLS?: string;
   GITHUB_UPDATE_REPO?: string;
+  APP_WEB_URL?: string;
 }
 
 export async function getCachedJson<T>(env: WorkerEnv, key: string): Promise<T | null> {

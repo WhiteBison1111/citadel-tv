@@ -7,6 +7,7 @@ import {
   type ByokBackendConfig,
   type CastMember,
   type DebridConfig,
+  type EncryptedQrAuthBlob,
   type EpgProgram,
   type ExternalSubtitleTrack,
   type InstalledAddon,
@@ -1950,4 +1951,60 @@ export async function fetchAppUpdateManifest(fresh = false): Promise<AppUpdateMa
     undefined,
     { timeoutMs: 10000 },
   );
+}
+
+export async function startTvQrLogin(deviceName?: string): Promise<{
+  code: string;
+  pollSecret: string;
+  expiresInSec: number;
+  approveUrlBase: string;
+}> {
+  return postJson(
+    '/api/config/tv-login/start',
+    { deviceName: deviceName || 'Citadel TV Device' },
+    undefined,
+    { timeoutMs: 10000 },
+  );
+}
+
+export async function getTvQrLoginStatus(code: string): Promise<{
+  valid: boolean;
+  status: 'pending' | 'approved' | 'expired';
+  deviceName?: string;
+}> {
+  return getJson(
+    `/api/config/tv-login/status/${encodeURIComponent(code)}`,
+    undefined,
+    { timeoutMs: 8000 },
+  );
+}
+
+export async function approveTvQrLogin(
+  code: string,
+  encryptedBlob: EncryptedQrAuthBlob,
+): Promise<{ ok: boolean }> {
+  return postJson('/api/config/tv-login/approve', { code, encryptedBlob }, undefined, {
+    timeoutMs: 10000,
+  });
+}
+
+export async function createQrHandoff(
+  encryptedBlob: EncryptedQrAuthBlob,
+): Promise<{ code: string; claimSecret: string; expiresInSec: number }> {
+  return postJson('/api/config/tv-login/handoff', { encryptedBlob }, undefined, {
+    timeoutMs: 10000,
+  });
+}
+
+export async function pollTvQrLogin(
+  code: string,
+  pollSecret: string,
+): Promise<
+  | { status: 'pending' }
+  | { status: 'expired' }
+  | { status: 'approved'; encryptedBlob: EncryptedQrAuthBlob }
+> {
+  return postJson('/api/config/tv-login/poll', { code, pollSecret }, undefined, {
+    timeoutMs: 10000,
+  });
 }

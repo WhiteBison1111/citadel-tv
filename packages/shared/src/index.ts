@@ -18,3 +18,4 @@ export * from './espnSummary.js';
 export * from './kidsCatalog.js';
 export * from './keyVault.js';
 export * from './devicePairing.js';
+export * from './qrAuthCrypto.js';

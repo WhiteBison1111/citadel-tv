@@ -6,19 +6,31 @@ import {
   Check,
   Copy,
   ImageUp,
+  KeyRound,
   Loader2,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   X,
 } from 'lucide-react';
 import {
   decodeDevicePairingCode,
+  decryptQrAuthPayload,
   encodeDevicePairingCode,
+  encryptQrAuthPayload,
+  generateEphemeralQrKey,
+  pickSyncableByokKeys,
   type DevicePairingPayload,
+  type QrAuthHandoffPayload,
 } from '@normandy/shared';
-import { DEFAULT_WORKER_BASE } from '../lib/api';
-import { configureRuntimeSupabase, getActiveSupabaseConfig } from '../lib/supabase';
+import { createQrHandoff, DEFAULT_WORKER_BASE, pollTvQrLogin } from '../lib/api';
+import { applyQrAuthHandoff, countSyncableByokKeys, saveAppWebUrl } from '../lib/qrAuthApply';
+import {
+  configureRuntimeSupabase,
+  getActiveSupabaseConfig,
+  getSupabaseClient,
+} from '../lib/supabase';
 import { useAppStore } from '../store/useAppStore';
 
 interface DevicePairModalProps {
@@ -43,9 +55,13 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
   onClose,
   onPaired,
 }) => {
-  const { byok, setByok } = useAppStore();
+  const { byok, setByok, cloudUserId, cloudUserEmail } = useAppStore();
   const [mode, setMode] = useState<'show' | 'scan'>(initialMode);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [pairCode, setPairCode] = useState<string>('');
+  const [qrBusy, setQrBusy] = useState(false);
+  const [includeAuthAndKeys, setIncludeAuthAndKeys] = useState<boolean>(() => Boolean(cloudUserId));
+  const [qrNonce, setQrNonce] = useState(0);
   const [copied, setCopied] = useState(false);
 
   const [manualCode, setManualCode] = useState('');
@@ -73,15 +89,21 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
     return '';
   }, [byok.customWorkerUrl]);
 
-  const pairCode = useMemo(() => {
-    if (!activeWorkerUrl && !(supaCfg.url && supaCfg.anonKey)) return '';
-    return encodeDevicePairingCode({
-      v: 1,
-      workerUrl: activeWorkerUrl || undefined,
-      supabaseUrl: supaCfg.url || undefined,
-      supabaseAnonKey: supaCfg.anonKey || undefined,
-    });
-  }, [activeWorkerUrl, supaCfg.url, supaCfg.anonKey]);
+  const activeAppUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    if (window.location.protocol === 'https:' && !isLocalhostUrl(window.location.origin)) {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    return '';
+  }, []);
+
+  const syncableKeysCount = useMemo(
+    () => countSyncableByokKeys(pickSyncableByokKeys(byok)),
+    [byok],
+  );
+
+  const canBuildBasePair = Boolean(activeWorkerUrl || (supaCfg.url && supaCfg.anonKey));
+  const canIncludeAuth = Boolean(cloudUserId && activeWorkerUrl && supaCfg.url && supaCfg.anonKey);
 
   const stopCamera = () => {
     if (scanTimerRef.current !== null) {
@@ -111,30 +133,103 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
       return;
     }
     setMode(initialMode);
-  }, [open, initialMode]);
+    setIncludeAuthAndKeys(Boolean(cloudUserId));
+  }, [open, initialMode, cloudUserId]);
 
   useEffect(() => {
-    if (!open || mode !== 'show' || !pairCode) {
+    if (!open || mode !== 'show' || !canBuildBasePair) {
       setQrDataUrl('');
+      setPairCode('');
       return;
     }
     let cancelled = false;
-    void QRCode.toDataURL(pairCode, {
-      width: 280,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#09090b', light: '#ffffff' },
-    })
-      .then((url) => {
-        if (!cancelled) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setQrDataUrl('');
-      });
+    const generate = async () => {
+      setQrBusy(true);
+      setStatusError(null);
+      try {
+        let codePayload: DevicePairingPayload = {
+          v: 1,
+          workerUrl: activeWorkerUrl || undefined,
+          appUrl: activeAppUrl || undefined,
+          supabaseUrl: supaCfg.url || undefined,
+          supabaseAnonKey: supaCfg.anonKey || undefined,
+        };
+
+        let ecl: 'M' | 'L' = 'M';
+        if (includeAuthAndKeys && canIncludeAuth) {
+          const client = getSupabaseClient();
+          const sessRes = await client?.auth.getSession();
+          const sess = sessRes?.data.session;
+          if (sess) {
+            const ephemeralKey = generateEphemeralQrKey();
+            const handoffPayload: QrAuthHandoffPayload = {
+              v: 1,
+              workerUrl: activeWorkerUrl || undefined,
+              appUrl: activeAppUrl || undefined,
+              supabaseUrl: supaCfg.url || undefined,
+              supabaseAnonKey: supaCfg.anonKey || undefined,
+              accessToken: sess.access_token,
+              refreshToken: sess.refresh_token,
+              email: sess.user.email ?? cloudUserEmail ?? undefined,
+              syncedByokKeys: pickSyncableByokKeys(useAppStore.getState().byok),
+              createdAt: Date.now(),
+            };
+            const encryptedBlob = await encryptQrAuthPayload(handoffPayload, ephemeralKey);
+            const handoff = await createQrHandoff(encryptedBlob);
+            if (cancelled) return;
+            codePayload = {
+              ...codePayload,
+              // Keep QR compact when handoff is attached (endpoints come back inside decrypted blob too)
+              handoffCode: handoff.code,
+              handoffSecret: handoff.claimSecret,
+              handoffKey: ephemeralKey,
+            };
+            ecl = 'L';
+          }
+        }
+
+        const encoded = encodeDevicePairingCode(codePayload);
+        const url = await QRCode.toDataURL(encoded, {
+          width: 280,
+          margin: 2,
+          errorCorrectionLevel: ecl,
+          color: { dark: '#09090b', light: '#ffffff' },
+        });
+        if (!cancelled) {
+          setPairCode(encoded);
+          setQrDataUrl(url);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setStatusError(
+            err instanceof Error
+              ? `Could not create secure QR handoff (${err.message}). Toggle off 1-Time Sign-In to pair endpoints only.`
+              : 'Could not generate pairing QR code.',
+          );
+          setPairCode('');
+          setQrDataUrl('');
+        }
+      } finally {
+        if (!cancelled) setQrBusy(false);
+      }
+    };
+    void generate();
     return () => {
       cancelled = true;
     };
-  }, [open, mode, pairCode]);
+  }, [
+    open,
+    mode,
+    canBuildBasePair,
+    canIncludeAuth,
+    includeAuthAndKeys,
+    activeWorkerUrl,
+    activeAppUrl,
+    supaCfg.url,
+    supaCfg.anonKey,
+    cloudUserEmail,
+    qrNonce,
+  ]);
 
   const applyPairingRaw = (rawText: string): boolean => {
     const decoded = decodeDevicePairingCode(rawText);
@@ -145,11 +240,47 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
     }
 
     stopCamera();
+    if (decoded.appUrl) {
+      saveAppWebUrl(decoded.appUrl);
+    }
     if (decoded.workerUrl) {
       setByok({ ...useAppStore.getState().byok, customWorkerUrl: decoded.workerUrl });
     }
     if (decoded.supabaseUrl && decoded.supabaseAnonKey) {
       configureRuntimeSupabase(decoded.supabaseUrl, decoded.supabaseAnonKey);
+    }
+
+    if (decoded.handoffCode && decoded.handoffSecret && decoded.handoffKey) {
+      setStatusError(null);
+      setStatusMsg('Paired! Claiming encrypted sign-in & synced API keys...');
+      void (async () => {
+        try {
+          const poll = await pollTvQrLogin(decoded.handoffCode!, decoded.handoffSecret!);
+          if (poll.status !== 'approved') {
+            setStatusMsg('Endpoints paired, but the 1-time sign-in token expired. Use "Sign in with Phone (QR)" or enter your password.');
+            onPaired?.(decoded);
+            return;
+          }
+          const payload = await decryptQrAuthPayload(poll.encryptedBlob, decoded.handoffKey!);
+          const summary = await applyQrAuthHandoff(payload);
+          const parts = ['Paired!'];
+          if (summary.signedInEmail) parts.push(`Signed in as ${summary.signedInEmail}`);
+          if (summary.syncedKeysCount > 0) {
+            parts.push(`${summary.syncedKeysCount} API key${summary.syncedKeysCount === 1 ? '' : 's'} synced`);
+          }
+          setStatusMsg(parts.join(' · '));
+          onPaired?.(decoded);
+          window.setTimeout(() => onClose(), 850);
+        } catch (err) {
+          setStatusError(
+            err instanceof Error
+              ? `Endpoints paired, but sign-in handoff failed: ${err.message}`
+              : 'Endpoints paired, but sign-in handoff failed.',
+          );
+          onPaired?.(decoded);
+        }
+      })();
+      return true;
     }
 
     setStatusError(null);
@@ -335,7 +466,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
 
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5 text-xs">
           {mode === 'show' ? (
-            !pairCode ? (
+            !canBuildBasePair ? (
               <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-100">
                 Cloud Sync and Worker URL are not configured on this device yet. Open{' '}
                 <strong>Profiles → Pair Device</strong> on your already-connected PC or Web app to
@@ -345,11 +476,34 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
               <div className="space-y-4 text-center">
                 <p className="text-zinc-300">
                   Scan this QR code from Citadel TV on your Android phone, tablet, or secondary device
-                  to connect Cloud Sync &amp; your Worker backend automatically.
+                  to connect Cloud Sync &amp; your Worker backend
+                  {includeAuthAndKeys && canIncludeAuth ? ', sign in, and transfer your API keys' : ''}{' '}
+                  all in one scan.
                 </p>
 
+                {canIncludeAuth && (
+                  <label className="mx-auto flex max-w-sm cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-left text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={includeAuthAndKeys}
+                      onChange={(e) => setIncludeAuthAndKeys(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded accent-emerald-400"
+                    />
+                    <div>
+                      <div className="flex items-center gap-1.5 font-semibold text-white">
+                        <KeyRound className="h-3.5 w-3.5 text-amber-300" />
+                        <span>Include 1-Time Sign-In &amp; Synced API Keys (2 min)</span>
+                      </div>
+                      <div className="text-zinc-400">
+                        E2E encrypted · Auto-deleted after 1 scan
+                        {syncableKeysCount > 0 ? ` · ${syncableKeysCount} saved key(s)` : ''}
+                      </div>
+                    </div>
+                  </label>
+                )}
+
                 <div className="mx-auto inline-flex items-center justify-center rounded-2xl bg-white p-3 shadow-xl">
-                  {qrDataUrl ? (
+                  {qrDataUrl && !qrBusy ? (
                     <img src={qrDataUrl} alt="Citadel TV Device Pairing QR Code" className="h-60 w-60" />
                   ) : (
                     <div className="flex h-60 w-60 items-center justify-center text-zinc-500">
@@ -361,27 +515,51 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                 <div className="mx-auto max-w-sm rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-left text-[11px] text-zinc-300">
                   <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    <span>Included in QR (no passwords or private API keys):</span>
+                    <span>
+                      {includeAuthAndKeys && canIncludeAuth
+                        ? 'Encrypted 1-time handoff includes:'
+                        : 'Included in QR (no passwords or private API keys):'}
+                    </span>
                   </div>
                   <ul className="mt-1 space-y-0.5 pl-5 list-disc text-zinc-400">
                     {supaCfg.url && supaCfg.anonKey && <li>Cloud Sync (Supabase endpoint)</li>}
                     {activeWorkerUrl && <li>Worker Backend ({activeWorkerUrl})</li>}
+                    {includeAuthAndKeys && canIncludeAuth && (
+                      <li>
+                        1-time Supabase login ({cloudUserEmail ?? 'active account'}) &amp; synced
+                        API keys
+                      </li>
+                    )}
                   </ul>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(pairCode).then(() => {
-                      setCopied(true);
-                      window.setTimeout(() => setCopied(false), 1800);
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 font-semibold text-white hover:bg-white/20"
-                >
-                  {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copied ? 'Copied Pairing Code' : 'Copy Pairing Code (for Android TV)'}</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!pairCode || qrBusy}
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(pairCode).then(() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 1800);
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 font-semibold text-white hover:bg-white/20 disabled:opacity-50"
+                  >
+                    {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copied ? 'Copied Pairing Code' : 'Copy Pairing Code (for Android TV)'}</span>
+                  </button>
+                  {includeAuthAndKeys && canIncludeAuth && (
+                    <button
+                      type="button"
+                      disabled={qrBusy}
+                      onClick={() => setQrNonce((n) => n + 1)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 font-semibold text-zinc-200 hover:bg-white/15 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Regenerate</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )
           ) : (

@@ -13,6 +13,7 @@ import {
   isWorkerUnconfigured,
 } from './lib/api';
 import { DevicePairModal } from './components/DevicePairModal';
+import { TvLoginApproveModal } from './components/TvLoginApproveModal';
 import {
   canCheckNativeUpdatesOnStartup,
   checkForAppUpdate,
@@ -73,6 +74,7 @@ export const App: React.FC = () => {
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [tvApproveReq, setTvApproveReq] = useState<{ code: string; key: string } | null>(null);
   const [supabaseRev, setSupabaseRev] = useState(0);
   const [startupUpdate, setStartupUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
@@ -203,12 +205,20 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Listen for runtime Supabase pairing updates & URL hash pairing links (#citadel-pair=...)
+  // Listen for runtime Supabase pairing updates, #citadel-pair=... links, & ?tv-login=CODE#k=KEY approval links
   useEffect(() => {
     const unsub = onSupabaseConfigChange(() => setSupabaseRev((r) => r + 1));
     try {
+      const params = new URLSearchParams(window.location.search);
+      const tvCode = params.get('tv-login')?.trim();
       const hash = window.location.hash || '';
-      if (hash.includes('citadel-pair=')) {
+      const keyMatch = hash.match(/(?:^|[#&])k=([^&]+)/i);
+      if (tvCode && keyMatch && keyMatch[1]) {
+        setTvApproveReq({
+          code: tvCode.toUpperCase(),
+          key: decodeURIComponent(keyMatch[1]),
+        });
+      } else if (hash.includes('citadel-pair=')) {
         const decoded = decodeDevicePairingCode(window.location.href);
         if (decoded) {
           if (decoded.workerUrl) {
@@ -615,6 +625,23 @@ export const App: React.FC = () => {
         open={pairModalOpen}
         initialMode="scan"
         onClose={() => setPairModalOpen(false)}
+      />
+
+      {/* Phone Approval Modal for Android TV / Mobile QR Sign-In */}
+      <TvLoginApproveModal
+        code={tvApproveReq?.code ?? null}
+        ephemeralKey={tvApproveReq?.key ?? null}
+        onClose={() => {
+          setTvApproveReq(null);
+          try {
+            const params = new URLSearchParams(window.location.search);
+            params.delete('tv-login');
+            const qs = params.toString();
+            window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+          } catch {
+            // ignore history error
+          }
+        }}
       />
     </div>
   );

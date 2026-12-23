@@ -1,5 +1,9 @@
 import { Hono } from 'hono';
-import type { AppUpdateManifest, AppUpdatePlatformAsset } from '@normandy/shared';
+import type {
+  AppUpdateManifest,
+  AppUpdatePlatformAsset,
+  EncryptedQrAuthBlob,
+} from '@normandy/shared';
 import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
 import {
   PUBLIC_IPTV_PRESETS_KV_KEY,
@@ -111,4 +115,263 @@ configRoutes.get('/app-update', async (c) => {
   }
 
   return c.json(manifest);
+});
+
+// ---------------------------------------------------------------------------
+// Blind End-to-End Encrypted TV / Mobile QR Sign-In Relay
+// Only ciphertext blobs ever touch KV; ephemeral decryption keys stay in URL
+// fragments (#k=...) on client devices and are deleted immediately on claim.
+// ---------------------------------------------------------------------------
+
+interface TvLoginEntry {
+  status: 'pending' | 'approved';
+  pollSecret: string;
+  deviceName?: string;
+  encryptedBlob?: EncryptedQrAuthBlob;
+  createdAt: number;
+  approvedAt?: number;
+}
+
+const TV_LOGIN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const TV_LOGIN_PREFIX = 'tv_login:v1:';
+const TV_LOGIN_MAX_BLOB_BYTES = 16384;
+
+const memoryTvLoginStore = new Map<string, { expiresAt: number; entry: TvLoginEntry }>();
+
+function randomFromAlphabet(length: number, alphabet = TV_LOGIN_ALPHABET): string {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function randomSecret(bytesLen = 24): string {
+  const bytes = new Uint8Array(bytesLen);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function normalizeTvCode(raw: string): string {
+  return String(raw || '')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 12);
+}
+
+function isValidEncryptedBlob(raw: unknown): raw is EncryptedQrAuthBlob {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  if (obj.v !== 1) return false;
+  if (typeof obj.ivB64 !== 'string' || typeof obj.ctB64 !== 'string') return false;
+  if (!obj.ivB64.trim() || !obj.ctB64.trim()) return false;
+  try {
+    return JSON.stringify(obj).length <= TV_LOGIN_MAX_BLOB_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+async function tvStoreGet(env: WorkerEnv, code: string): Promise<TvLoginEntry | null> {
+  const key = `${TV_LOGIN_PREFIX}${code}`;
+  if (env.CACHE) {
+    return getCachedJson<TvLoginEntry>(env, key);
+  }
+  const hit = memoryTvLoginStore.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    memoryTvLoginStore.delete(key);
+    return null;
+  }
+  return hit.entry;
+}
+
+async function tvStoreSet(
+  env: WorkerEnv,
+  code: string,
+  entry: TvLoginEntry,
+  ttlSeconds: number,
+): Promise<void> {
+  const key = `${TV_LOGIN_PREFIX}${code}`;
+  if (env.CACHE) {
+    await setCachedJson(env, key, entry, ttlSeconds);
+    return;
+  }
+  memoryTvLoginStore.set(key, {
+    expiresAt: Date.now() + ttlSeconds * 1000,
+    entry,
+  });
+}
+
+async function tvStoreDelete(env: WorkerEnv, code: string): Promise<void> {
+  const key = `${TV_LOGIN_PREFIX}${code}`;
+  if (env.CACHE) {
+    try {
+      await env.CACHE.delete(key);
+    } catch {
+      // Non-fatal delete error
+    }
+    return;
+  }
+  memoryTvLoginStore.delete(key);
+}
+
+configRoutes.post('/tv-login/start', async (c) => {
+  let deviceName: string | undefined;
+  try {
+    const body = (await c.req.json()) as { deviceName?: string };
+    if (typeof body?.deviceName === 'string' && body.deviceName.trim()) {
+      deviceName = body.deviceName.trim().slice(0, 60);
+    }
+  } catch {
+    // Optional body
+  }
+
+  let code = randomFromAlphabet(6);
+  // Extremely low collision odds, still retry once if taken
+  if (await tvStoreGet(c.env, code)) {
+    code = randomFromAlphabet(6);
+  }
+  const pollSecret = randomSecret(24);
+  const entry: TvLoginEntry = {
+    status: 'pending',
+    pollSecret,
+    deviceName,
+    createdAt: Date.now(),
+  };
+  await tvStoreSet(c.env, code, entry, 300);
+
+  return c.json({
+    code,
+    pollSecret,
+    expiresInSec: 300,
+    approveUrlBase: (c.env.APP_WEB_URL || '').trim().replace(/\/+$/, ''),
+  });
+});
+
+configRoutes.get('/tv-login/status/:code', async (c) => {
+  const code = normalizeTvCode(c.req.param('code'));
+  if (code.length < 6) {
+    return c.json({ valid: false, status: 'expired' as const });
+  }
+  const entry = await tvStoreGet(c.env, code);
+  if (!entry) {
+    return c.json({ valid: false, status: 'expired' as const });
+  }
+  return c.json({
+    valid: true,
+    status: entry.status,
+    deviceName: entry.deviceName,
+  });
+});
+
+configRoutes.post('/tv-login/approve', async (c) => {
+  let body: { code?: string; encryptedBlob?: unknown } = {};
+  try {
+    body = (await c.req.json()) as { code?: string; encryptedBlob?: unknown };
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const code = normalizeTvCode(body.code || '');
+  if (code.length < 6) {
+    return c.json({ error: 'Invalid pairing code' }, 400);
+  }
+  if (!isValidEncryptedBlob(body.encryptedBlob)) {
+    return c.json({ error: 'Invalid or oversized encrypted payload' }, 400);
+  }
+
+  const existing = await tvStoreGet(c.env, code);
+  if (!existing) {
+    return c.json({ error: 'Code expired or not found. Generate a new QR code on your TV.' }, 404);
+  }
+  if (existing.status !== 'pending') {
+    return c.json({ error: 'This code has already been used.' }, 409);
+  }
+
+  await tvStoreSet(
+    c.env,
+    code,
+    {
+      ...existing,
+      status: 'approved',
+      encryptedBlob: body.encryptedBlob,
+      approvedAt: Date.now(),
+    },
+    180,
+  );
+  return c.json({ ok: true });
+});
+
+configRoutes.post('/tv-login/handoff', async (c) => {
+  let body: { encryptedBlob?: unknown } = {};
+  try {
+    body = (await c.req.json()) as { encryptedBlob?: unknown };
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  if (!isValidEncryptedBlob(body.encryptedBlob)) {
+    return c.json({ error: 'Invalid or oversized encrypted payload' }, 400);
+  }
+
+  const code = randomFromAlphabet(6);
+  const claimSecret = randomSecret(24);
+  await tvStoreSet(
+    c.env,
+    code,
+    {
+      status: 'approved',
+      pollSecret: claimSecret,
+      encryptedBlob: body.encryptedBlob,
+      createdAt: Date.now(),
+      approvedAt: Date.now(),
+    },
+    120,
+  );
+
+  return c.json({
+    code,
+    claimSecret,
+    expiresInSec: 120,
+  });
+});
+
+configRoutes.post('/tv-login/poll', async (c) => {
+  let body: { code?: string; pollSecret?: string } = {};
+  try {
+    body = (await c.req.json()) as { code?: string; pollSecret?: string };
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const code = normalizeTvCode(body.code || '');
+  const pollSecret = typeof body.pollSecret === 'string' ? body.pollSecret.trim() : '';
+  if (code.length < 6 || !pollSecret) {
+    return c.json({ error: 'code and pollSecret are required' }, 400);
+  }
+
+  const entry = await tvStoreGet(c.env, code);
+  if (!entry) {
+    return c.json({ status: 'expired' as const });
+  }
+  if (entry.pollSecret !== pollSecret) {
+    return c.json({ error: 'Invalid poll secret' }, 403);
+  }
+  if (entry.status === 'pending') {
+    return c.json({ status: 'pending' as const });
+  }
+
+  // Strict one-time claim: wipe the ciphertext immediately after delivery
+  await tvStoreDelete(c.env, code);
+  return c.json({
+    status: 'approved' as const,
+    encryptedBlob: entry.encryptedBlob,
+  });
 });

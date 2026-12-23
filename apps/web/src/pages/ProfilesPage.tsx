@@ -12,11 +12,13 @@ import {
   QrCode,
   RefreshCw,
   Shield,
+  Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { ProfileType, UserProfile } from '@normandy/shared';
 import { useAppStore } from '../store/useAppStore';
+import { isWorkerUnconfigured } from '../lib/api';
 import {
   getSupabaseClient,
   isSupabaseReady,
@@ -24,6 +26,7 @@ import {
   sha256Pin,
 } from '../lib/supabase';
 import { DevicePairModal } from '../components/DevicePairModal';
+import { TvQrLoginModal } from '../components/TvQrLoginModal';
 import {
   AVATAR_CATALOG,
   ProfileAvatar,
@@ -78,6 +81,7 @@ export const ProfilesPage: React.FC = () => {
 
   const [supabaseReady, setSupabaseReady] = useState<boolean>(() => isSupabaseReady());
   const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | null>(null);
+  const [showTvQrModal, setShowTvQrModal] = useState(false);
 
   useEffect(() => {
     return onSupabaseConfigChange(() => {
@@ -325,6 +329,17 @@ export const ProfilesPage: React.FC = () => {
                   <QrCode className="h-4 w-4" />
                   <span>Scan QR / Pair Device</span>
                 </button>
+                {!isWorkerUnconfigured() && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setShowTvQrModal(true)}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/25"
+                  >
+                    <Smartphone className="h-4 w-4" />
+                    <span>Sign in with Phone (QR)</span>
+                  </button>
+                )}
               </div>
               {authStatus && <div className="text-[11px] text-emerald-300">{authStatus}</div>}
             </div>
@@ -363,6 +378,17 @@ export const ProfilesPage: React.FC = () => {
                   Create Account
                 </button>
               </div>
+              {!isWorkerUnconfigured() && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setShowTvQrModal(true)}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-500/25"
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>Sign in with Phone (QR Code)</span>
+                </button>
+              )}
               {authStatus && <div className="text-[11px] text-zinc-300">{authStatus}</div>}
             </div>
           )}
@@ -771,6 +797,21 @@ export const ProfilesPage: React.FC = () => {
         onPaired={() => {
           setSupabaseReady(isSupabaseReady());
           setAuthStatus('Paired! Sign in below to load your profiles and synced settings.');
+        }}
+      />
+
+      <TvQrLoginModal
+        open={showTvQrModal}
+        onClose={() => setShowTvQrModal(false)}
+        onSignedIn={(summary) => {
+          setSupabaseReady(isSupabaseReady());
+          const extra =
+            summary.syncedKeysCount > 0
+              ? ` + ${summary.syncedKeysCount} API key${summary.syncedKeysCount === 1 ? '' : 's'} synced`
+              : '';
+          setAuthStatus(
+            `Signed in${summary.signedInEmail ? ` as ${summary.signedInEmail}` : ''}${extra}!`,
+          );
         }}
       />
     </div>

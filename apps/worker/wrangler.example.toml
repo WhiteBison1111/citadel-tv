@@ -15,6 +15,8 @@ enabled = true
 [vars]
 VISION_PROVIDER = "workers_ai"
 PUBLIC_FALLBACK_M3U_URLS = "https://iptv-org.github.io/iptv/categories/sports.m3u,https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8,https://raw.githubusercontent.com/Romaxa55/world_ip_tv/main/world_ip_tv.m3u"
+# Optional: URL of your deployed web app for Android TV QR sign-in links
+# APP_WEB_URL = "https://your-citadel-tv.pages.dev"
 
 [triggers]
 crons = ["*/30 * * * *"]
