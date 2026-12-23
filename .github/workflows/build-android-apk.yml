@@ -76,14 +76,7 @@ jobs:
               fi
             done
             grep -q "media3-exoplayer" android/app/build.gradle || sed -i "/implementation project(':capacitor-cordova-android-plugins')/a \    implementation 'androidx.media3:media3-exoplayer:1.3.1'\n    implementation 'androidx.media3:media3-exoplayer-hls:1.3.1'\n    implementation 'androidx.media3:media3-ui:1.3.1'\n    implementation 'androidx.media3:media3-common:1.3.1'\n    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.3.1+2'\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'" android/app/build.gradle
-            grep -q "coreLibraryDesugaringEnabled" android/app/build.gradle || cat >> android/app/build.gradle << 'EOF'
-
-android {
-    compileOptions {
-        coreLibraryDesugaringEnabled true
-    }
-}
-EOF
+            grep -q "coreLibraryDesugaringEnabled" android/app/build.gradle || printf '\nandroid {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }\n}\n' >> android/app/build.gradle
           fi
           npx cap sync android
 
