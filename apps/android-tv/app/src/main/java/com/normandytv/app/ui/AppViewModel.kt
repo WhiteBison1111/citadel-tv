@@ -10,6 +10,7 @@ import com.normandytv.app.data.AppUpdateAsset
 import com.normandytv.app.data.AppUpdater
 import com.normandytv.app.data.AppearancePrefs
 import com.normandytv.app.data.ByokConfig
+import com.normandytv.app.data.CastMember
 import com.normandytv.app.data.EpisodeItem
 import com.normandytv.app.data.InstalledAddon
 import com.normandytv.app.data.LiveChannel
@@ -142,6 +143,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val workerApi = WorkerApiClient { _state.value.byok }
     val supabaseSync = SupabaseSyncClient(store)
     val updater = AppUpdater(app, workerApi)
+    private val creditsCache = mutableMapOf<String, List<CastMember>>()
 
     private val initialFavSports = store.getFavoriteSports()
     private val initialSport = store.getLastSport().ifBlank { initialFavSports.firstOrNull() ?: "football" }
@@ -638,7 +640,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(tasteProfile = next, statusBanner = "Restored hidden recommendation rows") }
     }
 
+    private suspend fun ensureCastFor(mediaType: String, mediaId: String, imdbId: String?): List<CastMember> {
+        val cacheKey = "$mediaType:$mediaId"
+        creditsCache[cacheKey]?.takeIf { it.isNotEmpty() }?.let { return it }
+        val primaryId = imdbId?.takeIf { it.isNotBlank() } ?: mediaId
+        var fetched = workerApi.fetchTitleCredits(mediaType, primaryId)
+        if (fetched.isEmpty() && !imdbId.isNullOrBlank() && imdbId != mediaId) {
+            fetched = workerApi.fetchTitleCredits(mediaType, mediaId)
+        }
+        if (fetched.isEmpty()) {
+            fetched = runCatching { workerApi.fetchTitleDetails(mediaType, mediaId)?.cast.orEmpty() }.getOrDefault(emptyList())
+        }
+        if (fetched.isNotEmpty()) {
+            creditsCache[cacheKey] = fetched
+        }
+        return fetched
+    }
+
     suspend fun runXRay(req: PlaybackRequest, timestampSec: Int, frameBase64: String?): XRayResult? {
+        val resolvedCast = req.cast.ifEmpty { ensureCastFor(req.mediaType, req.mediaId, req.imdbId) }
+        if (resolvedCast.isNotEmpty() && req.cast.isEmpty()) {
+            _state.update {
+                if (it.activePlayback?.mediaId == req.mediaId) {
+                    it.copy(activePlayback = it.activePlayback.copy(cast = resolvedCast))
+                } else {
+                    it
+                }
+            }
+        }
         return workerApi.analyzeXRayFrame(
             mediaId = req.mediaId,
             title = req.title,
@@ -646,7 +675,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             season = req.season,
             episode = req.episode,
             timestampSec = timestampSec,
-            cast = req.cast,
+            cast = resolvedCast,
             frameBase64 = frameBase64,
         )
     }
@@ -905,8 +934,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun playMedia(item: MediaItem, season: Int? = null, episode: Int? = null, episodeTitle: String? = null, resumeSec: Int = 0, explicitStream: ResolvedStream? = null) {
         viewModelScope.launch {
             _state.update { it.copy(statusBanner = "Finding best stream for ${item.name}...") }
-            val details = _state.value.selectedDetails
+            val details = _state.value.selectedDetails?.takeIf {
+                it.id == item.id || (!it.imdbId.isNullOrBlank() && it.imdbId == item.imdbId)
+            }
             val baseImdb = details?.imdbId ?: item.imdbId ?: item.id
+            val initialCast = details?.cast.orEmpty().ifEmpty { creditsCache["${item.type}:${item.id}"].orEmpty() }
+            if (initialCast.isNotEmpty()) {
+                creditsCache["${item.type}:${item.id}"] = initialCast
+            }
             val streamId = if (season != null && episode != null) "$baseImdb:$season:$episode" else baseImdb
             val streams = if (explicitStream != null) {
                 listOf(explicitStream) + _state.value.titleStreams
@@ -945,9 +980,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         segments = segs,
                         imdbId = baseImdb,
                         originalLanguage = details?.originalLanguage,
-                        cast = details?.cast.orEmpty(),
+                        cast = initialCast,
                     ),
                 )
+            }
+            // Prefetch cast credits in background when started from Continue Watching / Hero quick-play
+            if (initialCast.isEmpty()) {
+                launch {
+                    val fetched = ensureCastFor(item.type, item.id, baseImdb)
+                    if (fetched.isNotEmpty()) {
+                        _state.update {
+                            if (it.activePlayback?.mediaId == item.id) {
+                                it.copy(activePlayback = it.activePlayback.copy(cast = fetched))
+                            } else {
+                                it
+                            }
+                        }
+                    }
+                }
             }
         }
     }

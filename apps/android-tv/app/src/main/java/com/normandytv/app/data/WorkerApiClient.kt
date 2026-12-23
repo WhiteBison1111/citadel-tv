@@ -350,6 +350,20 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         )
     }
 
+    suspend fun fetchTitleCredits(type: String, id: String): List<CastMember> = runCatching {
+        val t = if (type.equals("series", true) || type.equals("tv", true)) "series" else "movie"
+        val obj = getJson("/api/title/${enc(t)}/${enc(id)}/credits")
+        obj["cast"].arrOrNull()?.mapNotNull { el ->
+            val co = el.objOrNull() ?: return@mapNotNull null
+            CastMember(
+                id = co["id"].intVal() ?: return@mapNotNull null,
+                name = co["name"].str() ?: return@mapNotNull null,
+                character = co["character"].str(),
+                profilePath = co["profilePath"].str(),
+            )
+        } ?: emptyList()
+    }.getOrDefault(emptyList())
+
     suspend fun fetchSeasonEpisodes(id: String, season: Int): List<EpisodeItem> {
         val obj = getJson("/api/title/series/${enc(id)}/season/$season")
         val eps = obj["season"].objOrNull()?.get("episodes").arrOrNull() ?: return emptyList()

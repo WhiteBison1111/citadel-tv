@@ -1300,14 +1300,23 @@ fun CitadelPlayerScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.AutoAwesome, null, tint = Color(0xFFA78BFA), modifier = Modifier.size(18.dp))
-                            Text(if (selectedXRayActor != null) "Performer Info" else "X-Ray · In Scene", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(if (selectedXRayActor != null) "Performer Info" else "X-Ray · Cast", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
-                        TvPillButton(
-                            label = if (selectedXRayActor != null) "Back" else "Close",
-                            accentColor = accentColor,
-                            modifier = Modifier.focusRequester(xrayDrawerFocusRequester),
-                        ) {
-                            if (selectedXRayActor != null) selectedXRayActor = null else showXRayDrawer = false
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (selectedXRayActor == null && !xrayLoading) {
+                                TvPillButton(
+                                    label = "Rescan",
+                                    accentColor = Color(0xFFA78BFA),
+                                    onClick = { launchXRay() },
+                                )
+                            }
+                            TvPillButton(
+                                label = if (selectedXRayActor != null) "Back" else "Close",
+                                accentColor = accentColor,
+                                modifier = Modifier.focusRequester(xrayDrawerFocusRequester),
+                            ) {
+                                if (selectedXRayActor != null) selectedXRayActor = null else showXRayDrawer = false
+                            }
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -1351,45 +1360,106 @@ fun CitadelPlayerScreen(
                             }
                         }
                         else -> {
-                            val actors = xrayResult?.actors.orEmpty()
+                            val inSceneActors = xrayResult?.actors.orEmpty()
+                            val inSceneIds = inSceneActors.map { it.id }.toSet()
+                            val billedCast = request.cast.filterNot { it.id in inSceneIds }
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 xrayResult?.note?.takeIf { it.isNotBlank() }?.let { note ->
-                                    item { Text(note, color = CitadelColors.TextMuted, fontSize = 10.sp) }
+                                    item(key = "xray-note") { Text(note, color = CitadelColors.TextMuted, fontSize = 10.sp) }
                                 }
-                                if (actors.isEmpty()) {
-                                    item { Text("No cast info available for this title.", color = CitadelColors.TextSecondary, fontSize = 12.sp) }
-                                }
-                                items(actors, key = { "${it.id}-${it.name}" }) { act ->
-                                    TvFocusableCard(
-                                        accentColor = accentColor,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = {
-                                            if (act.id > 0) {
-                                                onOpenFullActorProfile(act.id)
-                                            }
-                                        },
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(10.dp),
-                                        ) {
-                                            if (!act.profilePath.isNullOrBlank()) {
-                                                AsyncImage(model = act.profilePath, contentDescription = act.name, contentScale = ContentScale.Crop, modifier = Modifier.size(46.dp).clip(CircleShape))
-                                            } else {
-                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF27272A))) {
-                                                    Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
+                                if (inSceneActors.isNotEmpty()) {
+                                    item(key = "hdr-in-scene") {
+                                        Text("IN THIS SCENE", color = Color(0xFFA78BFA), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
+                                    }
+                                    items(inSceneActors, key = { "scene-${it.id}-${it.name}" }) { act ->
+                                        TvFocusableCard(
+                                            accentColor = accentColor,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                if (act.id > 0) {
+                                                    onOpenFullActorProfile(act.id)
                                                 }
-                                            }
-                                            Column(Modifier.weight(1f)) {
-                                                Text(act.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                if (act.character.isNotBlank()) {
-                                                    Text(act.character, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            },
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(10.dp),
+                                            ) {
+                                                if (!act.profilePath.isNullOrBlank()) {
+                                                    AsyncImage(model = act.profilePath, contentDescription = act.name, contentScale = ContentScale.Crop, modifier = Modifier.size(46.dp).clip(CircleShape))
+                                                } else {
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF27272A))) {
+                                                        Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
+                                                    }
+                                                }
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(act.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (act.character.isNotBlank()) {
+                                                        Text(act.character, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
                                                 }
                                             }
                                         }
+                                    }
+                                } else if (billedCast.isNotEmpty()) {
+                                    item(key = "xray-empty-scene") {
+                                        Text(
+                                            "No performers clearly identified in this frame — browse billed cast below.",
+                                            color = CitadelColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                }
+                                if (billedCast.isNotEmpty()) {
+                                    item(key = "hdr-full-cast") {
+                                        Text(
+                                            "FULL CAST",
+                                            color = CitadelColors.TextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(top = if (inSceneActors.isNotEmpty()) 8.dp else 2.dp),
+                                        )
+                                    }
+                                    items(billedCast.take(24), key = { "cast-${it.id}-${it.name}" }) { member ->
+                                        TvFocusableCard(
+                                            accentColor = accentColor,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                if (member.id > 0) {
+                                                    onOpenFullActorProfile(member.id)
+                                                }
+                                            },
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(10.dp),
+                                            ) {
+                                                if (!member.profilePath.isNullOrBlank()) {
+                                                    AsyncImage(model = member.profilePath, contentDescription = member.name, contentScale = ContentScale.Crop, modifier = Modifier.size(46.dp).clip(CircleShape))
+                                                } else {
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF27272A))) {
+                                                        Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
+                                                    }
+                                                }
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(member.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    member.character?.takeIf { it.isNotBlank() }?.let { ch ->
+                                                        Text(ch, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (inSceneActors.isEmpty() && billedCast.isEmpty()) {
+                                    item(key = "xray-no-cast") {
+                                        Text("No cast info available for this title.", color = CitadelColors.TextSecondary, fontSize = 12.sp)
                                     }
                                 }
                             }
