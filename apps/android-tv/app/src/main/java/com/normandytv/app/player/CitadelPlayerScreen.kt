@@ -6,10 +6,16 @@ import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.KeyEvent as AndroidKeyEvent
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -116,8 +122,13 @@ import com.normandytv.app.ui.theme.TvPillButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
 
 private data class TrackChoice(
     val id: String,
@@ -187,6 +198,67 @@ private fun subtitleSp(sizeKey: String): Float = when (sizeKey) {
     else -> 20f
 }
 
+private suspend fun capturePlayerViewFrame(
+    playerView: PlayerView?,
+    videoW: Int,
+    videoH: Int,
+    maxWidth: Int = 960,
+): Bitmap? {
+    val surface = playerView?.videoSurfaceView ?: return null
+    val srcW = when {
+        videoW > 0 -> videoW
+        surface.width > 0 -> surface.width
+        else -> return null
+    }
+    val srcH = when {
+        videoH > 0 -> videoH
+        surface.height > 0 -> surface.height
+        else -> return null
+    }
+    val outW = srcW.coerceAtMost(maxWidth).coerceAtLeast(64)
+    val outH = ((srcH.toFloat() / srcW.coerceAtLeast(1)) * outW).toInt().coerceIn(48, (maxWidth * 9) / 10)
+
+    if (surface is TextureView) {
+        return withContext(Dispatchers.Main) {
+            runCatching { surface.getBitmap(outW, outH) }.getOrNull()
+        }
+    }
+    if (surface is SurfaceView && surface.holder.surface.isValid) {
+        return withTimeoutOrNull(1500L) {
+            suspendCancellableCoroutine<Bitmap?> { cont ->
+                val bmp = runCatching { Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888) }.getOrNull()
+                if (bmp == null) {
+                    if (cont.isActive) cont.resume(null)
+                    return@suspendCancellableCoroutine
+                }
+                val started = runCatching {
+                    PixelCopy.request(
+                        surface,
+                        bmp,
+                        { result ->
+                            if (result == PixelCopy.SUCCESS) {
+                                if (cont.isActive) cont.resume(bmp)
+                            } else {
+                                bmp.recycle()
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        },
+                        Handler(Looper.getMainLooper()),
+                    )
+                }.isSuccess
+                if (!started) {
+                    bmp.recycle()
+                    if (cont.isActive) cont.resume(null)
+                }
+                cont.invokeOnCancellation {
+                    // PixelCopy has no cancel API; bitmap may still be written before GC
+                }
+            }
+        }
+    }
+    return null
+}
+
 private suspend fun extractVideoFrame(url: String, timeMs: Long): Bitmap? = withContext(Dispatchers.IO) {
     if (!url.startsWith("http") || url.contains(".m3u8", true)) return@withContext null
     var retriever: MediaMetadataRetriever? = null
@@ -222,6 +294,7 @@ fun CitadelPlayerScreen(
     onProgressSave: (positionSec: Int, durationSec: Int) -> Unit,
     onAnalyzeXRay: suspend (positionSec: Int, frameBase64: String?) -> XRayResult?,
     onLoadActor: suspend (actorId: Int) -> ActorProfile?,
+    onOpenFullActorProfile: (actorId: Int) -> Unit,
     onSwitchSource: (ResolvedStream) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -248,11 +321,20 @@ fun CitadelPlayerScreen(
     var skippedSponsorKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var autoSubApplied by remember(currentUrl) { mutableStateOf(false) }
 
-    // Thumbnail scrub state
+    // Thumbnail scrub state (Tier 1 persistent retriever + Tier 2 live ExoPlayer PixelCopy fallback)
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var isScrubFocused by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableLongStateOf(-1L) }
+    var preScrubPosMs by remember { mutableLongStateOf(0L) }
+    var wasPlayingBeforeScrub by remember { mutableStateOf(false) }
+    var liveScrubMoved by remember { mutableStateOf(false) }
+    var scrubLoading by remember { mutableStateOf(false) }
     var scrubThumb by remember { mutableStateOf<Bitmap?>(null) }
-    val thumbCache = remember(currentUrl) { LruCache<Long, Bitmap>(24) }
+    val thumbCache = remember(currentUrl) { LruCache<Long, Bitmap>(28) }
+    var retrieverRef by remember(currentUrl) { mutableStateOf<MediaMetadataRetriever?>(null) }
+    val retrieverMutex = remember(currentUrl) { Mutex() }
+    var retrieverReady by remember(currentUrl) { mutableStateOf(false) }
+    var retrieverFailed by remember(currentUrl) { mutableStateOf(false) }
 
     // X-Ray state
     var xrayLoading by remember { mutableStateOf(false) }
@@ -389,15 +471,22 @@ fun CitadelPlayerScreen(
     }
 
     fun launchXRay() {
-        player.pause()
         showXRayDrawer = true
         showTracksDrawer = false
         showSourcesDrawer = false
         selectedXRayActor = null
         xrayLoading = true
-        val sec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
+        val curPosMs = player.currentPosition.coerceAtLeast(0L)
+        val sec = (curPosMs / 1000L).toInt().coerceAtLeast(0)
+        val vw = player.videoSize.width
+        val vh = player.videoSize.height
         scope.launch {
-            val bmp = extractVideoFrame(currentUrl, player.currentPosition.coerceAtLeast(0L))
+            // Capture directly from GPU surface BEFORE pausing so PixelCopy grabs the live rendered frame.
+            var bmp = capturePlayerViewFrame(playerViewRef, vw, vh, 960)
+            player.pause()
+            if (bmp == null) {
+                bmp = extractVideoFrame(currentUrl, curPosMs)
+            }
             val b64 = bmp?.let { bitmapToBase64Jpeg(it) }
             xrayResult = onAnalyzeXRay(sec, b64)
             xrayLoading = false
@@ -431,23 +520,101 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
-    // Load thumbnail frame whenever scrubMs changes (cached per 10-second bucket).
-    LaunchedEffect(scrubMs) {
-        if (scrubMs < 0L || request.isLive) {
-            scrubThumb = null
+    // Initialize a single persistent MediaMetadataRetriever per stream (Tier 1 thumbnail engine).
+    LaunchedEffect(currentUrl) {
+        if (request.isLive || !currentUrl.startsWith("http") || currentUrl.contains(".m3u8", true)) {
+            retrieverReady = false
+            retrieverFailed = true
+            return@LaunchedEffect
+        }
+        retrieverReady = false
+        retrieverFailed = false
+        val created = withContext(Dispatchers.IO) {
+            var r: MediaMetadataRetriever? = null
+            try {
+                r = MediaMetadataRetriever()
+                r.setDataSource(currentUrl, hashMapOf("User-Agent" to "Mozilla/5.0"))
+                r
+            } catch (_: Throwable) {
+                runCatching { r?.release() }
+                null
+            }
+        }
+        if (created != null) {
+            retrieverRef = created
+            retrieverReady = true
+        } else {
+            retrieverFailed = true
+        }
+    }
+
+    DisposableEffect(currentUrl) {
+        onDispose {
+            val r = retrieverRef
+            retrieverRef = null
+            if (r != null) {
+                runCatching { r.release() }
+            }
+        }
+    }
+
+    // Grab real video frame for thumbnail scrub bubble (Tier 1 retriever -> Tier 2 live ExoPlayer PixelCopy).
+    LaunchedEffect(scrubMs, retrieverReady, retrieverFailed, isScrubFocused) {
+        if (!isScrubFocused || scrubMs < 0L || request.isLive) {
+            scrubLoading = false
             return@LaunchedEffect
         }
         val bucket = (scrubMs / 10_000L) * 10_000L
         val hit = thumbCache.get(bucket)
         if (hit != null) {
             scrubThumb = hit
+            scrubLoading = false
             return@LaunchedEffect
         }
-        delay(120L)
-        val bmp = extractVideoFrame(currentUrl, bucket)
-        if (bmp != null) {
-            thumbCache.put(bucket, bmp)
-            scrubThumb = bmp
+        if (retrieverReady && retrieverRef != null) {
+            delay(150L)
+            scrubLoading = true
+            val bmp = withContext(Dispatchers.IO) {
+                retrieverMutex.withLock {
+                    val r = retrieverRef ?: return@withLock null
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            r.getScaledFrameAtTime(bucket * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
+                                ?: r.getScaledFrameAtTime(bucket * 1000L, MediaMetadataRetriever.OPTION_PREVIOUS_SYNC, 320, 180)
+                        } else {
+                            r.getFrameAtTime(bucket * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                                val h = ((raw.height.toFloat() / raw.width.coerceAtLeast(1)) * 320).toInt().coerceIn(120, 240)
+                                Bitmap.createScaledBitmap(raw, 320, h, true)
+                            }
+                        }
+                    }.getOrNull()
+                }
+            }
+            if (bmp != null) {
+                thumbCache.put(bucket, bmp)
+                scrubThumb = bmp
+            } else {
+                retrieverFailed = true
+            }
+            scrubLoading = false
+        } else if (retrieverFailed) {
+            // Tier 2: Pause and temporarily seek ExoPlayer so PixelCopy grabs a real frame even on MKV/HEVC/HLS.
+            if (player.isPlaying) player.pause()
+            delay(260L)
+            scrubLoading = true
+            liveScrubMoved = true
+            player.seekTo(scrubMs)
+            repeat(12) {
+                delay(65L)
+                if (player.playbackState == Player.STATE_READY) return@repeat
+            }
+            delay(80L)
+            val liveBmp = capturePlayerViewFrame(playerViewRef, player.videoSize.width, player.videoSize.height, 320)
+            if (liveBmp != null) {
+                thumbCache.put(bucket, liveBmp)
+                scrubThumb = liveBmp
+            }
+            scrubLoading = false
         }
     }
 
@@ -671,7 +838,7 @@ fun CitadelPlayerScreen(
                         setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
                         setBottomPaddingFraction(0.06f)
                     }
-                }
+                }.also { playerViewRef = it }
             },
             update = { view ->
                 view.resizeMode = resizeModes[aspectModeIdx]
@@ -829,6 +996,18 @@ fun CitadelPlayerScreen(
                                         AsyncImage(model = fallbackImg, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                     }
                                 }
+                                if (scrubLoading) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xBB000000))
+                                            .padding(4.dp),
+                                    ) {
+                                        CircularProgressIndicator(color = accentColor, strokeWidth = 2.dp, modifier = Modifier.size(12.dp))
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -852,9 +1031,28 @@ fun CitadelPlayerScreen(
                                 .border(if (isScrubFocused) 1.5.dp else 0.dp, if (isScrubFocused) accentColor else Color.Transparent, RoundedCornerShape(10.dp))
                                 .background(if (isScrubFocused) Color(0x33FFFFFF) else Color.Transparent)
                                 .onFocusChanged {
+                                    val gaining = it.isFocused && !isScrubFocused
+                                    val losing = !it.isFocused && isScrubFocused
                                     isScrubFocused = it.isFocused
-                                    if (it.isFocused && scrubMs < 0L) scrubMs = posMs
-                                    if (!it.isFocused) scrubMs = -1L
+                                    if (gaining) {
+                                        preScrubPosMs = posMs
+                                        wasPlayingBeforeScrub = isPlaying
+                                        liveScrubMoved = false
+                                        scrubMs = posMs
+                                        scope.launch {
+                                            val seed = capturePlayerViewFrame(playerViewRef, player.videoSize.width, player.videoSize.height, 320)
+                                            if (seed != null && scrubThumb == null) scrubThumb = seed
+                                        }
+                                    }
+                                    if (losing) {
+                                        if (liveScrubMoved) {
+                                            player.seekTo(preScrubPosMs)
+                                            if (wasPlayingBeforeScrub) player.play()
+                                            liveScrubMoved = false
+                                        }
+                                        scrubMs = -1L
+                                        scrubLoading = false
+                                    }
                                 }
                                 .onPreviewKeyEvent { evt ->
                                     if (evt.type == KeyEventType.KeyDown && isScrubFocused) {
@@ -877,9 +1075,23 @@ fun CitadelPlayerScreen(
                                                 if (scrubMs >= 0L) {
                                                     player.seekTo(scrubMs)
                                                     posMs = scrubMs
+                                                    liveScrubMoved = false
+                                                    if (wasPlayingBeforeScrub) player.play()
                                                     scrubMs = -1L
+                                                    scrubLoading = false
                                                 }
                                                 wakeControls()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            AndroidKeyEvent.KEYCODE_BACK -> {
+                                                if (liveScrubMoved) {
+                                                    player.seekTo(preScrubPosMs)
+                                                    if (wasPlayingBeforeScrub) player.play()
+                                                    liveScrubMoved = false
+                                                }
+                                                scrubMs = -1L
+                                                scrubLoading = false
+                                                playPauseFocusRequester.requestFocus()
                                                 return@onPreviewKeyEvent true
                                             }
                                         }
@@ -1120,6 +1332,17 @@ fun CitadelPlayerScreen(
                                 }
                                 act.biography?.takeIf { it.isNotBlank() }?.let { bio ->
                                     item { Text(bio, color = Color(0xFFE4E4E7), fontSize = 12.sp, lineHeight = 16.sp) }
+                                }
+                                item {
+                                    Spacer(Modifier.height(6.dp))
+                                    TvPillButton(
+                                        label = "Open Full Profile",
+                                        icon = Icons.Rounded.Person,
+                                        selected = true,
+                                        accentColor = accentColor,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { onOpenFullActorProfile(act.id) },
+                                    )
                                 }
                             }
                         }

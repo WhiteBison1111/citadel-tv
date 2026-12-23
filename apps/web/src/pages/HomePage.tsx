@@ -1490,6 +1490,7 @@ export const HomePage: React.FC = () => {
 
     try {
       let resolvedMeta = meta;
+      let resolvedOriginalLanguage: string | undefined;
       let resolvedImdb =
         imdbOverride ||
         meta.imdbId ||
@@ -1500,6 +1501,7 @@ export const HomePage: React.FC = () => {
         const tmdbDetails = await fetchTitleDetails(meta.type, meta.id).catch(() => null);
         if (tmdbDetails) {
           resolvedImdb = tmdbDetails.imdbId;
+          resolvedOriginalLanguage = tmdbDetails.originalLanguage;
           resolvedMeta = {
             ...resolvedMeta,
             name: tmdbDetails.title || resolvedMeta.name,
@@ -1626,6 +1628,7 @@ export const HomePage: React.FC = () => {
         imdbId: resolvedImdb,
         mediaType: resolvedMeta.type === 'series' ? 'series' : 'movie',
         title: cleanName,
+        originalLanguage: resolvedOriginalLanguage,
         releaseYear: resolvedMeta.releaseInfo,
         poster: resolvedMeta.poster,
         backdrop: ep?.thumbnail || resolvedMeta.background || resolvedMeta.poster,

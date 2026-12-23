@@ -240,9 +240,18 @@ export async function resolveStreamUrlForWeb(rawUrl: string): Promise<{
     );
     if (res.ok) {
       const data = (await res.json()) as {
+        ok?: boolean;
         resolvedUrl?: string;
         corsAllowed?: boolean;
       };
+      if (data.ok === false) {
+        return {
+          playableUrl: rawUrl,
+          resolvedUrl: rawUrl,
+          corsAllowed: false,
+          usedProxy: false,
+        };
+      }
       const resolvedUrl = data.resolvedUrl || rawUrl;
       if (data.corsAllowed === true) {
         return { playableUrl: resolvedUrl, resolvedUrl, corsAllowed: true, usedProxy: false };

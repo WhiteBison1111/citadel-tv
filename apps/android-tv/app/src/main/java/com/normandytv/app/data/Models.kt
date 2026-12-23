@@ -237,19 +237,66 @@ data class ActorCredit(
     val mediaType: String = "movie",
     val character: String? = null,
     val poster: String? = null,
+    val year: Int? = null,
     val releaseInfo: String? = null,
     val voteAverage: Double? = null,
+)
+
+@Serializable
+data class ActorAward(
+    val name: String = "",
+    val year: String = "",
+    val status: String = "nominated",
+)
+
+@Serializable
+data class PopularityPoint(
+    val date: String = "",
+    val value: Double = 0.0,
+)
+
+@Serializable
+data class SharedTitle(
+    val id: String = "",
+    val mediaType: String = "movie",
+    val title: String = "",
+    val year: Int? = null,
+    val poster: String? = null,
+    val coStarCharacter: String? = null,
+)
+
+@Serializable
+data class WorkedWithCoStar(
+    val id: Int = 0,
+    val name: String = "",
+    val profilePath: String? = null,
+    val titlesTogether: Int = 0,
+    val firstYear: Int? = null,
+    val latestYear: Int? = null,
+    val firstTitle: String? = null,
+    val latestTitle: String? = null,
+    val sharedTitles: List<SharedTitle> = emptyList(),
 )
 
 @Serializable
 data class ActorProfile(
     val id: Int = 0,
     val name: String = "",
+    val subtitle: String? = null,
     val biography: String? = null,
     val birthday: String? = null,
+    val age: Int? = null,
     val placeOfBirth: String? = null,
     val profilePath: String? = null,
     val knownForDepartment: String? = null,
+    val trendingRank: Int? = null,
+    val awardsWon: Int = 0,
+    val awardsNominated: Int = 0,
+    val awards: List<ActorAward> = emptyList(),
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val firstRoleYear: Int? = null,
+    val popularitySeries: List<PopularityPoint> = emptyList(),
     val credits: List<ActorCredit> = emptyList(),
 )
 

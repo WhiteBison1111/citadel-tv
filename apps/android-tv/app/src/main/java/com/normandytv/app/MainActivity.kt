@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
                             onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },
                             onAnalyzeXRay = { pos, b64 -> vm.runXRay(activePlayback, pos, b64) },
                             onLoadActor = { vm.loadActorForXRay(it) },
+                            onOpenFullActorProfile = { id -> vm.openActorFromPlayer(id) },
                             onSwitchSource = { stream ->
                                 val match = state.selectedMatch
                                 val title = state.selectedTitle
@@ -134,6 +135,28 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onClose = { vm.handleBack() },
+                        )
+                    } else if (state.selectedActor != null) {
+                        // Full-screen Actor Profile without NavRail so focus never jumps to the Account rail button.
+                        ActorDetailScreen(
+                            state = state,
+                            accentColor = accent,
+                            onBack = { vm.handleBack() },
+                            onOpenTitle = { vm.openTitleDetail(it) },
+                            onOpenActor = { vm.openActor(it) },
+                        )
+                    } else if (state.selectedTitle != null) {
+                        // Full-screen Title Detail without NavRail so clicking any movie/show focuses Play cleanly.
+                        TitleDetailScreen(
+                            state = state,
+                            accentColor = accent,
+                            onBack = { vm.handleBack() },
+                            onPlay = { item, s, e, epTitle, stream -> vm.playMedia(item, s, e, epTitle, 0, stream) },
+                            onToggleWatchlist = { vm.toggleWatchlist(it) },
+                            onSelectSeason = { id, s -> vm.loadSeason(id, s) },
+                            onOpenActor = { vm.openActor(it) },
+                            onOpenTitle = { vm.openTitleDetail(it) },
+                            onRateTitle = { item, rating -> vm.rateTitle(item, rating) },
                         )
                     } else {
                         // True side-by-side Row so Left/Right D-pad jumps cleanly between NavRail and the page at ANY scroll depth.
@@ -153,26 +176,8 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxHeight()
                                     .focusGroup(),
                             ) {
-                                when {
-                                    state.selectedActor != null -> ActorDetailScreen(
-                                        state = state,
-                                        accentColor = accent,
-                                        onBack = { vm.handleBack() },
-                                        onOpenTitle = { vm.openTitleDetail(it) },
-                                    )
-                                    state.selectedTitle != null -> TitleDetailScreen(
-                                        state = state,
-                                        accentColor = accent,
-                                        onBack = { vm.handleBack() },
-                                        onPlay = { item, s, e, epTitle, stream -> vm.playMedia(item, s, e, epTitle, 0, stream) },
-                                        onToggleWatchlist = { vm.toggleWatchlist(it) },
-                                        onSelectSeason = { id, s -> vm.loadSeason(id, s) },
-                                        onOpenActor = { vm.openActor(it) },
-                                        onOpenTitle = { vm.openTitleDetail(it) },
-                                        onRateTitle = { item, rating -> vm.rateTitle(item, rating) },
-                                    )
-                                    else -> when (state.activeTab) {
-                                        AppTab.HOME -> HomeScreen(
+                                when (state.activeTab) {
+                                    AppTab.HOME -> HomeScreen(
                                             state = state,
                                             accentColor = accent,
                                             onOpenDetail = { vm.openTitleDetail(it) },
@@ -261,7 +266,6 @@ class MainActivity : ComponentActivity() {
                                             onCheckUpdates = { vm.checkForUpdates(silent = false) },
                                             onInstallUpdate = { vm.installLatestUpdate() },
                                         )
-                                    }
                                 }
                             }
                         }

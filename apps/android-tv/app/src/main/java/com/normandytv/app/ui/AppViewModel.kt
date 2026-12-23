@@ -40,6 +40,7 @@ import com.normandytv.app.data.UserProfile
 import com.normandytv.app.data.WatchHistoryEntry
 import com.normandytv.app.data.WeTubeVideo
 import com.normandytv.app.data.WorkerApiClient
+import com.normandytv.app.data.WorkedWithCoStar
 import com.normandytv.app.data.XRayResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -95,7 +96,9 @@ data class AppUiState(
     val titleStreams: List<ResolvedStream> = emptyList(),
     val detailsLoading: Boolean = false,
     val selectedActor: ActorProfile? = null,
+    val selectedActorCoStars: List<WorkedWithCoStar> = emptyList(),
     val actorLoading: Boolean = false,
+    val actorCoStarsLoading: Boolean = false,
     val livePresets: List<PublicIptvPreset> = emptyList(),
     val enabledPresets: List<String> = emptyList(),
     val liveChannels: List<LiveChannel> = emptyList(),
@@ -200,7 +203,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             s.cwMenuEntry != null -> _state.update { it.copy(cwMenuEntry = null) }
             s.showQrDialog -> _state.update { it.copy(showQrDialog = false) }
             s.activePlayback != null -> _state.update { it.copy(activePlayback = null) }
-            s.selectedActor != null -> _state.update { it.copy(selectedActor = null) }
+            s.selectedActor != null -> _state.update { it.copy(selectedActor = null, selectedActorCoStars = emptyList(), actorCoStarsLoading = false) }
             s.selectedTitle != null -> _state.update { it.copy(selectedTitle = null, selectedDetails = null) }
             s.selectedMatch != null -> closeSportsMatch()
             s.activeTab != AppTab.HOME -> _state.update { it.copy(activeTab = AppTab.HOME) }
@@ -839,11 +842,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openActor(actorId: Int) {
-        _state.update { it.copy(actorLoading = true) }
+        if (actorId <= 0) return
+        _state.update {
+            it.copy(
+                actorLoading = true,
+                actorCoStarsLoading = true,
+                selectedActorCoStars = emptyList(),
+            )
+        }
         viewModelScope.launch {
             val profile = runCatching { workerApi.fetchActorProfile(actorId) }.getOrNull()
-            _state.update { it.copy(selectedActor = profile, actorLoading = false) }
+            _state.update {
+                if (profile != null) {
+                    it.copy(selectedActor = profile, actorLoading = false)
+                } else {
+                    it.copy(actorLoading = false, statusBanner = "Could not load actor profile (check TMDB key)")
+                }
+            }
         }
+        viewModelScope.launch {
+            val coStars = runCatching { workerApi.fetchActorWorkedWith(actorId) }.getOrDefault(emptyList())
+            _state.update {
+                if (it.selectedActor?.id == actorId || it.actorLoading) {
+                    it.copy(selectedActorCoStars = coStars, actorCoStarsLoading = false)
+                } else {
+                    it.copy(actorCoStarsLoading = false)
+                }
+            }
+        }
+    }
+
+    fun openActorFromPlayer(actorId: Int) {
+        _state.update { it.copy(activePlayback = null) }
+        openActor(actorId)
     }
 
     fun toggleWatchlist(item: MediaItem) {

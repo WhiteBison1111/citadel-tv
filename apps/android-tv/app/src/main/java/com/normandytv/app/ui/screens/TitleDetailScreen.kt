@@ -2,6 +2,7 @@ package com.normandytv.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,14 +34,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -79,6 +84,24 @@ fun TitleDetailScreen(
     val backdrop = details?.backdrop ?: item.heroUrl
     val poster = details?.poster ?: item.thumbUrl
     var showSources by remember { mutableStateOf(false) }
+    val playFocusRequester = remember { FocusRequester() }
+    val sourcesCloseRequester = remember { FocusRequester() }
+
+    LaunchedEffect(item.id) {
+        repeat(6) {
+            withFrameNanos { }
+            if (runCatching { playFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+
+    LaunchedEffect(showSources) {
+        if (showSources) {
+            repeat(6) {
+                withFrameNanos { }
+                if (runCatching { sourcesCloseRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(CitadelColors.Background)) {
         LazyColumn(
@@ -148,12 +171,13 @@ fun TitleDetailScreen(
                                     Text(overview, color = Color(0xFFE4E4E7), fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
                                 }
                                 Spacer(Modifier.height(12.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.focusGroup()) {
                                     TvPillButton(
                                         label = "Play",
                                         icon = Icons.Rounded.PlayArrow,
                                         selected = true,
                                         accentColor = accentColor,
+                                        modifier = Modifier.focusRequester(playFocusRequester),
                                         onClick = { onPlay(item, null, null, null, null) },
                                     )
                                     TvPillButton(
@@ -340,7 +364,7 @@ fun TitleDetailScreen(
         if (showSources) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize().background(Color(0xCC000000)),
+                modifier = Modifier.fillMaxSize().background(Color(0xCC000000)).focusGroup(),
             ) {
                 Column(
                     modifier = Modifier
@@ -357,7 +381,7 @@ fun TitleDetailScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Select Source", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        TvPillButton("Close", accentColor) { showSources = false }
+                        TvPillButton("Close", accentColor, modifier = Modifier.focusRequester(sourcesCloseRequester)) { showSources = false }
                     }
                     Spacer(Modifier.height(12.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {

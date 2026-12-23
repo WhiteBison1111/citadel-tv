@@ -279,46 +279,7 @@ export const VideoPlayerModal: React.FC = () => {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const audioSourceConnectedRef = useRef(false);
-
   const audioBoostDb = playback.audioBoostDb ?? 6;
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!vid || audioBoostDb <= 0) {
-      if (gainNodeRef.current) {
-        gainNodeRef.current.gain.value = 1;
-      }
-      return;
-    }
-    if (!audioSourceConnectedRef.current && vid.crossOrigin === 'anonymous') {
-      try {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        const source = ctx.createMediaElementSource(vid);
-        const comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -24;
-        comp.knee.value = 18;
-        comp.ratio.value = 4;
-        comp.attack.value = 0.005;
-        comp.release.value = 0.15;
-        const gain = ctx.createGain();
-        gain.gain.value = Math.min(4.0, Math.pow(10, audioBoostDb / 20));
-        source.connect(comp);
-        comp.connect(gain);
-        gain.connect(ctx.destination);
-        audioCtxRef.current = ctx;
-        gainNodeRef.current = gain;
-        audioSourceConnectedRef.current = true;
-      } catch {
-        // Ignore Web Audio attach failures on restricted/CORS media elements
-      }
-    } else if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = Math.min(4.0, Math.pow(10, audioBoostDb / 20));
-    }
-    if (audioCtxRef.current?.state === 'suspended') {
-      void audioCtxRef.current.resume().catch(() => {});
-    }
-  }, [audioBoostDb, activePlayback?.mediaId, activePlayback?.currentStream?.url]);
 
   const [isPaused, setIsPaused] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -363,6 +324,91 @@ export const VideoPlayerModal: React.FC = () => {
   const [transmuxBridgeActive, setTransmuxBridgeActive] = useState(false);
   const [activeTransmuxServerUrl, setActiveTransmuxServerUrl] = useState('');
   const [activeEncoderLabel, setActiveEncoderLabel] = useState('');
+
+  const resetWebAudioBoost = useCallback(() => {
+    const ctx = audioCtxRef.current;
+    audioCtxRef.current = null;
+    gainNodeRef.current = null;
+    audioSourceConnectedRef.current = false;
+    if (ctx) {
+      void ctx.close().catch(() => {});
+    }
+  }, []);
+
+  const syncWebAudioBoost = useCallback(
+    (vid: HTMLVideoElement | null) => {
+      if (isIos || nativeAndroid || embeddedMpv || moviActive || !vid) {
+        return;
+      }
+      if (audioBoostDb <= 0) {
+        if (gainNodeRef.current) {
+          gainNodeRef.current.gain.value = 1;
+        }
+        return;
+      }
+      const src = vid.currentSrc || vid.src || '';
+      const isCorsSafeSrc =
+        Boolean(src) &&
+        (src.startsWith(window.location.origin) ||
+          src.includes('/api/proxy') ||
+          transmuxBridgeActive);
+      if (!audioSourceConnectedRef.current) {
+        if (vid.crossOrigin !== 'anonymous' || !isCorsSafeSrc) {
+          return;
+        }
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext })
+              .webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaElementSource(vid);
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -24;
+          comp.knee.value = 18;
+          comp.ratio.value = 4;
+          comp.attack.value = 0.005;
+          comp.release.value = 0.15;
+          const gain = ctx.createGain();
+          gain.gain.value = Math.min(4.0, Math.pow(10, audioBoostDb / 20));
+          source.connect(comp);
+          comp.connect(gain);
+          gain.connect(ctx.destination);
+          audioCtxRef.current = ctx;
+          gainNodeRef.current = gain;
+          audioSourceConnectedRef.current = true;
+        } catch {
+          // Leave native <video> audio intact if Web Audio cannot attach
+        }
+      } else if (gainNodeRef.current) {
+        gainNodeRef.current.gain.value = Math.min(4.0, Math.pow(10, audioBoostDb / 20));
+      }
+      if (audioCtxRef.current?.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+    },
+    [audioBoostDb, isIos, nativeAndroid, embeddedMpv, moviActive, transmuxBridgeActive],
+  );
+
+  // Clean up Web Audio graph on unmount
+  useEffect(() => () => resetWebAudioBoost(), [resetWebAudioBoost]);
+
+  // Adjust live gain node immediately when user changes audioBoostDb while already attached
+  useEffect(() => {
+    if (audioSourceConnectedRef.current && gainNodeRef.current) {
+      gainNodeRef.current.gain.value =
+        audioBoostDb > 0 ? Math.min(4.0, Math.pow(10, audioBoostDb / 20)) : 1;
+      if (audioCtxRef.current?.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+    }
+  }, [audioBoostDb]);
+
+  // Reset Web Audio graph whenever the underlying <video> stream switches
+  useEffect(() => {
+    resetWebAudioBoost();
+  }, [activePlayback?.mediaId, activePlayback?.season, activePlayback?.episode, activePlayback?.currentStream?.id, resetWebAudioBoost]);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [playableStreamUrl, setPlayableStreamUrl] = useState('');
   const [hoverSec, setHoverSec] = useState<number | null>(null);
@@ -1230,12 +1276,24 @@ export const VideoPlayerModal: React.FC = () => {
           : getDesktopBridgeInfo()?.transmuxUrl ?? '',
       );
 
-      // Mode 3 (Nuvio Web architecture): WebCodecs + FFmpeg WASM in-app canvas engine (iPad/iOS PWA & Desktop Web without transmux)
+      // Mode 3 (Nuvio Web architecture): WebCodecs + FFmpeg WASM in-app canvas engine
+      // Only engage Movi when the container/codec actually requires WASM demuxing so
+      // standard MP4/H.264/AAC streams play immediately via native <video> on Web & iOS.
+      const streamNeedsWebCodecs =
+        /\.mkv(\?|$)/i.test(playableUrl) ||
+        /\bmkv\b/i.test(activePlayback.currentStream.rawTitle) ||
+        isLikelyBrowserSilentCodec(activePlayback.currentStream) ||
+        (/\b(hevc|h\.?265|x265)\b/i.test(
+          `${activePlayback.currentStream.rawTitle} ${activePlayback.currentStream.badges.codec ?? ''}`,
+        ) &&
+          !detectBrowserAudioCapabilities().hevc);
+
       const canTryMovi =
         !nativeAndroid &&
         !embeddedMpv &&
         !activePlayback.isLive &&
         !/\.m3u8(\?|$)/i.test(playableUrl) &&
+        streamNeedsWebCodecs &&
         isMoviWebCodecsSupported() &&
         !transmuxOpt &&
         (!isIos ||
@@ -1252,7 +1310,11 @@ export const VideoPlayerModal: React.FC = () => {
         void stopActivePlayer();
         setMoviActive(true);
         setMoviBuffering(true);
+        // Wait one animation frame so <canvas> is visible and non-zero before Movi measures it
+        await new Promise<void>((resolveRaf) => requestAnimationFrame(() => resolveRaf()));
+        if (cancelled || !moviCanvasRef.current) return;
 
+        let moviLoaded = false;
         const ok = await mountMoviPlayer(moviCanvasRef.current, resolved.playableUrl, {
           startSec: requestedStartSec,
           volume: playerVolume,
@@ -1285,13 +1347,14 @@ export const VideoPlayerModal: React.FC = () => {
             }
           },
           onTracksReady: (tracks) => {
-            if (cancelled) return;
-            setEmbeddedTracks({
-              audio: tracks.audio.map((t) => ({ id: t.id, label: t.label, lang: t.lang })),
-              subtitles: tracks.subtitles.map((t) => ({ id: t.id, label: t.label, lang: t.lang })),
-            });
-            const selAud = tracks.audio.find((t) => t.selected);
-            if (selAud) setActiveAudioTrackId(selAud.id);
+            if (!cancelled) {
+              setEmbeddedTracks({
+                audio: tracks.audio.map((t) => ({ id: t.id, label: t.label, lang: t.lang })),
+                subtitles: tracks.subtitles.map((t) => ({ id: t.id, label: t.label, lang: t.lang })),
+              });
+              const selAud = tracks.audio.find((t) => t.selected);
+              if (selAud) setActiveAudioTrackId(selAud.id);
+            }
           },
           onSubtitleCue: (txt) => {
             if (!cancelled) setMoviSubtitleCue(txt);
@@ -1307,11 +1370,18 @@ export const VideoPlayerModal: React.FC = () => {
             destroyMoviPlayer();
             setMoviActive(false);
             setMoviBuffering(false);
+            // During initial load, let the `if (!moviStarted)` fallback below mount <video> ONCE
+            // instead of double-mounting or immediately blocking iOS native MP4/HLS fallback.
+            if (!moviLoaded) return;
             if (isIos) {
-              setPlaybackError({
-                isIosMkv: true,
-                message: `In-app WebCodecs could not decode this stream (${errMsg}). Tap Outplayer, VLC, Infuse, or VidHub below to open it natively.`,
-              });
+              if (/\.mkv(\?|$)/i.test(playableUrl) || /\bmkv\b/i.test(activePlayback.currentStream.rawTitle)) {
+                setPlaybackError({
+                  isIosMkv: true,
+                  message: `In-app WebCodecs could not decode this MKV stream (${errMsg}). Tap Outplayer, VLC, Infuse, or VidHub below to open it natively.`,
+                });
+              } else if (videoRef.current) {
+                void handleVideoElementError(videoRef.current);
+              }
             } else {
               setStatusMessage('Falling back to standard browser player...');
               setTimeout(() => setStatusMessage(null), 3000);
@@ -1336,6 +1406,7 @@ export const VideoPlayerModal: React.FC = () => {
           destroyMoviPlayer();
           return;
         }
+        moviLoaded = ok;
         moviStarted = ok;
       }
 
@@ -2989,8 +3060,9 @@ export const VideoPlayerModal: React.FC = () => {
         }
       `}</style>
 
-      {/* Single Active Video Surface */}
+      {/* Single Active Video Surface (fresh element per stream so Web Audio never silences a non-CORS source) */}
       <video
+        key={`${activePlayback.mediaId}:${activePlayback.season ?? 0}:${activePlayback.episode ?? 0}:${activePlayback.currentStream.id}`}
         ref={videoRef}
         playsInline
         style={{ transform: 'translateZ(0)' }}
@@ -3025,12 +3097,13 @@ export const VideoPlayerModal: React.FC = () => {
           setPlaybackError(null);
         }}
         onPause={() => setIsPaused(true)}
-        onPlay={() => {
+        onPlay={(e) => {
           setIsPaused(false);
           setPlaybackError(null);
           setShowXRay(false);
           setZoomPickMode(false);
           setZoomReticle(null);
+          syncWebAudioBoost(e.currentTarget);
         }}
         onError={(e) => {
           void handleVideoElementError(e.currentTarget);

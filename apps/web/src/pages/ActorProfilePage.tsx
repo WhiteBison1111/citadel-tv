@@ -12,7 +12,7 @@ function normalizeActorName(value?: string | null): string {
 }
 
 export const ActorProfilePage: React.FC = () => {
-  const { selectedActorId, selectedActorName, openActorProfile } = useAppStore();
+  const { selectedActorId, selectedActorName, openActorProfile, openTitleDetail } = useAppStore();
   const [tab, setTab] = useState<ActorTab>('overview');
   const [actor, setActor] = useState<ActorProfile | null>(null);
   const [coStars, setCoStars] = useState<WorkedWithCoStar[]>([]);
@@ -392,19 +392,34 @@ export const ActorProfilePage: React.FC = () => {
           {tab === 'credits' && (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
               {actor.credits.map((c) => (
-                <div key={`${c.mediaType}-${c.id}`} className="tv-panel overflow-hidden rounded-2xl">
+                <button
+                  key={`${c.mediaType}-${c.id}`}
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    openTitleDetail({
+                      id: `tmdb:${c.id}`,
+                      type: c.mediaType === 'tv' ? 'series' : 'movie',
+                      name: c.title,
+                      poster: c.poster,
+                      releaseInfo: c.year ? String(c.year) : undefined,
+                    });
+                    openActorProfile(null);
+                  }}
+                  className="tv-panel group overflow-hidden rounded-2xl text-left transition hover:scale-[1.02] hover:border-white/30"
+                >
                   <div className="aspect-[2/3] bg-zinc-900">
                     {c.poster && (
                       <img src={c.poster} alt={c.title} className="h-full w-full object-cover" />
                     )}
                   </div>
                   <div className="p-3">
-                    <div className="truncate text-xs font-semibold text-white">{c.title}</div>
+                    <div className="truncate text-xs font-semibold text-white group-hover:underline">{c.title}</div>
                     <div className="truncate text-[11px] text-zinc-400">
                       {c.year ?? '—'} {c.character ? `· ${c.character}` : ''}
                     </div>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -502,9 +517,21 @@ export const ActorProfilePage: React.FC = () => {
 
                     <div className="flex flex-1 gap-3 overflow-x-auto pb-1">
                       {selectedCoStar.sharedTitles.map((st) => (
-                        <div
+                        <button
                           key={`${st.mediaType}-${st.id}`}
-                          className="w-36 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/70"
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => {
+                            openTitleDetail({
+                              id: `tmdb:${st.id}`,
+                              type: st.mediaType === 'tv' ? 'series' : 'movie',
+                              name: st.title,
+                              poster: st.poster,
+                              releaseInfo: st.year ? String(st.year) : undefined,
+                            });
+                            openActorProfile(null);
+                          }}
+                          className="group w-36 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/70 text-left transition hover:scale-[1.02] hover:border-white/30"
                         >
                           <div className="aspect-[2/3] bg-zinc-800">
                             {st.poster && (
@@ -512,12 +539,12 @@ export const ActorProfilePage: React.FC = () => {
                             )}
                           </div>
                           <div className="p-2.5">
-                            <div className="truncate text-xs font-semibold text-white">{st.title}</div>
+                            <div className="truncate text-xs font-semibold text-white group-hover:underline">{st.title}</div>
                             <div className="truncate text-[10px] text-zinc-400">
                               {st.year} {st.coStarCharacter ? `· ${st.coStarCharacter}` : ''}
                             </div>
                           </div>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   </div>

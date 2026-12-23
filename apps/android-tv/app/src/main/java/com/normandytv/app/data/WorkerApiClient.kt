@@ -372,27 +372,94 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         val a = obj["actor"].objOrNull() ?: return null
         val credits = a["credits"].arrOrNull()?.mapNotNull { el ->
             val co = el.objOrNull() ?: return@mapNotNull null
+            val rawId = co["id"].str() ?: return@mapNotNull null
+            val normId = if (rawId.startsWith("tmdb:") || rawId.startsWith("tt")) rawId else "tmdb:$rawId"
+            val rawType = co["mediaType"].str() ?: co["type"].str() ?: "movie"
+            val normType = if (rawType.equals("tv", true) || rawType.equals("series", true)) "series" else "movie"
+            val year = co["year"].intVal()
             ActorCredit(
-                id = co["id"].str() ?: return@mapNotNull null,
+                id = normId,
                 title = co["title"].str() ?: co["name"].str() ?: "",
-                mediaType = co["mediaType"].str() ?: co["type"].str() ?: "movie",
+                mediaType = normType,
                 character = co["character"].str(),
                 poster = co["poster"].str(),
-                releaseInfo = co["releaseInfo"].str(),
+                year = year,
+                releaseInfo = co["releaseInfo"].str() ?: year?.toString(),
                 voteAverage = co["voteAverage"].doubleVal(),
+            )
+        } ?: emptyList()
+        val awards = a["awards"].arrOrNull()?.mapNotNull { el ->
+            val ao = el.objOrNull() ?: return@mapNotNull null
+            val name = ao["name"].str() ?: return@mapNotNull null
+            ActorAward(
+                name = name,
+                year = ao["year"].str().orEmpty(),
+                status = ao["status"].str() ?: "nominated",
+            )
+        } ?: emptyList()
+        val popSeries = a["popularitySeries"].arrOrNull()?.mapNotNull { el ->
+            val po = el.objOrNull() ?: return@mapNotNull null
+            PopularityPoint(
+                date = po["date"].str().orEmpty(),
+                value = po["value"].doubleVal() ?: 0.0,
             )
         } ?: emptyList()
         return ActorProfile(
             id = a["id"].intVal() ?: actorId,
             name = a["name"].str() ?: "",
+            subtitle = a["subtitle"].str(),
             biography = a["biography"].str(),
             birthday = a["birthday"].str(),
+            age = a["age"].intVal(),
             placeOfBirth = a["placeOfBirth"].str(),
             profilePath = a["profilePath"].str(),
-            knownForDepartment = a["knownForDepartment"].str(),
+            knownForDepartment = a["knownForDepartment"].str() ?: a["subtitle"].str(),
+            trendingRank = a["trendingRank"].intVal(),
+            awardsWon = a["awardsWon"].intVal() ?: 0,
+            awardsNominated = a["awardsNominated"].intVal() ?: 0,
+            awards = awards,
+            movieCount = a["movieCount"].intVal() ?: credits.count { it.mediaType == "movie" },
+            seriesCount = a["seriesCount"].intVal() ?: credits.count { it.mediaType == "series" },
+            firstRoleYear = a["firstRoleYear"].intVal(),
+            popularitySeries = popSeries,
             credits = credits,
         )
     }
+
+    suspend fun fetchActorWorkedWith(actorId: Int): List<WorkedWithCoStar> = runCatching {
+        val obj = getJson("/api/actors/$actorId/worked-with")
+        obj["coStars"].arrOrNull()?.mapNotNull { el ->
+            val o = el.objOrNull() ?: return@mapNotNull null
+            val id = o["id"].intVal() ?: return@mapNotNull null
+            val name = o["name"].str() ?: return@mapNotNull null
+            val shared = o["sharedTitles"].arrOrNull()?.mapNotNull { sEl ->
+                val so = sEl.objOrNull() ?: return@mapNotNull null
+                val rawId = so["id"].str() ?: return@mapNotNull null
+                val normId = if (rawId.startsWith("tmdb:") || rawId.startsWith("tt")) rawId else "tmdb:$rawId"
+                val rawType = so["mediaType"].str() ?: so["type"].str() ?: "movie"
+                val normType = if (rawType.equals("tv", true) || rawType.equals("series", true)) "series" else "movie"
+                SharedTitle(
+                    id = normId,
+                    mediaType = normType,
+                    title = so["title"].str() ?: "",
+                    year = so["year"].intVal(),
+                    poster = so["poster"].str(),
+                    coStarCharacter = so["coStarCharacter"].str(),
+                )
+            } ?: emptyList()
+            WorkedWithCoStar(
+                id = id,
+                name = name,
+                profilePath = o["profilePath"].str(),
+                titlesTogether = o["titlesTogether"].intVal() ?: shared.size,
+                firstYear = o["firstYear"].intVal(),
+                latestYear = o["latestYear"].intVal(),
+                firstTitle = o["firstTitle"].str(),
+                latestTitle = o["latestTitle"].str(),
+                sharedTitles = shared,
+            )
+        } ?: emptyList()
+    }.getOrDefault(emptyList())
 
     suspend fun fetchStreamsForTitle(
         addons: List<InstalledAddon>,
