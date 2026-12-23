@@ -965,10 +965,18 @@ export const SettingsPage: React.FC = () => {
         customId: cc.id,
       });
     }
-    return list.sort(
-      (a, b) => (catalogPrefs[a.key]?.order ?? 999) - (catalogPrefs[b.key]?.order ?? 999),
-    );
+    return list.sort((a, b) => {
+      const aEnabled = catalogPrefs[a.key]?.enabled !== false;
+      const bEnabled = catalogPrefs[b.key]?.enabled !== false;
+      if (aEnabled !== bEnabled) return aEnabled ? -1 : 1;
+      return (catalogPrefs[a.key]?.order ?? 999) - (catalogPrefs[b.key]?.order ?? 999);
+    });
   }, [addons, customCatalogs, catalogPrefs]);
+
+  const enabledStreamingServiceSet = React.useMemo(
+    () => new Set(appearance.enabledStreamingServices ?? DEFAULT_ENABLED_STREAMING_SERVICE_IDS),
+    [appearance.enabledStreamingServices],
+  );
 
   const orderedStreamingServices = React.useMemo(() => {
     const saved = appearance.streamingServiceOrder ?? [];
@@ -985,18 +993,32 @@ export const SettingsPage: React.FC = () => {
     for (const svc of all) {
       if (!seen.has(svc.id)) ordered.push(svc);
     }
-    return ordered;
-  }, [appearance.streamingServiceOrder]);
-
-  const enabledStreamingServiceSet = new Set(
-    appearance.enabledStreamingServices ?? DEFAULT_ENABLED_STREAMING_SERVICE_IDS,
-  );
+    const shown = ordered.filter((s) => enabledStreamingServiceSet.has(s.id));
+    const hidden = ordered.filter((s) => !enabledStreamingServiceSet.has(s.id));
+    return [...shown, ...hidden];
+  }, [appearance.streamingServiceOrder, enabledStreamingServiceSet]);
 
   const toggleStreamingService = (id: string) => {
-    const next = new Set(enabledStreamingServiceSet);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setAppearance({ ...appearance, enabledStreamingServices: Array.from(next) });
+    const nextEnabled = new Set(enabledStreamingServiceSet);
+    const willEnable = !nextEnabled.has(id);
+    if (willEnable) nextEnabled.add(id);
+    else nextEnabled.delete(id);
+
+    const others = orderedStreamingServices.filter((s) => s.id !== id);
+    const target = orderedStreamingServices.find((s) => s.id === id);
+    const shown = others.filter((s) => nextEnabled.has(s.id));
+    const hidden = others.filter((s) => !nextEnabled.has(s.id));
+    const reordered = target
+      ? willEnable
+        ? [...shown, target, ...hidden]
+        : [...shown, ...hidden, target]
+      : [...shown, ...hidden];
+
+    setAppearance({
+      ...appearance,
+      enabledStreamingServices: Array.from(nextEnabled),
+      streamingServiceOrder: reordered.map((s) => s.id),
+    });
   };
 
   const alwaysOpenStreamingSet = new Set(appearance.alwaysOpenStreamingServices ?? []);
@@ -1018,10 +1040,13 @@ export const SettingsPage: React.FC = () => {
   const moveStreamingService = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
     if (target < 0 || target >= orderedStreamingServices.length) return;
-    const next = [...orderedStreamingServices];
-    const current = next[idx];
-    const swap = next[target];
+    const current = orderedStreamingServices[idx];
+    const swap = orderedStreamingServices[target];
     if (!current || !swap) return;
+    if (enabledStreamingServiceSet.has(current.id) !== enabledStreamingServiceSet.has(swap.id)) {
+      return;
+    }
+    const next = [...orderedStreamingServices];
     next[idx] = swap;
     next[target] = current;
     setAppearance({
@@ -1032,15 +1057,21 @@ export const SettingsPage: React.FC = () => {
 
   const moveStreamingServiceToFront = (idx: number) => {
     if (idx <= 0) return;
+    const picked = orderedStreamingServices[idx];
+    if (!picked || !enabledStreamingServiceSet.has(picked.id)) return;
     const next = [...orderedStreamingServices];
-    const [picked] = next.splice(idx, 1);
-    if (!picked) return;
+    next.splice(idx, 1);
     next.unshift(picked);
     setAppearance({
       ...appearance,
       streamingServiceOrder: next.map((s) => s.id),
     });
   };
+
+  const enabledStudioSet = React.useMemo(
+    () => new Set(appearance.enabledStudios ?? DEFAULT_ENABLED_STUDIO_IDS),
+    [appearance.enabledStudios],
+  );
 
   const orderedStudios = React.useMemo(() => {
     const saved = appearance.studioOrder ?? [];
@@ -1057,25 +1088,42 @@ export const SettingsPage: React.FC = () => {
     for (const studio of all) {
       if (!seen.has(studio.id)) ordered.push(studio);
     }
-    return ordered;
-  }, [appearance.studioOrder]);
-
-  const enabledStudioSet = new Set(appearance.enabledStudios ?? DEFAULT_ENABLED_STUDIO_IDS);
+    const shown = ordered.filter((s) => enabledStudioSet.has(s.id));
+    const hidden = ordered.filter((s) => !enabledStudioSet.has(s.id));
+    return [...shown, ...hidden];
+  }, [appearance.studioOrder, enabledStudioSet]);
 
   const toggleStudio = (id: string) => {
-    const next = new Set(enabledStudioSet);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setAppearance({ ...appearance, enabledStudios: Array.from(next) });
+    const nextEnabled = new Set(enabledStudioSet);
+    const willEnable = !nextEnabled.has(id);
+    if (willEnable) nextEnabled.add(id);
+    else nextEnabled.delete(id);
+
+    const others = orderedStudios.filter((s) => s.id !== id);
+    const target = orderedStudios.find((s) => s.id === id);
+    const shown = others.filter((s) => nextEnabled.has(s.id));
+    const hidden = others.filter((s) => !nextEnabled.has(s.id));
+    const reordered = target
+      ? willEnable
+        ? [...shown, target, ...hidden]
+        : [...shown, ...hidden, target]
+      : [...shown, ...hidden];
+
+    setAppearance({
+      ...appearance,
+      enabledStudios: Array.from(nextEnabled),
+      studioOrder: reordered.map((s) => s.id),
+    });
   };
 
   const moveStudio = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
     if (target < 0 || target >= orderedStudios.length) return;
-    const next = [...orderedStudios];
-    const current = next[idx];
-    const swap = next[target];
+    const current = orderedStudios[idx];
+    const swap = orderedStudios[target];
     if (!current || !swap) return;
+    if (enabledStudioSet.has(current.id) !== enabledStudioSet.has(swap.id)) return;
+    const next = [...orderedStudios];
     next[idx] = swap;
     next[target] = current;
     setAppearance({ ...appearance, studioOrder: next.map((s) => s.id) });
@@ -1083,9 +1131,10 @@ export const SettingsPage: React.FC = () => {
 
   const moveStudioToFront = (idx: number) => {
     if (idx <= 0) return;
+    const picked = orderedStudios[idx];
+    if (!picked || !enabledStudioSet.has(picked.id)) return;
     const next = [...orderedStudios];
-    const [picked] = next.splice(idx, 1);
-    if (!picked) return;
+    next.splice(idx, 1);
     next.unshift(picked);
     setAppearance({ ...appearance, studioOrder: next.map((s) => s.id) });
   };
@@ -1093,6 +1142,12 @@ export const SettingsPage: React.FC = () => {
   const moveCatalogOrder = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
     if (target < 0 || target >= discoveredCatalogs.length) return;
+    const current = discoveredCatalogs[idx];
+    const swap = discoveredCatalogs[target];
+    if (!current || !swap) return;
+    const currentEnabled = catalogPrefs[current.key]?.enabled !== false;
+    const swapEnabled = catalogPrefs[swap.key]?.enabled !== false;
+    if (currentEnabled !== swapEnabled) return;
     const reordered = [...discoveredCatalogs];
     [reordered[idx], reordered[target]] = [reordered[target], reordered[idx]];
     const nextPrefs = { ...catalogPrefs };
@@ -1100,6 +1155,30 @@ export const SettingsPage: React.FC = () => {
       const prev = nextPrefs[item.key];
       nextPrefs[item.key] = {
         enabled: prev?.enabled !== false,
+        order: pos,
+        customTitle: prev?.customTitle,
+      };
+    });
+    setCatalogPrefs(nextPrefs);
+  };
+
+  const toggleCatalogVisibility = (key: string) => {
+    const prevEnabled = catalogPrefs[key]?.enabled !== false;
+    const nextEnabled = !prevEnabled;
+    const others = discoveredCatalogs.filter((item) => item.key !== key);
+    const target = discoveredCatalogs.find((item) => item.key === key);
+    const shown = others.filter((item) => catalogPrefs[item.key]?.enabled !== false);
+    const hidden = others.filter((item) => catalogPrefs[item.key]?.enabled === false);
+    const reordered = target
+      ? nextEnabled
+        ? [...shown, target, ...hidden]
+        : [...shown, ...hidden, target]
+      : [...shown, ...hidden];
+    const nextPrefs = { ...catalogPrefs };
+    reordered.forEach((item, pos) => {
+      const prev = nextPrefs[item.key];
+      nextPrefs[item.key] = {
+        enabled: item.key === key ? nextEnabled : prev?.enabled !== false,
         order: pos,
         customTitle: prev?.customTitle,
       };
@@ -2245,87 +2324,105 @@ export const SettingsPage: React.FC = () => {
               <div className="space-y-2">
                 {orderedStreamingServices.map((svc, idx) => {
                   const enabled = enabledStreamingServiceSet.has(svc.id);
+                  const prevSvc = orderedStreamingServices[idx - 1];
+                  const nextSvc = orderedStreamingServices[idx + 1];
+                  const prevEnabled = prevSvc ? enabledStreamingServiceSet.has(prevSvc.id) : null;
+                  const nextEnabled = nextSvc ? enabledStreamingServiceSet.has(nextSvc.id) : null;
+                  const isFirstHidden = !enabled && prevEnabled === true;
+                  const hiddenCount = orderedStreamingServices.filter(
+                    (s) => !enabledStreamingServiceSet.has(s.id),
+                  ).length;
                   return (
-                    <div
-                      key={svc.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-zinc-950/60 px-4 py-3 text-xs"
-                    >
-                      <div className="flex min-w-0 flex-1 items-center gap-3">
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full ring-2 ring-white/10"
-                          style={{ backgroundColor: svc.color }}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 font-semibold text-white">
-                            <span>{svc.name}</span>
-                            {svc.monetization === 'free' && (
-                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
-                                Free
-                              </span>
-                            )}
-                          </div>
-                          <div className="truncate text-[11px] text-zinc-400">
-                            {svc.description}
+                    <React.Fragment key={svc.id}>
+                      {isFirstHidden && (
+                        <div className="pt-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                          Hidden ({hiddenCount})
+                        </div>
+                      )}
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+                          enabled
+                            ? 'border-white/10 bg-zinc-950/60'
+                            : 'border-white/5 bg-zinc-950/35 opacity-75'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full ring-2 ring-white/10"
+                            style={{ backgroundColor: svc.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 font-semibold text-white">
+                              <span>{svc.name}</span>
+                              {svc.monetization === 'free' && (
+                                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                                  Free
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-[11px] text-zinc-400">
+                              {svc.description}
+                            </div>
                           </div>
                         </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => moveStreamingServiceToFront(idx)}
+                            disabled={!enabled || idx === 0}
+                            className="rounded-lg bg-white/10 px-2 py-1.5 text-[10px] font-bold text-zinc-200 disabled:opacity-30"
+                            title="Move to front"
+                          >
+                            Front
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => moveStreamingService(idx, -1)}
+                            disabled={idx === 0 || prevEnabled !== enabled}
+                            className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
+                            title="Move up"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => moveStreamingService(idx, 1)}
+                            disabled={idx === orderedStreamingServices.length - 1 || nextEnabled !== enabled}
+                            className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
+                            title="Move down"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => toggleStreamingService(svc.id)}
+                            className={`rounded-full px-3 py-1 font-bold ${
+                              enabled ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {enabled ? 'Shown' : 'Hidden'}
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={!enabled}
+                            onClick={() => toggleAlwaysOpenStreaming(svc.id)}
+                            title="Keep this catalog expanded instead of collapsing it into a tile"
+                            className={`rounded-full px-2.5 py-1 font-semibold transition disabled:opacity-30 ${
+                              alwaysOpenStreamingSet.has(svc.id)
+                                ? 'bg-amber-500/20 text-amber-200'
+                                : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            {alwaysOpenStreamingSet.has(svc.id) ? 'Pin open' : 'Collapsed'}
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => moveStreamingServiceToFront(idx)}
-                          disabled={idx === 0}
-                          className="rounded-lg bg-white/10 px-2 py-1.5 text-[10px] font-bold text-zinc-200 disabled:opacity-30"
-                          title="Move to front"
-                        >
-                          Front
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => moveStreamingService(idx, -1)}
-                          disabled={idx === 0}
-                          className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
-                          title="Move up"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => moveStreamingService(idx, 1)}
-                          disabled={idx === orderedStreamingServices.length - 1}
-                          className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
-                          title="Move down"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => toggleStreamingService(svc.id)}
-                          className={`rounded-full px-3 py-1 font-bold ${
-                            enabled ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
-                          }`}
-                        >
-                          {enabled ? 'Shown' : 'Hidden'}
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          disabled={!enabled}
-                          onClick={() => toggleAlwaysOpenStreaming(svc.id)}
-                          title="Keep this catalog expanded instead of collapsing it into a tile"
-                          className={`rounded-full px-2.5 py-1 font-semibold transition disabled:opacity-30 ${
-                            alwaysOpenStreamingSet.has(svc.id)
-                              ? 'bg-amber-500/20 text-amber-200'
-                              : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          {alwaysOpenStreamingSet.has(svc.id) ? 'Pin open' : 'Collapsed'}
-                        </button>
-                      </div>
-                    </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -2378,80 +2475,98 @@ export const SettingsPage: React.FC = () => {
               <div className="space-y-2">
                 {orderedStudios.map((studio, idx) => {
                   const enabled = enabledStudioSet.has(studio.id);
+                  const prevStudio = orderedStudios[idx - 1];
+                  const nextStudio = orderedStudios[idx + 1];
+                  const prevEnabled = prevStudio ? enabledStudioSet.has(prevStudio.id) : null;
+                  const nextEnabled = nextStudio ? enabledStudioSet.has(nextStudio.id) : null;
+                  const isFirstHidden = !enabled && prevEnabled === true;
+                  const hiddenCount = orderedStudios.filter(
+                    (s) => !enabledStudioSet.has(s.id),
+                  ).length;
                   return (
-                    <div
-                      key={studio.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-zinc-950/60 px-4 py-3 text-xs"
-                    >
-                      <div className="flex min-w-0 flex-1 items-center gap-3">
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full ring-2 ring-white/10"
-                          style={{ backgroundColor: studio.color }}
-                        />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-white">{studio.name}</div>
-                          <div className="truncate text-[11px] text-zinc-400">
-                            {studio.description}
+                    <React.Fragment key={studio.id}>
+                      {isFirstHidden && (
+                        <div className="pt-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                          Hidden ({hiddenCount})
+                        </div>
+                      )}
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+                          enabled
+                            ? 'border-white/10 bg-zinc-950/60'
+                            : 'border-white/5 bg-zinc-950/35 opacity-75'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full ring-2 ring-white/10"
+                            style={{ backgroundColor: studio.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white">{studio.name}</div>
+                            <div className="truncate text-[11px] text-zinc-400">
+                              {studio.description}
+                            </div>
                           </div>
                         </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => moveStudioToFront(idx)}
+                            disabled={!enabled || idx === 0}
+                            className="rounded-lg bg-white/10 px-2 py-1.5 text-[10px] font-bold text-zinc-200 disabled:opacity-30"
+                            title="Move to front"
+                          >
+                            Front
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => moveStudio(idx, -1)}
+                            disabled={idx === 0 || prevEnabled !== enabled}
+                            className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
+                            title="Move up"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => moveStudio(idx, 1)}
+                            disabled={idx === orderedStudios.length - 1 || nextEnabled !== enabled}
+                            className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
+                            title="Move down"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => toggleStudio(studio.id)}
+                            className={`rounded-full px-3 py-1 font-bold ${
+                              enabled ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {enabled ? 'Shown' : 'Hidden'}
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={!enabled}
+                            onClick={() => toggleAlwaysOpenStudio(studio.id)}
+                            title="Keep this catalog expanded instead of collapsing it into a tile"
+                            className={`rounded-full px-2.5 py-1 font-semibold transition disabled:opacity-30 ${
+                              alwaysOpenStudioSet.has(studio.id)
+                                ? 'bg-amber-500/20 text-amber-200'
+                                : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            {alwaysOpenStudioSet.has(studio.id) ? 'Pin open' : 'Collapsed'}
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => moveStudioToFront(idx)}
-                          disabled={idx === 0}
-                          className="rounded-lg bg-white/10 px-2 py-1.5 text-[10px] font-bold text-zinc-200 disabled:opacity-30"
-                          title="Move to front"
-                        >
-                          Front
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => moveStudio(idx, -1)}
-                          disabled={idx === 0}
-                          className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
-                          title="Move up"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => moveStudio(idx, 1)}
-                          disabled={idx === orderedStudios.length - 1}
-                          className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
-                          title="Move down"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => toggleStudio(studio.id)}
-                          className={`rounded-full px-3 py-1 font-bold ${
-                            enabled ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
-                          }`}
-                        >
-                          {enabled ? 'Shown' : 'Hidden'}
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          disabled={!enabled}
-                          onClick={() => toggleAlwaysOpenStudio(studio.id)}
-                          title="Keep this catalog expanded instead of collapsing it into a tile"
-                          className={`rounded-full px-2.5 py-1 font-semibold transition disabled:opacity-30 ${
-                            alwaysOpenStudioSet.has(studio.id)
-                              ? 'bg-amber-500/20 text-amber-200'
-                              : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          {alwaysOpenStudioSet.has(studio.id) ? 'Pin open' : 'Collapsed'}
-                        </button>
-                      </div>
-                    </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -2470,63 +2585,75 @@ export const SettingsPage: React.FC = () => {
               ) : (
                 discoveredCatalogs.map((item, idx) => {
                   const enabled = catalogPrefs[item.key]?.enabled !== false;
+                  const prevItem = discoveredCatalogs[idx - 1];
+                  const nextItem = discoveredCatalogs[idx + 1];
+                  const prevEnabled = prevItem ? catalogPrefs[prevItem.key]?.enabled !== false : null;
+                  const nextEnabled = nextItem ? catalogPrefs[nextItem.key]?.enabled !== false : null;
+                  const isFirstHidden = !enabled && prevEnabled === true;
+                  const hiddenCount = discoveredCatalogs.filter(
+                    (c) => catalogPrefs[c.key]?.enabled === false,
+                  ).length;
                   return (
-                    <div
-                      key={item.key}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-zinc-900/70 px-4 py-3 text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-white">{item.name}</div>
-                        <div className="truncate text-[11px] text-zinc-400">
-                          {item.source} · {formatMediaTypeLabel(item.type)} · ID: {item.catalogId}
+                    <React.Fragment key={item.key}>
+                      {isFirstHidden && (
+                        <div className="pt-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                          Hidden ({hiddenCount})
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          data-focusable="true"
-                          onClick={() => moveCatalogOrder(idx, -1)}
-                          disabled={idx === 0}
-                          className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
-                          title="Move up"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          data-focusable="true"
-                          onClick={() => moveCatalogOrder(idx, 1)}
-                          disabled={idx === discoveredCatalogs.length - 1}
-                          className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
-                          title="Move down"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          data-focusable="true"
-                          onClick={() =>
-                            setCatalogPref(item.key, {
-                              enabled: !enabled,
-                              order: catalogPrefs[item.key]?.order ?? idx,
-                              customTitle: catalogPrefs[item.key]?.customTitle,
-                            })
-                          }
-                          className={`rounded-full px-3 py-1 font-bold ${
-                            enabled ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
-                          }`}
-                        >
-                          {enabled ? 'Shown' : 'Hidden'}
-                        </button>
-                        {item.customId && (
+                      )}
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+                          enabled
+                            ? 'border-white/10 bg-zinc-900/70'
+                            : 'border-white/5 bg-zinc-900/35 opacity-75'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-white">{item.name}</div>
+                          <div className="truncate text-[11px] text-zinc-400">
+                            {item.source} · {formatMediaTypeLabel(item.type)} · ID: {item.catalogId}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
                           <button
                             data-focusable="true"
-                            onClick={() => removeCustomCatalog(item.customId!)}
-                            className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-200 hover:bg-rose-500/20"
-                            title="Remove custom catalog"
+                            onClick={() => moveCatalogOrder(idx, -1)}
+                            disabled={idx === 0 || prevEnabled !== enabled}
+                            className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
+                            title="Move up"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <ArrowUp className="h-3.5 w-3.5" />
                           </button>
-                        )}
+                          <button
+                            data-focusable="true"
+                            onClick={() => moveCatalogOrder(idx, 1)}
+                            disabled={idx === discoveredCatalogs.length - 1 || nextEnabled !== enabled}
+                            className="rounded-lg bg-white/10 p-1.5 text-zinc-200 disabled:opacity-30"
+                            title="Move down"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            data-focusable="true"
+                            onClick={() => toggleCatalogVisibility(item.key)}
+                            className={`rounded-full px-3 py-1 font-bold ${
+                              enabled ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {enabled ? 'Shown' : 'Hidden'}
+                          </button>
+                          {item.customId && (
+                            <button
+                              data-focusable="true"
+                              onClick={() => removeCustomCatalog(item.customId!)}
+                              className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-200 hover:bg-rose-500/20"
+                              title="Remove custom catalog"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    </React.Fragment>
                   );
                 })
               )}
