@@ -181,6 +181,11 @@ export const SettingsPage: React.FC = () => {
     setByok,
     cloudUserId,
     cloudUserEmail,
+    cloudSyncStatus,
+    cloudSyncError,
+    unsyncedLocalAddonsCount,
+    pushActiveProfileToCloud,
+    pullActiveProfileFromCloud,
     keySyncMode,
     remoteKeyVault,
     vaultUnlocked,
@@ -3434,20 +3439,97 @@ export const SettingsPage: React.FC = () => {
                 Connect AIOStreams, AIOMetadata, PlavioHD, Real-Debrid / TorBox, and BYO M3U or Xtream guides.
               </p>
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs">
-                <span className="text-zinc-300">
-                  Profile: <strong className="text-white">{activeProfile?.name ?? 'Default'}</strong> &mdash; Add-ons &amp; playlists here belong only to this profile.
-                </span>
-                {profiles.length > 1 && (
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    onClick={() => setShowCopyAddonsModal(true)}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-semibold text-white transition hover:bg-white/20"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>Copy Add-ons Between Profiles</span>
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2 text-zinc-300">
+                  <span>
+                    Profile: <strong className="text-white">{activeProfile?.name ?? 'Default'}</strong> &mdash; Add-ons &amp; playlists here belong only to this profile.
+                  </span>
+                  {cloudUserId ? (
+                    unsyncedLocalAddonsCount > 0 ? (
+                      <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                        {unsyncedLocalAddonsCount} unsynced local add-on{unsyncedLocalAddonsCount === 1 ? '' : 's'}
+                      </span>
+                    ) : cloudSyncStatus === 'error' ? (
+                      <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                        Sync error{cloudSyncError ? `: ${cloudSyncError}` : ''}
+                      </span>
+                    ) : cloudSyncStatus === 'syncing' ? (
+                      <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                        Syncing...
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                        Synced to Cloud
+                      </span>
+                    )
+                  ) : (
+                    <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-zinc-300">
+                      Local only &mdash; sign in under Profiles
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {cloudUserId && (
+                    <>
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        disabled={cloudSyncStatus === 'syncing'}
+                        onClick={() => {
+                          setAddonMsg('Pushing add-ons & settings to Cloud...');
+                          void pushActiveProfileToCloud()
+                            .then(() =>
+                              setAddonMsg("Pushed this device's add-ons & settings to Cloud."),
+                            )
+                            .catch((err) =>
+                              setAddonMsg(
+                                err instanceof Error ? err.message : 'Failed to push to Cloud.',
+                              ),
+                            );
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold transition disabled:opacity-50 ${
+                          unsyncedLocalAddonsCount > 0
+                            ? 'border-amber-400/50 bg-amber-400 text-black hover:bg-amber-300'
+                            : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        }`}
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Push Add-ons to Cloud</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        disabled={cloudSyncStatus === 'syncing'}
+                        onClick={() => {
+                          setAddonMsg('Pulling latest add-ons & settings from Cloud...');
+                          void pullActiveProfileFromCloud()
+                            .then(() =>
+                              setAddonMsg('Pulled latest add-ons & settings from Cloud.'),
+                            )
+                            .catch((err) =>
+                              setAddonMsg(
+                                err instanceof Error ? err.message : 'Failed to pull from Cloud.',
+                              ),
+                            );
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/10 px-3 py-1 font-semibold text-sky-200 transition hover:bg-sky-500/20 disabled:opacity-50"
+                      >
+                        <Cloud className="h-3.5 w-3.5" />
+                        <span>Pull from Cloud</span>
+                      </button>
+                    </>
+                  )}
+                  {profiles.length > 1 && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => setShowCopyAddonsModal(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-semibold text-white transition hover:bg-white/20"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copy Add-ons Between Profiles</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 

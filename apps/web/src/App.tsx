@@ -67,6 +67,7 @@ export const App: React.FC = () => {
     setPinnedMatch,
     setActiveTab,
     cloudUserId,
+    cloudSyncStatus,
     keySyncMode,
     remoteKeyVault,
     vaultUnlocked,
@@ -174,8 +175,10 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Automatic Stremio / Nuvio addon manifest updater (startup + every 6 hours)
+  // Automatic Stremio / Nuvio addon manifest updater (startup + every 6 hours).
+  // Waits until initial cloud hydration settles so it never runs against stale local add-ons.
   useEffect(() => {
+    if (cloudUserId && cloudSyncStatus !== 'synced') return;
     const STALE_MS = 6 * 3600_000;
     let cancelled = false;
     const refreshStaleAddons = async () => {
@@ -203,7 +206,7 @@ export const App: React.FC = () => {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, []);
+  }, [cloudUserId, cloudSyncStatus]);
 
   // Listen for runtime Supabase pairing updates, #citadel-pair=... links, & ?tv-login=CODE#k=KEY approval links
   useEffect(() => {

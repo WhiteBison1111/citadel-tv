@@ -79,8 +79,11 @@ export const ProfilesPage: React.FC = () => {
     cloudSyncStatus,
     cloudLastSyncedAt,
     cloudSyncError,
+    unsyncedLocalAddonsCount,
     hydrateFromCloud,
     syncNow,
+    pushActiveProfileToCloud,
+    pullActiveProfileFromCloud,
     setCloudSession,
     setActiveTab,
   } = useAppStore();
@@ -344,6 +347,74 @@ export const ProfilesPage: React.FC = () => {
               {cloudSyncError && (
                 <div className="text-[11px] text-rose-300">{cloudSyncError}</div>
               )}
+
+              {unsyncedLocalAddonsCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+                  <span>
+                    {unsyncedLocalAddonsCount} add-on{unsyncedLocalAddonsCount === 1 ? '' : 's'} on this device aren&apos;t in Cloud yet (preserved safely).
+                  </span>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    disabled={cloudSyncStatus === 'syncing'}
+                    onClick={() => {
+                      setAuthStatus(null);
+                      void pushActiveProfileToCloud()
+                        .then(() =>
+                          setAuthStatus("Pushed this device's add-ons & settings to Cloud."),
+                        )
+                        .catch((err) =>
+                          setAuthStatus(err instanceof Error ? err.message : 'Push failed.'),
+                        );
+                    }}
+                    className="rounded-full bg-amber-400 px-3 py-1 text-[10px] font-bold text-black hover:bg-amber-300 disabled:opacity-50"
+                  >
+                    Push to Cloud
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1 text-[11px]">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  disabled={cloudSyncStatus === 'syncing'}
+                  onClick={() => {
+                    setAuthStatus(null);
+                    void pushActiveProfileToCloud()
+                      .then(() =>
+                        setAuthStatus("Pushed this device's add-ons & settings to Cloud."),
+                      )
+                      .catch((err) =>
+                        setAuthStatus(err instanceof Error ? err.message : 'Push failed.'),
+                      );
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1.5 font-semibold text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>Push This Device &rarr; Cloud</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  disabled={cloudSyncStatus === 'syncing'}
+                  onClick={() => {
+                    setAuthStatus(null);
+                    void pullActiveProfileFromCloud()
+                      .then(() =>
+                        setAuthStatus('Pulled latest add-ons & settings from Cloud.'),
+                      )
+                      .catch((err) =>
+                        setAuthStatus(err instanceof Error ? err.message : 'Pull failed.'),
+                      );
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-400/30 bg-sky-500/10 px-2.5 py-1.5 font-semibold text-sky-200 hover:bg-sky-500/20 disabled:opacity-50"
+                >
+                  <Cloud className="h-3 w-3" />
+                  <span>Pull Cloud &rarr; This Device</span>
+                </button>
+              </div>
+              {authStatus && <div className="text-[11px] text-emerald-200">{authStatus}</div>}
 
               {/* Clear role-based device linking actions */}
               <div className="grid gap-2 pt-2 sm:grid-cols-2">

@@ -144,6 +144,8 @@ interface AppState {
   cloudLastSyncedAt: string | null;
   cloudSyncError: string | null;
   profileSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>>;
+  localSettingsUpdatedAt: Record<string, string>;
+  unsyncedLocalAddonsCount: number;
   profiles: UserProfile[];
   activeProfileId: string;
   unlockedProfileIds: string[];
@@ -216,9 +218,11 @@ interface AppState {
   hydrateFromCloud: (
     userId: string,
     email: string | null,
-    options?: { interactiveLogin?: boolean },
+    options?: { interactiveLogin?: boolean; forcePullRemote?: boolean },
   ) => Promise<void>;
   syncNow: () => Promise<void>;
+  pushActiveProfileToCloud: () => Promise<void>;
+  pullActiveProfileFromCloud: () => Promise<void>;
   addOrUpdateProfile: (profile: UserProfile, seedOptions?: ProfileSeedOptions) => void;
   copyProfileAddons: (opts: CopyProfileAddonsOptions) => Promise<{ updatedProfiles: number; copiedAddons: number }>;
   selectProfile: (profileId: string) => void;
@@ -453,6 +457,8 @@ function createProfileScopedDefaults(profile?: UserProfile): Partial<AppState> {
 function createAccountScopedDefaults(): Partial<AppState> {
   return {
     profileSettingsCache: {},
+    localSettingsUpdatedAt: {},
+    unsyncedLocalAddonsCount: 0,
     unlockedProfileIds: [],
     byoChannels: [],
     youtubeAccount: null,
@@ -491,6 +497,7 @@ function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
     wetubeCardScale: state.wetubeCardScale,
     wetubeLayout: state.wetubeLayout,
     watchHistoryTombstones: state.watchHistoryTombstones[state.activeProfileId] ?? {},
+    settingsUpdatedAt: state.localSettingsUpdatedAt[state.activeProfileId] ?? undefined,
     followedTeams: state.followedTeams,
     favoriteSports: state.favoriteSports,
     favoriteLeagues: state.favoriteLeagues,
@@ -686,9 +693,17 @@ function applySettingsSnapshot(
 }
 
 function triggerSettingsCloudSync(state: AppState): void {
-  const payload = buildSettingsPayload(state);
+  const nowIso = new Date().toISOString();
+  const payload: CloudProfileSettingsPayload = {
+    ...buildSettingsPayload(state),
+    settingsUpdatedAt: nowIso,
+  };
   if (state.activeProfileId) {
     useAppStore.setState((cur) => ({
+      localSettingsUpdatedAt: {
+        ...cur.localSettingsUpdatedAt,
+        [state.activeProfileId]: nowIso,
+      },
       profileSettingsCache: {
         ...cur.profileSettingsCache,
         [state.activeProfileId]: payload,
@@ -697,11 +712,20 @@ function triggerSettingsCloudSync(state: AppState): void {
   }
   if (!state.cloudUserId || !isValidUuid(state.activeProfileId)) return;
   setTimeout(() => {
-    void syncProfileSettingsToCloud(state.activeProfileId, payload).catch((err) => {
-      useAppStore.setState({
-        cloudSyncError: err instanceof Error ? err.message : 'Settings sync failed',
+    void syncProfileSettingsToCloud(state.activeProfileId, payload)
+      .then(() => {
+        useAppStore.setState({
+          unsyncedLocalAddonsCount: 0,
+          cloudLastSyncedAt: nowIso,
+          cloudSyncStatus: 'synced',
+          cloudSyncError: null,
+        });
+      })
+      .catch((err) => {
+        useAppStore.setState({
+          cloudSyncError: err instanceof Error ? err.message : 'Settings sync failed',
+        });
       });
-    });
   }, 0);
 }
 
@@ -725,6 +749,8 @@ export const useAppStore = create<AppState>()(
       cloudLastSyncedAt: null,
       cloudSyncError: null,
       profileSettingsCache: {},
+      localSettingsUpdatedAt: {},
+      unsyncedLocalAddonsCount: 0,
       profiles: INITIAL_PROFILES,
       activeProfileId: INITIAL_PROFILES[0].id,
       unlockedProfileIds: [INITIAL_PROFILES[0].id],
@@ -1019,24 +1045,120 @@ export const useAppStore = create<AppState>()(
           }
 
           const targetProfile = orderedRemoteProfiles.find((p) => p.id === nextActiveId);
-          set({
-            profiles: orderedRemoteProfiles,
-            activeProfileId: nextActiveId,
-            lastProfileByUserId: {
-              ...latestLocal.lastProfileByUserId,
-              [userId]: nextActiveId,
-            },
-            pendingProfilePicker: shouldPromptPicker,
-            watchHistory: mergedHistory,
-            watchHistoryTombstones: mergedTombstonesByProfile,
-            profileSettingsCache: nextSettingsCache,
-            youtubeAccount: latestLocal.youtubeAccountsByProfile[nextActiveId] ?? null,
-            ...createProfileScopedDefaults(targetProfile),
-            ...applySettingsSnapshot(mergedActiveSettings, latestLocal),
-            cloudSyncStatus: 'synced',
-            cloudLastSyncedAt: new Date().toISOString(),
-            cloudSyncError: null,
+          const localTs = Date.parse(latestLocal.localSettingsUpdatedAt[nextActiveId] ?? '') || 0;
+          const remoteTs = Date.parse(activeRemoteSettings?.settingsUpdatedAt ?? '') || 0;
+          const defaultUrls = new Set(
+            DEFAULT_ADDONS.map((a) => normalizeManifestUrl(a.manifestUrl).toLowerCase()),
+          );
+          const remoteAddonUrls = new Set(
+            (activeRemoteSettings?.addons ?? []).map((a) =>
+              normalizeManifestUrl(a.manifestUrl).toLowerCase(),
+            ),
+          );
+          const localOnlyCustomAddons = latestLocal.addons.filter((a) => {
+            const norm = normalizeManifestUrl(a.manifestUrl).toLowerCase();
+            return norm && !defaultUrls.has(norm) && !remoteAddonUrls.has(norm);
           });
+
+          const canPreserveLocal =
+            !isAccountSwitch &&
+            !options?.forcePullRemote &&
+            latestLocal.activeProfileId === nextActiveId;
+
+          const localIsStrictlyNewer =
+            canPreserveLocal && localTs > 0 && localTs > remoteTs;
+          const protectUnstampedLocalAddons =
+            canPreserveLocal &&
+            !localIsStrictlyNewer &&
+            remoteTs === 0 &&
+            Boolean(activeRemoteSettings?.addons) &&
+            localOnlyCustomAddons.length > 0;
+
+          if (localIsStrictlyNewer) {
+            // Local edits are strictly newer than cloud — push local settings up instead of overwriting.
+            const pushedAt = new Date(Math.max(Date.now(), localTs)).toISOString();
+            const pushedPayload: CloudProfileSettingsPayload = {
+              ...buildSettingsPayload(latestLocal),
+              ...resolvedKeySync,
+              watchHistoryTombstones: mergedTombstonesByProfile[nextActiveId] ?? {},
+              settingsUpdatedAt: pushedAt,
+            };
+            nextSettingsCache[nextActiveId] = pushedPayload;
+            void syncProfileSettingsToCloud(nextActiveId, pushedPayload).catch(() => {});
+            set({
+              profiles: orderedRemoteProfiles,
+              activeProfileId: nextActiveId,
+              lastProfileByUserId: {
+                ...latestLocal.lastProfileByUserId,
+                [userId]: nextActiveId,
+              },
+              pendingProfilePicker: shouldPromptPicker,
+              watchHistory: mergedHistory,
+              watchHistoryTombstones: mergedTombstonesByProfile,
+              profileSettingsCache: nextSettingsCache,
+              localSettingsUpdatedAt: {
+                ...latestLocal.localSettingsUpdatedAt,
+                [nextActiveId]: pushedAt,
+              },
+              unsyncedLocalAddonsCount: 0,
+              youtubeAccount: latestLocal.youtubeAccountsByProfile[nextActiveId] ?? null,
+              ...(resolvedKeySync.keySyncMode === 'rls' && resolvedKeySync.syncedByokKeys
+                ? {
+                    keySyncMode: 'rls' as KeySyncMode,
+                    remoteKeyVault: null,
+                    byok: mergeSyncedByokKeys(latestLocal.byok, resolvedKeySync.syncedByokKeys),
+                  }
+                : resolvedKeySync.keySyncMode === 'vault' && resolvedKeySync.encryptedKeyVault
+                  ? {
+                      keySyncMode: 'vault' as KeySyncMode,
+                      remoteKeyVault: resolvedKeySync.encryptedKeyVault,
+                    }
+                  : {}),
+              cloudSyncStatus: 'synced',
+              cloudLastSyncedAt: new Date().toISOString(),
+              cloudSyncError: null,
+            });
+          } else {
+            const snapshotToApply = applySettingsSnapshot(mergedActiveSettings, latestLocal);
+            const resolvedAddons = protectUnstampedLocalAddons
+              ? latestLocal.addons
+              : snapshotToApply.addons;
+            if (protectUnstampedLocalAddons && nextSettingsCache[nextActiveId]) {
+              nextSettingsCache[nextActiveId] = {
+                ...nextSettingsCache[nextActiveId],
+                addons: latestLocal.addons,
+              };
+            }
+            set({
+              profiles: orderedRemoteProfiles,
+              activeProfileId: nextActiveId,
+              lastProfileByUserId: {
+                ...latestLocal.lastProfileByUserId,
+                [userId]: nextActiveId,
+              },
+              pendingProfilePicker: shouldPromptPicker,
+              watchHistory: mergedHistory,
+              watchHistoryTombstones: mergedTombstonesByProfile,
+              profileSettingsCache: nextSettingsCache,
+              localSettingsUpdatedAt: {
+                ...latestLocal.localSettingsUpdatedAt,
+                [nextActiveId]:
+                  activeRemoteSettings?.settingsUpdatedAt ??
+                  latestLocal.localSettingsUpdatedAt[nextActiveId] ??
+                  '',
+              },
+              unsyncedLocalAddonsCount: protectUnstampedLocalAddons
+                ? localOnlyCustomAddons.length
+                : 0,
+              youtubeAccount: latestLocal.youtubeAccountsByProfile[nextActiveId] ?? null,
+              ...createProfileScopedDefaults(targetProfile),
+              ...snapshotToApply,
+              ...(resolvedAddons ? { addons: resolvedAddons } : {}),
+              cloudSyncStatus: 'synced',
+              cloudLastSyncedAt: new Date().toISOString(),
+              cloudSyncError: null,
+            });
+          }
 
           if (
             resolvedKeySync.keySyncMode === 'vault' &&
@@ -1083,10 +1205,30 @@ export const useAppStore = create<AppState>()(
             });
           }
           await syncProfilesToCloud(s.cloudUserId, normalized.profiles);
-          await syncProfileSettingsToCloud(normalized.activeProfileId, buildSettingsPayload(get()));
-          const activeHist = normalized.watchHistory[normalized.activeProfileId] ?? [];
+          const remote = await pullCloudAccountState(s.cloudUserId);
+          const pid = normalized.activeProfileId;
+          const localTs = Date.parse(get().localSettingsUpdatedAt[pid] ?? '') || 0;
+          const remoteTs = Date.parse(remote.settingsByProfileId[pid]?.settingsUpdatedAt ?? '') || 0;
+          const hasRemoteRow = Boolean(
+            remote.settingsByProfileId[pid] &&
+              Object.keys(remote.settingsByProfileId[pid] ?? {}).length > 0,
+          );
+          if (!hasRemoteRow || (localTs > 0 && localTs > remoteTs)) {
+            const nowIso = new Date().toISOString();
+            const payload: CloudProfileSettingsPayload = {
+              ...buildSettingsPayload(get()),
+              settingsUpdatedAt: nowIso,
+            };
+            await syncProfileSettingsToCloud(pid, payload);
+            set((cur) => ({
+              localSettingsUpdatedAt: { ...cur.localSettingsUpdatedAt, [pid]: nowIso },
+              profileSettingsCache: { ...cur.profileSettingsCache, [pid]: payload },
+              unsyncedLocalAddonsCount: 0,
+            }));
+          }
+          const activeHist = normalized.watchHistory[pid] ?? [];
           if (activeHist.length > 0) {
-            await syncWatchHistoryBatchToCloud(normalized.activeProfileId, activeHist);
+            await syncWatchHistoryBatchToCloud(pid, activeHist);
           }
           await get().hydrateFromCloud(s.cloudUserId, s.cloudUserEmail);
         } catch (err) {
@@ -1095,6 +1237,60 @@ export const useAppStore = create<AppState>()(
             cloudSyncError: err instanceof Error ? err.message : 'Manual sync failed',
           });
         }
+      },
+
+      pushActiveProfileToCloud: async () => {
+        const s = get();
+        if (!s.cloudUserId || !isValidUuid(s.cloudUserId)) {
+          throw new Error('Sign in to Supabase Cloud first under Profiles.');
+        }
+        set({ cloudSyncStatus: 'syncing', cloudSyncError: null });
+        try {
+          const normalized = normalizeLocalProfileUuids(s);
+          if (normalized.activeProfileId !== s.activeProfileId) {
+            set({
+              profiles: normalized.profiles,
+              activeProfileId: normalized.activeProfileId,
+              unlockedProfileIds: normalized.unlockedProfileIds,
+              watchHistory: normalized.watchHistory,
+              watchHistoryTombstones: normalized.watchHistoryTombstones,
+              profileSettingsCache: normalized.profileSettingsCache,
+              youtubeAccountsByProfile: normalized.youtubeAccountsByProfile,
+            });
+          }
+          const pid = normalized.activeProfileId;
+          const nowIso = new Date().toISOString();
+          await syncProfilesToCloud(s.cloudUserId, normalized.profiles);
+          const payload: CloudProfileSettingsPayload = {
+            ...buildSettingsPayload(get()),
+            settingsUpdatedAt: nowIso,
+          };
+          await syncProfileSettingsToCloud(pid, payload);
+          const activeHist = normalized.watchHistory[pid] ?? [];
+          if (activeHist.length > 0) {
+            await syncWatchHistoryBatchToCloud(pid, activeHist);
+          }
+          set((cur) => ({
+            localSettingsUpdatedAt: { ...cur.localSettingsUpdatedAt, [pid]: nowIso },
+            profileSettingsCache: { ...cur.profileSettingsCache, [pid]: payload },
+            unsyncedLocalAddonsCount: 0,
+            cloudSyncStatus: 'synced',
+            cloudLastSyncedAt: nowIso,
+            cloudSyncError: null,
+          }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Push to cloud failed';
+          set({ cloudSyncStatus: 'error', cloudSyncError: msg });
+          throw err;
+        }
+      },
+
+      pullActiveProfileFromCloud: async () => {
+        const s = get();
+        if (!s.cloudUserId || !isValidUuid(s.cloudUserId)) {
+          throw new Error('Sign in to Supabase Cloud first under Profiles.');
+        }
+        await get().hydrateFromCloud(s.cloudUserId, s.cloudUserEmail, { forcePullRemote: true });
       },
 
       addOrUpdateProfile: (profile, seedOptions) => {
@@ -1939,14 +2135,24 @@ export const useAppStore = create<AppState>()(
         return toAdd.length;
       },
       updateAddonManifest: (addonId, manifest) => {
-        set((s) => ({
-          addons: s.addons.map((a) =>
+        // Local manifest cache update only — never overwrite Supabase addons_json on background refresh.
+        set((s) => {
+          const nextAddons = s.addons.map((a) =>
             a.id === addonId
               ? { ...a, name: manifest.name || a.name, manifest, manifestUpdatedAt: Date.now() }
               : a,
-          ),
-        }));
-        triggerSettingsCloudSync(get());
+          );
+          const pid = s.activeProfileId;
+          return {
+            addons: nextAddons,
+            profileSettingsCache: pid
+              ? {
+                  ...s.profileSettingsCache,
+                  [pid]: { ...(s.profileSettingsCache[pid] ?? {}), addons: nextAddons },
+                }
+              : s.profileSettingsCache,
+          };
+        });
       },
       importWatchHistory: (entries) => {
         if (entries.length === 0) return 0;
@@ -2089,6 +2295,7 @@ export const useAppStore = create<AppState>()(
         lastAccountEmail: s.lastAccountEmail,
         lastProfileByUserId: s.lastProfileByUserId,
         profileSettingsCache: s.profileSettingsCache,
+        localSettingsUpdatedAt: s.localSettingsUpdatedAt,
         youtubeAccountsByProfile: s.youtubeAccountsByProfile,
         titleOptimizer: s.titleOptimizer,
         controlCenter: s.controlCenter,

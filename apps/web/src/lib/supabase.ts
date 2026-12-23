@@ -182,6 +182,7 @@ export interface CloudProfileSettingsPayload {
   wetubeCardScale?: WeTubeCardScale;
   wetubeLayout?: WeTubeLayoutMode;
   watchHistoryTombstones?: Record<string, string>;
+  settingsUpdatedAt?: string;
   followedTeams: string[];
   favoriteSports: SportKey[];
   favoriteLeagues: string[];
@@ -293,6 +294,7 @@ export async function syncProfileSettingsToCloud(
         wetubeCardScale: payload.wetubeCardScale,
         wetubeLayout: payload.wetubeLayout,
         watchHistoryTombstones: payload.watchHistoryTombstones ?? {},
+        settingsUpdatedAt: payload.settingsUpdatedAt ?? new Date().toISOString(),
         keySyncMode: payload.keySyncMode ?? 'local',
         encryptedKeyVault: payload.keySyncMode === 'vault' ? (payload.encryptedKeyVault ?? null) : null,
         syncedByokKeys: payload.keySyncMode === 'rls' ? (payload.syncedByokKeys ?? null) : null,
@@ -415,6 +417,7 @@ interface RawSettingsRow {
     wetubeCardScale?: WeTubeCardScale;
     wetubeLayout?: WeTubeLayoutMode;
     watchHistoryTombstones?: Record<string, string>;
+    settingsUpdatedAt?: string;
     keySyncMode?: KeySyncMode;
     encryptedKeyVault?: EncryptedKeyVaultEnvelope | null;
     syncedByokKeys?: SyncedByokKeys | null;
@@ -518,6 +521,9 @@ function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayloa
       typeof row.catalogs_json.watchHistoryTombstones === 'object'
     ) {
       result.watchHistoryTombstones = row.catalogs_json.watchHistoryTombstones;
+    }
+    if (typeof row.catalogs_json.settingsUpdatedAt === 'string') {
+      result.settingsUpdatedAt = row.catalogs_json.settingsUpdatedAt;
     }
     if (typeof row.catalogs_json.wetubeSponsorBlock === 'boolean') {
       result.wetubeSponsorBlock = row.catalogs_json.wetubeSponsorBlock;
