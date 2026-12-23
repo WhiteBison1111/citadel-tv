@@ -254,8 +254,8 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             val cid = co["id"].str() ?: return@mapNotNull null
             val extra = co["extra"].arrOrNull()
             val requiresSearch = extra?.any { ex ->
-                val eo = ex.objOrNull()
-                eo?.get("name").str() == "search" && eo["isRequired"].boolVal() == true
+                val eo = ex.objOrNull() ?: return@any false
+                eo["name"].str() == "search" && eo["isRequired"].boolVal() == true
             } == true
             if (requiresSearch) return@mapNotNull null
             AddonCatalogDef(
