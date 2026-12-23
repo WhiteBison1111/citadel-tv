@@ -259,7 +259,10 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 val ratings = (tpObj["ratings"] as? JsonObject)?.mapNotNull { (k, v) ->
                     v.jsonPrimitive.contentOrNull?.let { k to it }
                 }?.toMap() ?: emptyMap()
-                ProfileTasteState(seedFavorites = seedFavs, ratings = ratings, likedTitles = liked)
+                val dismissed = (tpObj["dismissedShelfIds"] as? JsonArray)?.mapNotNull { el ->
+                    el.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }
+                } ?: emptyList()
+                ProfileTasteState(seedFavorites = seedFavs, ratings = ratings, likedTitles = liked, dismissedShelfIds = dismissed)
             }.getOrNull()
         }
         if (tasteProfile != null) {
@@ -286,6 +289,9 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 kidsModeOverride = appearanceObj?.get("kidsModeOverride")?.jsonPrimitive?.booleanOrNull ?: curApp.kidsModeOverride,
                 wetubeKidsMode = appearanceObj?.get("wetubeKidsMode")?.jsonPrimitive?.booleanOrNull ?: curApp.wetubeKidsMode,
                 wetubeSponsorBlock = playbackObj?.get("wetubeSponsorBlock")?.jsonPrimitive?.booleanOrNull ?: curApp.wetubeSponsorBlock,
+                audioBoostDb = playbackObj?.get("audioBoostDb")?.jsonPrimitive?.intOrNull ?: curApp.audioBoostDb,
+                onlyShowPreferredAudio = playbackObj?.get("onlyShowPreferredAudioLanguages")?.jsonPrimitive?.booleanOrNull ?: curApp.onlyShowPreferredAudio,
+                includeOriginalAudio = playbackObj?.get("includeOriginalAudio")?.jsonPrimitive?.booleanOrNull ?: curApp.includeOriginalAudio,
             ).also { store.saveAppearance(it) }
         } else null
 

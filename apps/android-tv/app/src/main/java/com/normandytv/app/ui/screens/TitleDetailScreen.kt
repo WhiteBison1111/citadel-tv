@@ -389,7 +389,7 @@ private fun EpisodeCard(
     accentColor: Color,
     onClick: () -> Unit,
 ) {
-    TvFocusableCard(accentColor = accentColor, modifier = Modifier.width(220.dp), onClick = onClick) {
+    TvFocusableCard(accentColor = accentColor, modifier = Modifier.width(256.dp), onClick = onClick) {
         Column {
             Box(
                 modifier = Modifier
@@ -418,11 +418,11 @@ private fun EpisodeCard(
                     Text("E${ep.episode}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            Column(Modifier.padding(9.dp)) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                 Text(ep.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!hideDesc && !ep.overview.isNullOrBlank()) {
-                    Spacer(Modifier.height(3.dp))
-                    Text(ep.overview, color = CitadelColors.TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
+                    Text(ep.overview, color = CitadelColors.TextSecondary, fontSize = 10.5.sp, lineHeight = 13.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

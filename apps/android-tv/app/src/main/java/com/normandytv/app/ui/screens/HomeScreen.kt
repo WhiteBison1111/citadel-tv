@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,12 +47,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +73,7 @@ import com.normandytv.app.ui.theme.TvPillButton
 import com.normandytv.app.ui.theme.TvPosterCard
 import com.normandytv.app.ui.theme.TvSectionHeader
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val GENRE_PILLS = listOf(
     "all" to "All Catalogs",
@@ -106,6 +110,8 @@ fun HomeScreen(
     onRefreshForYou: () -> Unit,
     onTasteSearchChange: (String) -> Unit,
     onToggleTasteFavorite: (MediaItem) -> Unit,
+    onDismissForYouShelf: (String) -> Unit,
+    onRestoreForYouShelves: () -> Unit,
 ) {
     val posterWidth = remember(state.appearance.cardScale) {
         when (state.appearance.cardScale) {
@@ -142,8 +148,11 @@ fun HomeScreen(
     val studioShelves = remember(visibleShelves) {
         visibleShelves.filter { it.categoryKind == "studio" || it.key.startsWith("studio-") }
     }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
             modifier = Modifier.fillMaxSize(),
@@ -194,6 +203,7 @@ fun HomeScreen(
                         watchlistIds = remember(state.watchlist) { state.watchlist.map { it.id }.toSet() },
                         heroCycleSec = state.appearance.heroCycleSec,
                         accentColor = accentColor,
+                        onHeroFocused = { scope.launch { listState.animateScrollToItem(0) } },
                         onOpenDetail = onOpenDetail,
                         onPlay = onPlay,
                         onToggleWatchlist = onToggleWatchlist,
@@ -384,6 +394,13 @@ fun HomeScreen(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (state.tasteProfile.dismissedShelfIds.isNotEmpty()) {
+                                    TvPillButton(
+                                        label = "Restore (${state.tasteProfile.dismissedShelfIds.size})",
+                                        accentColor = accentColor,
+                                        onClick = onRestoreForYouShelves,
+                                    )
+                                }
                                 TvPillButton(
                                     label = "Pick Favorites (${state.tasteProfile.seedFavorites.size})",
                                     icon = Icons.Rounded.AutoAwesome,
@@ -447,15 +464,46 @@ fun HomeScreen(
                             }
                         }
                     } else {
-                        items(state.forYouShelves, key = { "fy-${it.id}" }) { shelf ->
+                        val visibleForYou = state.forYouShelves.filterNot { it.id in state.tasteProfile.dismissedShelfIds }
+                        items(visibleForYou, key = { "fy-${it.id}" }) { shelf ->
                             val isAi = shelf.source == "ai" || shelf.kind == "ai_theme"
                             Column(Modifier.padding(start = 24.dp)) {
-                                Box(Modifier.padding(end = 28.dp)) {
-                                    TvSectionHeader(
-                                        title = shelf.title,
-                                        badge = if (isAi) "AI Theme" else "For You",
-                                        trailing = shelf.subtitle ?: "${shelf.items.size} picks",
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 28.dp, bottom = 8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(shelf.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(if (isAi) Color(0x33A78BFA) else Color.White.copy(alpha = 0.08f))
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                if (isAi) "AI Theme" else "For You",
+                                                color = if (isAi) Color(0xFFDDD6FE) else CitadelColors.TextSecondary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(shelf.subtitle ?: "${shelf.items.size} picks", color = CitadelColors.TextMuted, fontSize = 11.sp, maxLines = 1)
+                                        TvPillButton(
+                                            label = "",
+                                            icon = Icons.Rounded.Close,
+                                            accentColor = CitadelColors.Rose,
+                                            onClick = { onDismissForYouShelf(shelf.id) },
+                                        )
+                                    }
                                 }
                                 LazyRow(
                                     contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
@@ -1016,6 +1064,7 @@ private fun IsolatedHeroBanner(
     watchlistIds: Set<String>,
     heroCycleSec: Int,
     accentColor: Color,
+    onHeroFocused: () -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
     onPlay: (MediaItem) -> Unit,
     onToggleWatchlist: (MediaItem) -> Unit,
@@ -1034,8 +1083,12 @@ private fun IsolatedHeroBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(345.dp)
-            .background(CitadelColors.Background),
+            .padding(start = 24.dp, end = 24.dp, top = 16.dp)
+            .height(320.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(CitadelColors.Surface)
+            .border(1.dp, CitadelColors.Border, RoundedCornerShape(20.dp))
+            .onFocusChanged { if (it.hasFocus) onHeroFocused() },
     ) {
         item.heroUrl?.let { url ->
             AsyncImage(

@@ -109,6 +109,7 @@ export interface ActivePlaybackSession {
   imdbId?: string;
   mediaType: 'movie' | 'series' | 'sports' | 'channel' | 'wetube';
   title: string;
+  originalLanguage?: string;
   releaseYear?: string;
   poster?: string;
   backdrop?: string;
@@ -276,6 +277,8 @@ interface AppState {
   rateTitle: (item: StremioMetaPreview, value: TasteRatingValue | null) => void;
   setTasteSeeds: (seeds: TasteSeedTitle[]) => void;
   toggleTasteSeed: (item: TasteSeedTitle) => void;
+  dismissRecShelf: (shelfId: string) => void;
+  restoreDismissedRecShelves: () => void;
   setPlayerAudio: (volume: number, muted: boolean) => void;
   setByok: (cfg: ByokBackendConfig) => void;
   setKeySyncMode: (mode: KeySyncMode) => Promise<void>;
@@ -378,6 +381,9 @@ function normalizeTasteMediaKey(rawId: string): string {
 const DEFAULT_PLAYBACK: PlaybackSettings = {
   maxQuality: 'auto',
   preferredAudioLang: 'device',
+  onlyShowPreferredAudioLanguages: true,
+  includeOriginalAudio: true,
+  audioBoostDb: 6,
   autoPlayNextEpisode: true,
   preferCachedDebrid: true,
   xrayAutoOnPause: true,
@@ -396,9 +402,14 @@ const DEFAULT_PLAYBACK: PlaybackSettings = {
 
 const DEFAULT_SUBTITLE_STYLE: SubtitleStyleSettings = {
   language: 'English',
+  onlyShowPreferredLanguages: true,
+  autoEnable: true,
   fontSize: 'md',
   textColor: '#ffffff',
   backgroundOpacity: 'semi',
+  backgroundColor: '#000000',
+  fontFamily: 'sans',
+  edgeStyle: 'shadow',
 };
 
 export const DEFAULT_BYOK: ByokBackendConfig = {
@@ -677,6 +688,7 @@ function applySettingsSnapshot(
       seedFavorites: Array.isArray(snap.tasteProfile.seedFavorites) ? snap.tasteProfile.seedFavorites : [],
       ratings: snap.tasteProfile.ratings && typeof snap.tasteProfile.ratings === 'object' ? snap.tasteProfile.ratings : {},
       likedTitles: Array.isArray(snap.tasteProfile.likedTitles) ? snap.tasteProfile.likedTitles : [],
+      dismissedShelfIds: Array.isArray(snap.tasteProfile.dismissedShelfIds) ? snap.tasteProfile.dismissedShelfIds : [],
     };
   }
   if (typeof snap.includeFtaFallback === 'boolean') next.includeFtaFallback = snap.includeFtaFallback;
@@ -1961,6 +1973,33 @@ export const useAppStore = create<AppState>()(
             tasteProfile: {
               ...cur,
               seedFavorites: nextSeeds,
+            },
+          };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      dismissRecShelf: (shelfId) => {
+        if (!shelfId) return;
+        set((s) => {
+          const cur = s.tasteProfile ?? DEFAULT_TASTE_PROFILE;
+          const prev = cur.dismissedShelfIds ?? [];
+          if (prev.includes(shelfId)) return {};
+          return {
+            tasteProfile: {
+              ...cur,
+              dismissedShelfIds: [...prev, shelfId].slice(-50),
+            },
+          };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      restoreDismissedRecShelves: () => {
+        set((s) => {
+          const cur = s.tasteProfile ?? DEFAULT_TASTE_PROFILE;
+          return {
+            tasteProfile: {
+              ...cur,
+              dismissedShelfIds: [],
             },
           };
         });

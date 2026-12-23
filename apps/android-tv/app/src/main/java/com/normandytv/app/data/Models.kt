@@ -57,8 +57,17 @@ data class AppearancePrefs(
     val kidsModeOverride: Boolean = false,
     val preferredAudioLang: String = "eng",
     val preferredSubLang: String = "eng",
-    val subtitlesEnabledByDefault: Boolean = false,
+    val subtitlesEnabledByDefault: Boolean = true,
+    val onlyShowPreferredSubs: Boolean = true,
+    val onlyShowPreferredAudio: Boolean = true,
+    val includeOriginalAudio: Boolean = true,
     val subtitleSize: String = "md",
+    val subtitleTextColor: String = "#ffffff",
+    val subtitleBgStyle: String = "semi",
+    val subtitleBgColor: String = "#000000",
+    val subtitleFont: String = "sans",
+    val subtitleEdge: String = "shadow",
+    val audioBoostDb: Int = 6,
     val autoPlayBestStream: Boolean = true,
     val autoSkipIntro: Boolean = false,
     val autoSkipOutro: Boolean = false,
@@ -212,6 +221,7 @@ data class TitleDetails(
     val voteAverage: Double? = null,
     val certification: String? = null,
     val genres: List<String> = emptyList(),
+    val originalLanguage: String? = null,
     val cast: List<CastMember> = emptyList(),
     val seasons: List<SeasonSummary> = emptyList(),
     val collectionName: String? = null,
@@ -600,6 +610,26 @@ data class PlaybackRequest(
     val segments: MediaSegments? = null,
     val sponsorSegments: List<SponsorBlockSegment> = emptyList(),
     val imdbId: String? = null,
+    val originalLanguage: String? = null,
+    val cast: List<CastMember> = emptyList(),
+)
+
+@Serializable
+data class XRayActorResult(
+    val id: Int = 0,
+    val name: String = "",
+    val character: String = "",
+    val profilePath: String? = null,
+    val confidence: Double = 0.0,
+    val bio: String = "",
+)
+
+@Serializable
+data class XRayResult(
+    val provider: String = "cast-fallback",
+    val frameCaptured: Boolean = false,
+    val note: String? = null,
+    val actors: List<XRayActorResult> = emptyList(),
 )
 
 @Serializable
@@ -627,6 +657,7 @@ data class ProfileTasteState(
     val seedFavorites: List<TasteSeedTitle> = emptyList(),
     val ratings: Map<String, String> = emptyMap(),
     val likedTitles: List<TasteSeedTitle> = emptyList(),
+    val dismissedShelfIds: List<String> = emptyList(),
 )
 
 @Serializable

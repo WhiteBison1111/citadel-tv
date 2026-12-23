@@ -613,6 +613,7 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     created_by?: Array<{ name: string }>;
     production_companies?: Array<{ name: string }>;
     networks?: Array<{ name: string }>;
+    original_language?: string;
     spoken_languages?: Array<{ english_name?: string; name?: string }>;
     origin_country?: string[];
     seasons?: Array<{
@@ -1032,6 +1033,7 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     writers,
     studios: (raw.production_companies ?? []).map((p) => p.name).filter(Boolean).slice(0, 4),
     networks: (raw.networks ?? []).map((n) => n.name).filter(Boolean).slice(0, 4),
+    originalLanguage: raw.original_language || undefined,
     spokenLanguages: (raw.spoken_languages ?? [])
       .map((l) => l.english_name || l.name || '')
       .filter(Boolean)

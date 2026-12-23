@@ -119,10 +119,12 @@ class MainActivity : ComponentActivity() {
                     if (activePlayback != null) {
                         CitadelPlayerScreen(
                             request = activePlayback,
-                            preferredAudioLang = state.appearance.preferredAudioLang,
-                            preferredSubLang = state.appearance.preferredSubLang,
+                            appearance = state.appearance,
                             accentColor = accent,
+                            onUpdateAppearance = { vm.updateAppearance(it) },
                             onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },
+                            onAnalyzeXRay = { pos, b64 -> vm.runXRay(activePlayback, pos, b64) },
+                            onLoadActor = { vm.loadActorForXRay(it) },
                             onSwitchSource = { stream ->
                                 val match = state.selectedMatch
                                 val title = state.selectedTitle
@@ -190,6 +192,8 @@ class MainActivity : ComponentActivity() {
                                             onRefreshForYou = { vm.refreshForYou(forceRefresh = true) },
                                             onTasteSearchChange = { vm.searchTasteSeeds(it) },
                                             onToggleTasteFavorite = { vm.toggleTasteFavorite(it) },
+                                            onDismissForYouShelf = { vm.dismissForYouShelf(it) },
+                                            onRestoreForYouShelves = { vm.restoreDismissedForYouShelves() },
                                         )
                                         AppTab.SEARCH -> SearchScreen(
                                             state = state,

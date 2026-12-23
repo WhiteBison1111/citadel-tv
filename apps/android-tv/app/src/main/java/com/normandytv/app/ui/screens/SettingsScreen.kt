@@ -415,6 +415,36 @@ fun SettingsScreen(
                         }
                     }
                     item {
+                        SettingsCard("Audio Language & Loudness") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    TvPillButton(
+                                        label = "Only Show Preferred: ${if (state.appearance.onlyShowPreferredAudio) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.onlyShowPreferredAudio,
+                                    ) { onUpdateAppearance { it.copy(onlyShowPreferredAudio = !it.onlyShowPreferredAudio) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "Keep Original Language: ${if (state.appearance.includeOriginalAudio) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.includeOriginalAudio,
+                                    ) { onUpdateAppearance { it.copy(includeOriginalAudio = !it.includeOriginalAudio) } }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text("Audio Loudness Boost (Quiet Source Fix)", color = CitadelColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(0 to "Off", 4 to "+4 dB", 6 to "+6 dB", 10 to "+10 dB", 14 to "+14 dB").forEach { (db, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.audioBoostDb == db) {
+                                        onUpdateAppearance { it.copy(audioBoostDb = db) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
                         SettingsCard("Stream Selection & Auto-Skip") {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item {
@@ -452,12 +482,65 @@ fun SettingsScreen(
 
                 "subtitles" -> {
                     item {
-                        SettingsCard("Subtitle Defaults") {
-                            TvPillButton(
-                                label = "Enable Subtitles by Default: ${if (state.appearance.subtitlesEnabledByDefault) "ON" else "OFF"}",
-                                accentColor = accentColor,
-                                selected = state.appearance.subtitlesEnabledByDefault,
-                            ) { onUpdateAppearance { it.copy(subtitlesEnabledByDefault = !it.subtitlesEnabledByDefault) } }
+                        val previewFg = runCatching { Color(android.graphics.Color.parseColor(state.appearance.subtitleTextColor)) }.getOrDefault(Color.White)
+                        val previewBg = if (state.appearance.subtitleBgStyle == "none") {
+                            Color.Transparent
+                        } else {
+                            val base = runCatching { Color(android.graphics.Color.parseColor(state.appearance.subtitleBgColor)) }.getOrDefault(Color.Black)
+                            val alpha = when (state.appearance.subtitleBgStyle) {
+                                "solid" -> 0.94f
+                                "pill" -> 0.78f
+                                else -> 0.62f
+                            }
+                            base.copy(alpha = alpha)
+                        }
+                        val previewSp = when (state.appearance.subtitleSize) {
+                            "xs" -> 12.sp
+                            "sm" -> 14.sp
+                            "lg" -> 20.sp
+                            "xl" -> 24.sp
+                            else -> 17.sp
+                        }
+                        SettingsCard("Live Subtitle Preview") {
+                            androidx.compose.foundation.layout.Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF0A0A10)),
+                            ) {
+                                Text(
+                                    text = "“The signal came from beneath the fjord.”",
+                                    color = previewFg,
+                                    fontSize = previewSp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(if (state.appearance.subtitleBgStyle == "pill") CircleShape else RoundedCornerShape(8.dp))
+                                        .background(previewBg)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Subtitle Defaults & Filtering") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    TvPillButton(
+                                        label = "Auto-Enable Subs: ${if (state.appearance.subtitlesEnabledByDefault) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.subtitlesEnabledByDefault,
+                                    ) { onUpdateAppearance { it.copy(subtitlesEnabledByDefault = !it.subtitlesEnabledByDefault) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "Only Show Preferred: ${if (state.appearance.onlyShowPreferredSubs) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.onlyShowPreferredSubs,
+                                    ) { onUpdateAppearance { it.copy(onlyShowPreferredSubs = !it.onlyShowPreferredSubs) } }
+                                }
+                            }
                         }
                     }
                     item {
@@ -472,11 +555,76 @@ fun SettingsScreen(
                         }
                     }
                     item {
-                        SettingsCard("Subtitle Size") {
+                        SettingsCard("Text Size") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SUB_SIZE_OPTIONS.forEach { (id, label) ->
+                                listOf("xs" to "XS", "sm" to "S", "md" to "M", "lg" to "L", "xl" to "XL").forEach { (id, label) ->
                                     TvPillButton(label, accentColor, selected = state.appearance.subtitleSize == id) {
                                         onUpdateAppearance { it.copy(subtitleSize = id) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Text Color & Font") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(
+                                    listOf(
+                                        "#ffffff" to "White",
+                                        "#fde047" to "Yellow",
+                                        "#fbbf24" to "Amber",
+                                        "#67e8f9" to "Cyan",
+                                        "#86efac" to "Mint",
+                                        "#f9a8d4" to "Rose",
+                                        "#d4d4d8" to "Silver",
+                                    ),
+                                ) { (hex, label) ->
+                                    val c = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(accentColor)
+                                    TvPillButton(label, c, selected = state.appearance.subtitleTextColor == hex) {
+                                        onUpdateAppearance { it.copy(subtitleTextColor = hex) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(
+                                    listOf(
+                                        "sans" to "Sans",
+                                        "rounded" to "Rounded",
+                                        "serif" to "Serif",
+                                        "condensed" to "Condensed",
+                                        "mono" to "Mono",
+                                    ),
+                                ) { (id, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.subtitleFont == id) {
+                                        onUpdateAppearance { it.copy(subtitleFont = id) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Background Style, Color & Edge") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("none" to "None", "semi" to "Semi", "pill" to "Pill", "solid" to "Solid").forEach { (id, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.subtitleBgStyle == id) {
+                                        onUpdateAppearance { it.copy(subtitleBgStyle = id) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("#000000" to "Black", "#18181b" to "Charcoal", "#0f172a" to "Navy").forEach { (hex, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.subtitleBgColor == hex) {
+                                        onUpdateAppearance { it.copy(subtitleBgColor = hex) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("shadow" to "Shadow", "outline" to "Outline", "none" to "No Edge").forEach { (id, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.subtitleEdge == id) {
+                                        onUpdateAppearance { it.copy(subtitleEdge = id) }
                                     }
                                 }
                             }

@@ -1096,16 +1096,16 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                     </div>
 
                     {/* Compact Episode Metadata */}
-                    <div className="mt-3 flex flex-1 flex-col">
+                    <div className="mt-2 flex flex-1 flex-col">
                       <button
                         type="button"
                         onClick={handlePlayEpisode}
                         className="text-left"
                       >
-                        <div className="line-clamp-1 text-sm font-bold text-white group-hover:accent-text">
+                        <div className="line-clamp-1 text-[13px] font-bold text-white group-hover:accent-text">
                           {episodeNumber}. {video.title}
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-zinc-400">
                           {epRuntime && <span>{epRuntime}</span>}
                           {tmdb?.voteAverage ? (
                             <span className="inline-flex items-center gap-1 text-amber-300">
@@ -1118,7 +1118,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                       </button>
 
                       {overview && (
-                        <div className="mt-2">
+                        <div className="mt-1.5">
                           {blurDesc ? (
                             <button
                               type="button"
@@ -1133,8 +1133,8 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                           ) : (
                             <>
                               <p
-                                className={`text-xs leading-relaxed text-zinc-300 ${
-                                  isExpanded ? '' : 'line-clamp-2'
+                                className={`text-[11px] leading-[1.38] text-zinc-300/95 ${
+                                  isExpanded ? '' : 'line-clamp-3'
                                 }`}
                               >
                                 {overview}

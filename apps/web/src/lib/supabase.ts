@@ -472,6 +472,7 @@ function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayloa
         seedFavorites: Array.isArray(tp.seedFavorites) ? tp.seedFavorites : [],
         ratings: tp.ratings && typeof tp.ratings === 'object' ? tp.ratings : {},
         likedTitles: Array.isArray(tp.likedTitles) ? tp.likedTitles : [],
+        dismissedShelfIds: Array.isArray(tp.dismissedShelfIds) ? tp.dismissedShelfIds : [],
       };
     }
     if (Array.isArray(row.catalogs_json.profileOrder)) {

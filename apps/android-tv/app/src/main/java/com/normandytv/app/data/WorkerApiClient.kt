@@ -340,6 +340,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             voteAverage = d["voteAverage"].doubleVal(),
             certification = d["certification"].str(),
             genres = genres,
+            originalLanguage = d["originalLanguage"].str() ?: d["spokenLanguages"].arrOrNull()?.firstOrNull()?.str(),
             cast = cast,
             seasons = seasons,
             collectionName = collectionName,
@@ -937,6 +938,57 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             usedAi = obj["usedAi"].boolVal() == true,
             aiProvider = obj["aiProvider"].str(),
             tasteSummary = obj["tasteSummary"].str(),
+        )
+    }.getOrNull()
+
+    suspend fun analyzeXRayFrame(
+        mediaId: String,
+        title: String,
+        mediaType: String,
+        season: Int?,
+        episode: Int?,
+        timestampSec: Int,
+        cast: List<CastMember>,
+        frameBase64: String?,
+    ): XRayResult? = runCatching {
+        val body = buildJsonObject {
+            put("mediaId", mediaId)
+            put("title", title)
+            put("mediaType", mediaType)
+            season?.let { put("season", it) }
+            episode?.let { put("episode", it) }
+            put("timestampSec", timestampSec)
+            frameBase64?.let { put("frameBase64", it) }
+            putJsonArray("cast") {
+                cast.take(24).forEach { m ->
+                    add(
+                        buildJsonObject {
+                            put("id", m.id)
+                            put("name", m.name)
+                            m.character?.let { put("character", it) }
+                            m.profilePath?.let { put("profilePath", it) }
+                        },
+                    )
+                }
+            }
+        }.toString()
+        val obj = postJson("/api/xray/analyze", body)
+        val actors = obj["actors"].arrOrNull()?.mapNotNull { el ->
+            val a = el.objOrNull() ?: return@mapNotNull null
+            XRayActorResult(
+                id = a["id"].intVal() ?: 0,
+                name = a["name"].str() ?: return@mapNotNull null,
+                character = a["character"].str().orEmpty(),
+                profilePath = a["profilePath"].str(),
+                confidence = a["confidence"].doubleVal() ?: 0.5,
+                bio = a["bio"].str().orEmpty(),
+            )
+        } ?: emptyList()
+        XRayResult(
+            provider = obj["provider"].str() ?: "cast-fallback",
+            frameCaptured = obj["frameCaptured"].boolVal() == true,
+            note = obj["note"].str(),
+            actors = actors,
         )
     }.getOrNull()
 

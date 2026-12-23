@@ -4165,6 +4165,57 @@ export const SettingsPage: React.FC = () => {
                     );
                   })}
                 </div>
+                <div className="flex items-center justify-between pt-2">
+                  <div>
+                    <div className="font-semibold text-white">Keep Original Show / Film Language</div>
+                    <div className="text-[11px] text-zinc-400">
+                      Always keep the title&apos;s original audio track visible alongside your preferred language (e.g. English dub + original)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() =>
+                      setPlayback({
+                        ...playback,
+                        includeOriginalAudio: playback.includeOriginalAudio === false,
+                      })
+                    }
+                    className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                      playback.includeOriginalAudio !== false
+                        ? 'accent-bg'
+                        : 'bg-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {playback.includeOriginalAudio !== false ? 'On' : 'Off'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-xs">
+                <div>
+                  <div className="font-semibold text-white">Audio Loudness Boost</div>
+                  <div className="text-zinc-400">
+                    Levels quiet dialogue &amp; boosts surround downmixes across web, mobile, and desktop
+                  </div>
+                </div>
+                <div className="flex gap-1.5">
+                  {([0, 4, 6, 10, 14] as const).map((db) => (
+                    <button
+                      key={db}
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => setPlayback({ ...playback, audioBoostDb: db })}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                        (playback.audioBoostDb ?? 6) === db
+                          ? 'bg-white text-black'
+                          : 'bg-white/10 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {db === 0 ? 'Off' : `+${db} dB`}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="flex items-center justify-between px-5 py-3.5 text-xs">
@@ -4454,21 +4505,48 @@ export const SettingsPage: React.FC = () => {
             {/* Live Cinema Preview */}
             <div className="flex h-32 items-end justify-center rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-black p-5">
               <span
-                style={{ color: subtitleStyle.textColor }}
-                className={`rounded-lg px-3 py-1 font-medium ${
-                  subtitleStyle.fontSize === 'sm'
-                    ? 'text-xs'
-                    : subtitleStyle.fontSize === 'lg'
-                      ? 'text-lg'
-                      : subtitleStyle.fontSize === 'xl'
-                        ? 'text-xl'
-                        : 'text-sm'
+                style={{
+                  color: subtitleStyle.textColor,
+                  fontFamily:
+                    subtitleStyle.fontFamily === 'rounded'
+                      ? 'ui-rounded, "SF Pro Rounded", system-ui, sans-serif'
+                      : subtitleStyle.fontFamily === 'serif'
+                        ? 'Georgia, "Times New Roman", serif'
+                        : subtitleStyle.fontFamily === 'condensed'
+                          ? '"Arial Narrow", Impact, sans-serif'
+                          : subtitleStyle.fontFamily === 'mono'
+                            ? 'ui-monospace, SFMono-Regular, monospace'
+                            : 'system-ui, -apple-system, sans-serif',
+                  backgroundColor:
+                    subtitleStyle.backgroundOpacity === 'none'
+                      ? 'transparent'
+                      : (() => {
+                          const hex = subtitleStyle.backgroundColor ?? '#000000';
+                          const alpha = subtitleStyle.backgroundOpacity === 'solid' ? '0.94' : subtitleStyle.backgroundOpacity === 'pill' ? '0.78' : '0.62';
+                          const r = parseInt(hex.slice(1, 3), 16);
+                          const g = parseInt(hex.slice(3, 5), 16);
+                          const b = parseInt(hex.slice(5, 7), 16);
+                          return `rgba(${r},${g},${b},${alpha})`;
+                        })(),
+                  textShadow:
+                    subtitleStyle.edgeStyle === 'none'
+                      ? 'none'
+                      : subtitleStyle.edgeStyle === 'outline'
+                        ? '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000'
+                        : '0 2px 6px rgba(0,0,0,0.95)',
+                }}
+                className={`px-3 py-1 font-medium leading-snug ${
+                  subtitleStyle.backgroundOpacity === 'pill' ? 'rounded-full px-4' : 'rounded-lg'
                 } ${
-                  subtitleStyle.backgroundOpacity === 'solid'
-                    ? 'bg-black'
-                    : subtitleStyle.backgroundOpacity === 'semi'
-                      ? 'bg-black/65'
-                      : 'bg-transparent drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
+                  subtitleStyle.fontSize === 'xs'
+                    ? 'text-[11px]'
+                    : subtitleStyle.fontSize === 'sm'
+                      ? 'text-xs'
+                      : subtitleStyle.fontSize === 'lg'
+                        ? 'text-lg'
+                        : subtitleStyle.fontSize === 'xl'
+                          ? 'text-xl'
+                          : 'text-sm'
                 }`}
               >
                 “The signal came from beneath the fjord.”
@@ -4476,6 +4554,32 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-zinc-900/70 text-xs">
+              <div className="flex items-center justify-between px-5 py-3.5">
+                <div>
+                  <div className="font-semibold text-white">Auto-Enable Subtitles</div>
+                  <div className="text-[11px] text-zinc-400">
+                    Automatically turn on your preferred subtitle track for all movies &amp; shows
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() =>
+                    setSubtitleStyle({
+                      ...subtitleStyle,
+                      autoEnable: subtitleStyle.autoEnable === false,
+                    })
+                  }
+                  className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                    subtitleStyle.autoEnable !== false
+                      ? 'accent-bg'
+                      : 'bg-zinc-800 text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {subtitleStyle.autoEnable !== false ? 'On' : 'Off'}
+                </button>
+              </div>
+
               <div className="flex items-center justify-between px-5 py-3.5">
                 <span className="font-semibold text-white">Preferred Language</span>
                 <select
@@ -4571,7 +4675,7 @@ export const SettingsPage: React.FC = () => {
               <div className="flex items-center justify-between px-5 py-3.5">
                 <span className="font-semibold text-white">Text Size</span>
                 <div className="flex gap-1.5">
-                  {(['sm', 'md', 'lg', 'xl'] as const).map((sz) => (
+                  {(['xs', 'sm', 'md', 'lg', 'xl'] as const).map((sz) => (
                     <button
                       key={sz}
                       data-focusable="true"
@@ -4588,21 +4692,53 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between px-5 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+                <span className="font-semibold text-white">Font Family</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'sans', label: 'Sans' },
+                      { id: 'rounded', label: 'Rounded' },
+                      { id: 'serif', label: 'Serif' },
+                      { id: 'condensed', label: 'Condensed' },
+                      { id: 'mono', label: 'Mono' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      data-focusable="true"
+                      onClick={() => setSubtitleStyle({ ...subtitleStyle, fontFamily: f.id })}
+                      className={`rounded-lg px-3 py-1 font-semibold ${
+                        (subtitleStyle.fontFamily ?? 'sans') === f.id
+                          ? 'bg-white text-black'
+                          : 'bg-white/10 text-zinc-300'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
                 <span className="font-semibold text-white">Text Color</span>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {(
                     [
                       { color: '#ffffff', label: 'White' },
                       { color: '#fde047', label: 'Yellow' },
+                      { color: '#fbbf24', label: 'Amber' },
                       { color: '#67e8f9', label: 'Cyan' },
+                      { color: '#86efac', label: 'Mint' },
+                      { color: '#f9a8d4', label: 'Rose' },
+                      { color: '#d4d4d8', label: 'Silver' },
                     ] as const
                   ).map((c) => (
                     <button
                       key={c.color}
                       data-focusable="true"
                       onClick={() => setSubtitleStyle({ ...subtitleStyle, textColor: c.color })}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold ${
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-semibold ${
                         subtitleStyle.textColor === c.color
                           ? 'border-white bg-white/15 text-white'
                           : 'border-white/10 text-zinc-400'
@@ -4618,10 +4754,10 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between px-5 py-3.5">
-                <span className="font-semibold text-white">Background Box</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+                <span className="font-semibold text-white">Background Style</span>
                 <div className="flex gap-1.5">
-                  {(['none', 'semi', 'solid'] as const).map((bg) => (
+                  {(['none', 'semi', 'pill', 'solid'] as const).map((bg) => (
                     <button
                       key={bg}
                       data-focusable="true"
@@ -4633,6 +4769,56 @@ export const SettingsPage: React.FC = () => {
                       }`}
                     >
                       {bg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+                <span className="font-semibold text-white">Background Color</span>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      { color: '#000000', label: 'Black' },
+                      { color: '#18181b', label: 'Charcoal' },
+                      { color: '#0f172a', label: 'Navy' },
+                    ] as const
+                  ).map((bgc) => (
+                    <button
+                      key={bgc.color}
+                      data-focusable="true"
+                      onClick={() => setSubtitleStyle({ ...subtitleStyle, backgroundColor: bgc.color })}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold ${
+                        (subtitleStyle.backgroundColor ?? '#000000') === bgc.color
+                          ? 'border-white bg-white/15 text-white'
+                          : 'border-white/10 text-zinc-400'
+                      }`}
+                    >
+                      <span
+                        style={{ backgroundColor: bgc.color }}
+                        className="h-3 w-3 rounded-full border border-white/25"
+                      />
+                      <span>{bgc.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between px-5 py-3.5">
+                <span className="font-semibold text-white">Text Edge</span>
+                <div className="flex gap-1.5">
+                  {(['shadow', 'outline', 'none'] as const).map((edge) => (
+                    <button
+                      key={edge}
+                      data-focusable="true"
+                      onClick={() => setSubtitleStyle({ ...subtitleStyle, edgeStyle: edge })}
+                      className={`rounded-lg px-3 py-1 font-semibold capitalize ${
+                        (subtitleStyle.edgeStyle ?? 'shadow') === edge
+                          ? 'bg-white text-black'
+                          : 'bg-white/10 text-zinc-300'
+                      }`}
+                    >
+                      {edge}
                     </button>
                   ))}
                 </div>

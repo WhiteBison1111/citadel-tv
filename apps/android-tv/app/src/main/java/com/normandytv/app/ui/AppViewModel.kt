@@ -40,6 +40,7 @@ import com.normandytv.app.data.UserProfile
 import com.normandytv.app.data.WatchHistoryEntry
 import com.normandytv.app.data.WeTubeVideo
 import com.normandytv.app.data.WorkerApiClient
+import com.normandytv.app.data.XRayResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -612,6 +613,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshForYou(forceRefresh = true)
     }
 
+    fun dismissForYouShelf(shelfId: String) {
+        val cur = _state.value.tasteProfile
+        if (shelfId in cur.dismissedShelfIds) return
+        val next = cur.copy(dismissedShelfIds = (cur.dismissedShelfIds + shelfId).takeLast(50))
+        store.saveTasteProfile(next)
+        _state.update { it.copy(tasteProfile = next, statusBanner = "Row hidden — restore anytime above") }
+    }
+
+    fun restoreDismissedForYouShelves() {
+        val cur = _state.value.tasteProfile
+        val next = cur.copy(dismissedShelfIds = emptyList())
+        store.saveTasteProfile(next)
+        _state.update { it.copy(tasteProfile = next, statusBanner = "Restored hidden recommendation rows") }
+    }
+
+    suspend fun runXRay(req: PlaybackRequest, timestampSec: Int, frameBase64: String?): XRayResult? {
+        return workerApi.analyzeXRayFrame(
+            mediaId = req.mediaId,
+            title = req.title,
+            mediaType = req.mediaType,
+            season = req.season,
+            episode = req.episode,
+            timestampSec = timestampSec,
+            cast = req.cast,
+            frameBase64 = frameBase64,
+        )
+    }
+
+    suspend fun loadActorForXRay(actorId: Int): ActorProfile? {
+        return runCatching { workerApi.fetchActorProfile(actorId) }.getOrNull()
+    }
+
     private fun pickHeroItems(shelves: List<MediaShelf>): List<MediaItem> {
         val all = shelves.flatMap { it.items.take(6) }.distinctBy { it.id }
         val withBackdrop = all.filter { !it.background.isNullOrBlank() }
@@ -868,6 +901,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         streams = streams,
                         segments = segs,
                         imdbId = baseImdb,
+                        originalLanguage = details?.originalLanguage,
+                        cast = details?.cast.orEmpty(),
                     ),
                 )
             }

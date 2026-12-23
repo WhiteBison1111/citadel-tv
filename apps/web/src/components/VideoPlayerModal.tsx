@@ -276,6 +276,49 @@ export const VideoPlayerModal: React.FC = () => {
   const h264FallbackTriedRef = useRef(false);
   const iosFallbackCountRef = useRef(0);
   const resumePosOverrideRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const audioSourceConnectedRef = useRef(false);
+
+  const audioBoostDb = playback.audioBoostDb ?? 6;
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || audioBoostDb <= 0) {
+      if (gainNodeRef.current) {
+        gainNodeRef.current.gain.value = 1;
+      }
+      return;
+    }
+    if (!audioSourceConnectedRef.current && vid.crossOrigin === 'anonymous') {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const source = ctx.createMediaElementSource(vid);
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -24;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.15;
+        const gain = ctx.createGain();
+        gain.gain.value = Math.min(4.0, Math.pow(10, audioBoostDb / 20));
+        source.connect(comp);
+        comp.connect(gain);
+        gain.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        gainNodeRef.current = gain;
+        audioSourceConnectedRef.current = true;
+      } catch {
+        // Ignore Web Audio attach failures on restricted/CORS media elements
+      }
+    } else if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = Math.min(4.0, Math.pow(10, audioBoostDb / 20));
+    }
+    if (audioCtxRef.current?.state === 'suspended') {
+      void audioCtxRef.current.resume().catch(() => {});
+    }
+  }, [audioBoostDb, activePlayback?.mediaId, activePlayback?.currentStream?.url]);
 
   const [isPaused, setIsPaused] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -370,11 +413,19 @@ export const VideoPlayerModal: React.FC = () => {
   }, [subtitleStyle.preferredLanguages, subtitleStyle.language]);
 
   const preferredAudioLangs = useMemo(() => {
-    if (playback.preferredAudioLanguages && playback.preferredAudioLanguages.length > 0) {
-      return playback.preferredAudioLanguages;
+    const base =
+      playback.preferredAudioLanguages && playback.preferredAudioLanguages.length > 0
+        ? playback.preferredAudioLanguages
+        : [resolvePreferredLanguage(playback.preferredAudioLang, getDeviceLocale())];
+    const out = [...base];
+    if (playback.includeOriginalAudio !== false && activePlayback?.originalLanguage) {
+      const orig = activePlayback.originalLanguage.trim();
+      if (orig && !out.some((x) => x.toLowerCase() === orig.toLowerCase())) {
+        out.push(orig);
+      }
     }
-    return [resolvePreferredLanguage(playback.preferredAudioLang, getDeviceLocale())];
-  }, [playback.preferredAudioLanguages, playback.preferredAudioLang]);
+    return out;
+  }, [playback.preferredAudioLanguages, playback.preferredAudioLang, playback.includeOriginalAudio, activePlayback?.originalLanguage]);
 
   const filterSubsActive =
     Boolean(subtitleStyle.onlyShowPreferredLanguages) &&
@@ -1421,7 +1472,7 @@ export const VideoPlayerModal: React.FC = () => {
             if (cancelled) return;
             setExternalSubs(subs);
             setExternalSubSources(sources);
-            if (preferredSubLangs.length > 0 && subtitleStyle.language !== 'Off') {
+            if (preferredSubLangs.length > 0 && subtitleStyle.autoEnable !== false && subtitleStyle.language !== 'Off') {
               const matching = subs.filter((s) =>
                 matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
               );
@@ -2850,19 +2901,45 @@ export const VideoPlayerModal: React.FC = () => {
   const stepSec = playback.skipStepSec ?? 10;
 
   const cueFontSize =
-    subtitleStyle.fontSize === 'sm'
-      ? '0.95rem'
-      : subtitleStyle.fontSize === 'lg'
-        ? '1.4rem'
-        : subtitleStyle.fontSize === 'xl'
-          ? '1.75rem'
-          : '1.15rem';
-  const cueBg =
-    subtitleStyle.backgroundOpacity === 'solid'
-      ? 'rgba(0,0,0,0.92)'
-      : subtitleStyle.backgroundOpacity === 'none'
-        ? 'transparent'
-        : 'rgba(0,0,0,0.65)';
+    subtitleStyle.fontSize === 'xs'
+      ? '0.82rem'
+      : subtitleStyle.fontSize === 'sm'
+        ? '0.95rem'
+        : subtitleStyle.fontSize === 'lg'
+          ? '1.35rem'
+          : subtitleStyle.fontSize === 'xl'
+            ? '1.65rem'
+            : '1.12rem';
+  const cueFontFamily =
+    subtitleStyle.fontFamily === 'rounded'
+      ? 'ui-rounded, "SF Pro Rounded", system-ui, sans-serif'
+      : subtitleStyle.fontFamily === 'serif'
+        ? 'Georgia, "Times New Roman", serif'
+        : subtitleStyle.fontFamily === 'condensed'
+          ? '"Arial Narrow", Impact, sans-serif'
+          : subtitleStyle.fontFamily === 'mono'
+            ? 'ui-monospace, SFMono-Regular, monospace'
+            : 'system-ui, -apple-system, sans-serif';
+  const cueBg = (() => {
+    if (subtitleStyle.backgroundOpacity === 'none') return 'transparent';
+    const hex = subtitleStyle.backgroundColor ?? '#000000';
+    const alpha =
+      subtitleStyle.backgroundOpacity === 'solid'
+        ? 0.94
+        : subtitleStyle.backgroundOpacity === 'pill'
+          ? 0.78
+          : 0.62;
+    const r = parseInt(hex.slice(1, 3), 16) || 0;
+    const g = parseInt(hex.slice(3, 5), 16) || 0;
+    const b = parseInt(hex.slice(5, 7), 16) || 0;
+    return `rgba(${r},${g},${b},${alpha})`;
+  })();
+  const cueShadow =
+    subtitleStyle.edgeStyle === 'none'
+      ? 'none'
+      : subtitleStyle.edgeStyle === 'outline'
+        ? '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000'
+        : '0 2px 6px rgba(0, 0, 0, 0.92)';
 
   const displayTitle = activePlayback.episodeTitle
     ? `${activePlayback.title} - S${String(activePlayback.season ?? 1).padStart(2, '0')}E${String(activePlayback.episode ?? 1).padStart(2, '0')} - ${activePlayback.episodeTitle}`
@@ -2904,8 +2981,11 @@ export const VideoPlayerModal: React.FC = () => {
         .normandy-player video::cue {
           color: ${subtitleStyle.textColor};
           font-size: ${cueFontSize};
+          font-family: ${cueFontFamily};
           background-color: ${cueBg};
-          text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+          text-shadow: ${cueShadow};
+          line-height: 1.3;
+          padding: 2px 8px;
         }
       `}</style>
 
@@ -3026,12 +3106,15 @@ export const VideoPlayerModal: React.FC = () => {
 
       {moviActive && activeMoviOverlayCue && (
         <div
-          className="pointer-events-none absolute bottom-28 left-1/2 z-20 max-w-[88vw] -translate-x-1/2 rounded-lg px-3 py-1 text-center font-semibold"
+          className={`pointer-events-none absolute bottom-28 left-1/2 z-20 max-w-[88vw] -translate-x-1/2 px-3 py-1 text-center font-semibold leading-snug ${
+            subtitleStyle.backgroundOpacity === 'pill' ? 'rounded-full px-4' : 'rounded-lg'
+          }`}
           style={{
             color: subtitleStyle.textColor,
             fontSize: cueFontSize,
+            fontFamily: cueFontFamily,
             backgroundColor: cueBg,
-            textShadow: '0 2px 6px rgba(0,0,0,0.9)',
+            textShadow: cueShadow,
           }}
         >
           {activeMoviOverlayCue}
@@ -3922,11 +4005,27 @@ export const VideoPlayerModal: React.FC = () => {
           <div className="flex-1 space-y-4 overflow-y-auto pr-1 text-xs">
             {trackDrawerTab === 'style' && (
             <div className="rounded-2xl border border-white/10 bg-black/40 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Auto-Enable Subs
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSubtitleStyle({ ...subtitleStyle, autoEnable: subtitleStyle.autoEnable === false })
+                  }
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                    subtitleStyle.autoEnable !== false ? 'accent-bg' : 'bg-white/10 text-zinc-400'
+                  }`}
+                >
+                  {subtitleStyle.autoEnable !== false ? 'ON' : 'OFF'}
+                </button>
+              </div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                 Subtitle Size
               </div>
               <div className="flex gap-1.5">
-                {(['sm', 'md', 'lg', 'xl'] as const).map((sz) => (
+                {(['xs', 'sm', 'md', 'lg', 'xl'] as const).map((sz) => (
                   <button
                     key={sz}
                     onClick={() => setSubtitleStyle({ ...subtitleStyle, fontSize: sz })}
@@ -3937,6 +4036,22 @@ export const VideoPlayerModal: React.FC = () => {
                     }`}
                   >
                     {sz}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {(['sans', 'rounded', 'serif', 'condensed', 'mono'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setSubtitleStyle({ ...subtitleStyle, fontFamily: f })}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize ${
+                      (subtitleStyle.fontFamily ?? 'sans') === f
+                        ? 'accent-bg'
+                        : 'bg-white/10 text-zinc-300'
+                    }`}
+                  >
+                    {f}
                   </button>
                 ))}
               </div>
@@ -3988,12 +4103,16 @@ export const VideoPlayerModal: React.FC = () => {
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                   Text Color
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {(
                     [
                       { value: '#ffffff' as const, label: 'White', swatch: 'bg-white' },
                       { value: '#fde047' as const, label: 'Yellow', swatch: 'bg-yellow-300' },
+                      { value: '#fbbf24' as const, label: 'Amber', swatch: 'bg-amber-400' },
                       { value: '#67e8f9' as const, label: 'Cyan', swatch: 'bg-cyan-300' },
+                      { value: '#86efac' as const, label: 'Mint', swatch: 'bg-green-300' },
+                      { value: '#f9a8d4' as const, label: 'Rose', swatch: 'bg-pink-300' },
+                      { value: '#d4d4d8' as const, label: 'Silver', swatch: 'bg-zinc-300' },
                     ]
                   ).map((color) => (
                     <button
@@ -4017,7 +4136,7 @@ export const VideoPlayerModal: React.FC = () => {
                   Background
                 </span>
                 <div className="flex gap-1">
-                  {(['none', 'semi', 'solid'] as const).map((bg) => (
+                  {(['none', 'semi', 'pill', 'solid'] as const).map((bg) => (
                     <button
                       key={bg}
                       type="button"

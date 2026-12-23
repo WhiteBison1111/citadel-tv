@@ -162,6 +162,8 @@ export const HomePage: React.FC = () => {
     toggleWatched,
     rateTitle,
     toggleTasteSeed,
+    dismissRecShelf,
+    restoreDismissedRecShelves,
     appearance,
     setAppearance,
     playback,
@@ -2736,6 +2738,16 @@ export const HomePage: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {(tasteProfile.dismissedShelfIds?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => restoreDismissedRecShelves()}
+                      className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-zinc-300 transition hover:bg-white/15 hover:text-white"
+                    >
+                      <span>Restore hidden ({tasteProfile.dismissedShelfIds!.length})</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-focusable="true"
@@ -2805,7 +2817,12 @@ export const HomePage: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                forYouShelves.map((shelf) => {
+                forYouShelves
+                  .filter((shelf) => {
+                    const dismissed = tasteProfile.dismissedShelfIds ?? [];
+                    return !dismissed.includes(shelf.id) && !dismissed.includes(shelf.title.toLowerCase());
+                  })
+                  .map((shelf) => {
                   const shelfItems = shelf.items
                     .filter(filterItem)
                     .filter((item) => !dislikedKeySet.has(normalizeTasteKey(item.id)));
@@ -2830,7 +2847,19 @@ export const HomePage: React.FC = () => {
                             <p className="mt-0.5 text-[11px] text-zinc-400">{shelf.subtitle}</p>
                           )}
                         </div>
-                        <span className="text-xs text-zinc-500">{shelfItems.length} titles</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-zinc-500">{shelfItems.length} titles</span>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            aria-label={`Dismiss ${shelf.title}`}
+                            title="Dismiss this row"
+                            onClick={() => dismissRecShelf(shelf.id)}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-white/10 bg-white/5 text-zinc-400 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
                       </div>
                       <div
                         data-tv-row={layoutMode === 'row' ? 'true' : undefined}

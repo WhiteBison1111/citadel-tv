@@ -346,6 +346,7 @@ export interface TmdbTitleDetails {
   writers: string[];
   studios: string[];
   networks: string[];
+  originalLanguage?: string;
   spokenLanguages: string[];
   originCountry: string[];
   budget?: number;
@@ -777,6 +778,8 @@ export interface PlaybackSettings {
   preferredAudioLang: string;
   preferredAudioLanguages?: string[];
   onlyShowPreferredAudioLanguages?: boolean;
+  includeOriginalAudio?: boolean;
+  audioBoostDb?: number;
   autoPlayNextEpisode: boolean;
   preferCachedDebrid: boolean;
   xrayAutoOnPause: boolean;
@@ -800,9 +803,13 @@ export interface SubtitleStyleSettings {
   language: string;
   preferredLanguages?: string[];
   onlyShowPreferredLanguages?: boolean;
-  fontSize: 'sm' | 'md' | 'lg' | 'xl';
-  textColor: '#ffffff' | '#fde047' | '#67e8f9';
-  backgroundOpacity: 'none' | 'semi' | 'solid';
+  autoEnable?: boolean;
+  fontSize: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  textColor: string;
+  backgroundOpacity: 'none' | 'semi' | 'pill' | 'solid';
+  backgroundColor?: '#000000' | '#18181b' | '#0f172a';
+  fontFamily?: 'sans' | 'rounded' | 'serif' | 'condensed' | 'mono';
+  edgeStyle?: 'shadow' | 'outline' | 'none';
 }
 
 export interface TransferImportCandidate {
@@ -1091,6 +1098,7 @@ export interface ProfileTasteState {
   seedFavorites: TasteSeedTitle[];
   ratings: Record<string, TasteRatingValue>;
   likedTitles?: TasteSeedTitle[];
+  dismissedShelfIds?: string[];
 }
 
 export interface RecommendationSeedInput {

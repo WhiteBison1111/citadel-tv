@@ -1,21 +1,33 @@
 package com.normandytv.app.player
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.util.Base64
+import android.util.LruCache
+import android.util.TypedValue
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,22 +36,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -52,17 +67,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,35 +102,131 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.normandytv.app.data.ActorProfile
+import com.normandytv.app.data.AppearancePrefs
 import com.normandytv.app.data.MediaSegment
 import com.normandytv.app.data.PlaybackRequest
 import com.normandytv.app.data.ResolvedStream
+import com.normandytv.app.data.XRayResult
 import com.normandytv.app.ui.theme.CitadelColors
 import com.normandytv.app.ui.theme.TvPillButton
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 private data class TrackChoice(
     val id: String,
     val label: String,
+    val lang: String,
     val groupIndex: Int,
     val trackIndex: Int,
     val selected: Boolean,
     val isOff: Boolean = false,
 )
 
+private val LANG_ALIASES: Map<String, Set<String>> = mapOf(
+    "eng" to setOf("en", "eng", "english"),
+    "spa" to setOf("es", "spa", "spanish", "espanol", "español"),
+    "fra" to setOf("fr", "fra", "fre", "french", "francais", "français"),
+    "deu" to setOf("de", "deu", "ger", "german", "deutsch"),
+    "por" to setOf("pt", "por", "portuguese"),
+    "jpn" to setOf("ja", "jpn", "japanese"),
+    "kor" to setOf("ko", "kor", "korean"),
+    "ita" to setOf("it", "ita", "italian"),
+    "zho" to setOf("zh", "zho", "chi", "chinese", "mandarin", "cantonese"),
+    "hin" to setOf("hi", "hin", "hindi"),
+    "ara" to setOf("ar", "ara", "arabic"),
+    "rus" to setOf("ru", "rus", "russian"),
+)
+
+private fun matchesLang(trackLang: String, trackLabel: String, targetCode: String?): Boolean {
+    if (targetCode.isNullOrBlank() || targetCode.equals("off", true) || targetCode.equals("und", true)) return false
+    val tl = trackLang.lowercase().trim()
+    val lb = trackLabel.lowercase().trim()
+    val code = targetCode.lowercase().trim()
+    val aliases = LANG_ALIASES.entries.firstOrNull { (k, vals) -> k == code || code in vals }?.value ?: setOf(code)
+    return aliases.any { a ->
+        tl == a || tl.startsWith("$a-") || tl.startsWith("${a}_") || Regex("\\b${Regex.escape(a)}\\b").containsMatchIn(lb)
+    }
+}
+
+private fun buildCaptionStyle(appearance: AppearancePrefs): CaptionStyleCompat {
+    val fg = runCatching { AndroidColor.parseColor(appearance.subtitleTextColor) }.getOrDefault(AndroidColor.WHITE)
+    val bgBase = runCatching { AndroidColor.parseColor(appearance.subtitleBgColor) }.getOrDefault(AndroidColor.BLACK)
+    val bg = when (appearance.subtitleBgStyle) {
+        "none" -> AndroidColor.TRANSPARENT
+        "solid" -> AndroidColor.argb(240, AndroidColor.red(bgBase), AndroidColor.green(bgBase), AndroidColor.blue(bgBase))
+        "pill" -> AndroidColor.argb(200, AndroidColor.red(bgBase), AndroidColor.green(bgBase), AndroidColor.blue(bgBase))
+        else -> AndroidColor.argb(160, AndroidColor.red(bgBase), AndroidColor.green(bgBase), AndroidColor.blue(bgBase))
+    }
+    val edgeType = when (appearance.subtitleEdge) {
+        "outline" -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
+        "none" -> CaptionStyleCompat.EDGE_TYPE_NONE
+        else -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+    }
+    val typeface = when (appearance.subtitleFont) {
+        "serif" -> Typeface.SERIF
+        "mono" -> Typeface.MONOSPACE
+        "condensed" -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+        "rounded" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        else -> Typeface.SANS_SERIF
+    }
+    return CaptionStyleCompat(fg, bg, AndroidColor.TRANSPARENT, edgeType, AndroidColor.BLACK, typeface)
+}
+
+private fun subtitleSp(sizeKey: String): Float = when (sizeKey) {
+    "xs" -> 14f
+    "sm" -> 17f
+    "lg" -> 24f
+    "xl" -> 28f
+    else -> 20f
+}
+
+private suspend fun extractVideoFrame(url: String, timeMs: Long): Bitmap? = withContext(Dispatchers.IO) {
+    if (!url.startsWith("http") || url.contains(".m3u8", true)) return@withContext null
+    var retriever: MediaMetadataRetriever? = null
+    try {
+        retriever = MediaMetadataRetriever()
+        retriever.setDataSource(url, hashMapOf("User-Agent" to "Mozilla/5.0"))
+        val bmp = retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        if (bmp != null) {
+            val w = 320
+            val h = ((bmp.height.toFloat() / bmp.width.coerceAtLeast(1)) * w).toInt().coerceIn(120, 240)
+            Bitmap.createScaledBitmap(bmp, w, h, true)
+        } else null
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { retriever?.release() }
+    }
+}
+
+private fun bitmapToBase64Jpeg(bmp: Bitmap): String? = runCatching {
+    val out = ByteArrayOutputStream()
+    bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
+    "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+}.getOrNull()
+
 @OptIn(UnstableApi::class)
 @Composable
 fun CitadelPlayerScreen(
     request: PlaybackRequest,
-    preferredAudioLang: String,
-    preferredSubLang: String,
+    appearance: AppearancePrefs,
     accentColor: Color,
+    onUpdateAppearance: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
     onProgressSave: (positionSec: Int, durationSec: Int) -> Unit,
+    onAnalyzeXRay: suspend (positionSec: Int, frameBase64: String?) -> XRayResult?,
+    onLoadActor: suspend (actorId: Int) -> ActorProfile?,
     onSwitchSource: (ResolvedStream) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var currentUrl by remember(request.url) { mutableStateOf(request.url) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -119,22 +235,44 @@ fun CitadelPlayerScreen(
     var durMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var aspectModeIdx by remember { mutableIntStateOf(0) } // 0=FIT, 1=ZOOM, 2=FILL
-    var speedIdx by remember { mutableIntStateOf(1) } // 0.75, 1.0, 1.25, 1.5, 2.0
+    var aspectModeIdx by remember { mutableIntStateOf(0) }
+    var speedIdx by remember { mutableIntStateOf(1) }
     var showTracksDrawer by remember { mutableStateOf(false) }
     var showSourcesDrawer by remember { mutableStateOf(false) }
+    var showXRayDrawer by remember { mutableStateOf(false) }
+    var showAllAudio by remember { mutableStateOf(false) }
+    var showAllSubs by remember { mutableStateOf(false) }
     var audioChoices by remember { mutableStateOf<List<TrackChoice>>(emptyList()) }
     var subChoices by remember { mutableStateOf<List<TrackChoice>>(emptyList()) }
     var skipToast by remember { mutableStateOf<String?>(null) }
     var skippedSponsorKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var autoSubApplied by remember(currentUrl) { mutableStateOf(false) }
+
+    // Thumbnail scrub state
+    var isScrubFocused by remember { mutableStateOf(false) }
+    var scrubMs by remember { mutableLongStateOf(-1L) }
+    var scrubThumb by remember { mutableStateOf<Bitmap?>(null) }
+    val thumbCache = remember(currentUrl) { LruCache<Long, Bitmap>(24) }
+
+    // X-Ray state
+    var xrayLoading by remember { mutableStateOf(false) }
+    var xrayResult by remember { mutableStateOf<XRayResult?>(null) }
+    var selectedXRayActor by remember { mutableStateOf<ActorProfile?>(null) }
+    var actorBioLoading by remember { mutableStateOf(false) }
+
+    // Loudness booster
+    var enhancerRef by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+    var attachedSessionId by remember { mutableIntStateOf(0) }
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
     val tracksDrawerFocusRequester = remember { FocusRequester() }
     val sourcesDrawerFocusRequester = remember { FocusRequester() }
+    val xrayDrawerFocusRequester = remember { FocusRequester() }
     val retryFocusRequester = remember { FocusRequester() }
 
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    val boostSteps = remember { listOf(0, 4, 6, 10, 14) }
     val aspectLabels = remember { listOf("Fit", "Zoom", "Fill") }
     val resizeModes = remember {
         listOf(
@@ -143,6 +281,8 @@ fun CitadelPlayerScreen(
             AspectRatioFrameLayout.RESIZE_MODE_FILL,
         )
     }
+
+    val supportsXRay = !request.isLive && request.mediaType != "sports" && request.mediaType != "channel" && request.mediaType != "wetube"
 
     val player = remember {
         val renderersFactory = DefaultRenderersFactory(context)
@@ -159,6 +299,25 @@ fun CitadelPlayerScreen(
             .setHandleAudioBecomingNoisy(true)
             .setLoadControl(loadControl)
             .build()
+    }
+
+    fun applyLoudnessBoost(sessionId: Int, db: Int) {
+        if (sessionId <= 0) return
+        if (sessionId != attachedSessionId) {
+            runCatching { enhancerRef?.release() }
+            val created = runCatching { LoudnessEnhancer(sessionId) }.getOrNull()
+            enhancerRef = created
+            attachedSessionId = sessionId
+        }
+        val enh = enhancerRef ?: return
+        runCatching {
+            if (db > 0) {
+                enh.setTargetGain(db * 100) // mB (100 mB = 1 dB)
+                enh.enabled = true
+            } else {
+                enh.enabled = false
+            }
+        }
     }
 
     fun buildMediaItem(url: String): MediaItem {
@@ -178,7 +337,17 @@ fun CitadelPlayerScreen(
 
     fun refreshTrackLists(tracks: Tracks) {
         val aList = mutableListOf<TrackChoice>()
-        val sList = mutableListOf(TrackChoice("off", "Off", -1, -1, !tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }, true))
+        val sList = mutableListOf(
+            TrackChoice(
+                id = "off",
+                label = "Off",
+                lang = "off",
+                groupIndex = -1,
+                trackIndex = -1,
+                selected = !tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected },
+                isOff = true,
+            ),
+        )
         tracks.groups.forEachIndexed { gIdx, group ->
             for (tIdx in 0 until group.length) {
                 val fmt = group.getTrackFormat(tIdx)
@@ -187,15 +356,31 @@ fun CitadelPlayerScreen(
                     fmt.language?.uppercase(),
                     fmt.sampleMimeType?.substringAfter('/'),
                 ).joinToString(" · ").ifBlank { "Track ${tIdx + 1}" }
+                val lang = fmt.language.orEmpty()
                 if (group.type == C.TRACK_TYPE_AUDIO) {
-                    aList.add(TrackChoice("a-$gIdx-$tIdx", label, gIdx, tIdx, group.isTrackSelected(tIdx)))
+                    aList.add(TrackChoice("a-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx)))
                 } else if (group.type == C.TRACK_TYPE_TEXT) {
-                    sList.add(TrackChoice("s-$gIdx-$tIdx", label, gIdx, tIdx, group.isTrackSelected(tIdx)))
+                    sList.add(TrackChoice("s-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx)))
                 }
             }
         }
         audioChoices = aList
         subChoices = sList
+
+        // Auto-enable preferred subtitles on all content when turned on
+        if (!autoSubApplied && appearance.subtitlesEnabledByDefault && appearance.preferredSubLang != "off") {
+            val preferredSub = sList.firstOrNull { !it.isOff && matchesLang(it.lang, it.label, appearance.preferredSubLang) }
+            if (preferredSub != null) {
+                autoSubApplied = true
+                val grp = tracks.groups.getOrNull(preferredSub.groupIndex)?.mediaTrackGroup
+                if (grp != null) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(grp, preferredSub.trackIndex))
+                        .build()
+                }
+            }
+        }
     }
 
     fun wakeControls() {
@@ -203,12 +388,39 @@ fun CitadelPlayerScreen(
         lastInteractionMs = System.currentTimeMillis()
     }
 
+    fun launchXRay() {
+        player.pause()
+        showXRayDrawer = true
+        showTracksDrawer = false
+        showSourcesDrawer = false
+        selectedXRayActor = null
+        xrayLoading = true
+        val sec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
+        scope.launch {
+            val bmp = extractVideoFrame(currentUrl, player.currentPosition.coerceAtLeast(0L))
+            val b64 = bmp?.let { bitmapToBase64Jpeg(it) }
+            xrayResult = onAnalyzeXRay(sec, b64)
+            xrayLoading = false
+        }
+    }
+
+    LaunchedEffect(appearance.audioBoostDb) {
+        if (attachedSessionId > 0) applyLoudnessBoost(attachedSessionId, appearance.audioBoostDb)
+    }
+
     LaunchedEffect(currentUrl) {
         errorMsg = null
         isBuffering = true
         val params = player.trackSelectionParameters.buildUpon().apply {
-            if (preferredAudioLang.isNotBlank()) setPreferredAudioLanguage(preferredAudioLang)
-            if (preferredSubLang.isNotBlank()) setPreferredTextLanguage(preferredSubLang)
+            if (appearance.preferredAudioLang.isNotBlank() && appearance.preferredAudioLang != "und") {
+                setPreferredAudioLanguage(appearance.preferredAudioLang)
+            }
+            if (appearance.subtitlesEnabledByDefault && appearance.preferredSubLang.isNotBlank() && appearance.preferredSubLang != "off") {
+                setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                setPreferredTextLanguage(appearance.preferredSubLang)
+            } else if (!appearance.subtitlesEnabledByDefault || appearance.preferredSubLang == "off") {
+                setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            }
         }.build()
         player.trackSelectionParameters = params
         player.setMediaItem(buildMediaItem(currentUrl))
@@ -219,10 +431,33 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
+    // Load thumbnail frame whenever scrubMs changes (cached per 10-second bucket).
+    LaunchedEffect(scrubMs) {
+        if (scrubMs < 0L || request.isLive) {
+            scrubThumb = null
+            return@LaunchedEffect
+        }
+        val bucket = (scrubMs / 10_000L) * 10_000L
+        val hit = thumbCache.get(bucket)
+        if (hit != null) {
+            scrubThumb = hit
+            return@LaunchedEffect
+        }
+        delay(120L)
+        val bmp = extractVideoFrame(currentUrl, bucket)
+        if (bmp != null) {
+            thumbCache.put(bucket, bmp)
+            scrubThumb = bmp
+        }
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
+                }
                 if (playbackState == Player.STATE_ENDED && !request.isLive) {
                     onProgressSave(0, (player.duration / 1000L).toInt().coerceAtLeast(0))
                 }
@@ -248,6 +483,8 @@ fun CitadelPlayerScreen(
             if (!request.isLive && posSec > 10) {
                 onProgressSave(posSec, durSec)
             }
+            runCatching { enhancerRef?.release() }
+            enhancerRef = null
             player.removeListener(listener)
             player.release()
         }
@@ -259,8 +496,11 @@ fun CitadelPlayerScreen(
             delay(500L)
             posMs = player.currentPosition.coerceAtLeast(0L)
             durMs = player.duration.coerceAtLeast(0L)
+            val sid = player.audioSessionId
+            if (sid > 0 && sid != attachedSessionId) {
+                applyLoudnessBoost(sid, appearance.audioBoostDb)
+            }
             val posSec = posMs / 1000.0
-            // SponsorBlock auto-skip
             request.sponsorSegments.forEach { seg ->
                 val key = "${seg.category}:${seg.startSec.toInt()}"
                 if (key !in skippedSponsorKeys && posSec >= seg.startSec && posSec < seg.endSec - 0.5) {
@@ -273,25 +513,28 @@ fun CitadelPlayerScreen(
             if (tick % 30 == 0 && !request.isLive && posMs > 10_000L && durMs > 0L) {
                 onProgressSave((posMs / 1000L).toInt(), (durMs / 1000L).toInt())
             }
-            if (controlsVisible && isPlaying && !showTracksDrawer && !showSourcesDrawer && errorMsg == null) {
+            if (controlsVisible && isPlaying && !showTracksDrawer && !showSourcesDrawer && !showXRayDrawer && !isScrubFocused && errorMsg == null) {
                 if (System.currentTimeMillis() - lastInteractionMs > 6500L) {
                     controlsVisible = false
+                    scrubMs = -1L
                 }
             }
         }
     }
 
-    // Explicitly move D-pad focus onto the active overlay surface whenever visibility changes.
-    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, errorMsg) {
-        delay(60L)
-        runCatching {
-            when {
-                showTracksDrawer -> tracksDrawerFocusRequester.requestFocus()
-                showSourcesDrawer -> sourcesDrawerFocusRequester.requestFocus()
-                errorMsg != null -> retryFocusRequester.requestFocus()
-                controlsVisible -> playPauseFocusRequester.requestFocus()
-                else -> rootFocusRequester.requestFocus()
-            }
+    // Retry focus transfer across several frames so Play/Pause ALWAYS receives focus (never Back).
+    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg) {
+        val target = when {
+            showTracksDrawer -> tracksDrawerFocusRequester
+            showSourcesDrawer -> sourcesDrawerFocusRequester
+            showXRayDrawer -> xrayDrawerFocusRequester
+            errorMsg != null -> retryFocusRequester
+            controlsVisible -> playPauseFocusRequester
+            else -> rootFocusRequester
+        }
+        repeat(6) {
+            withFrameNanos { }
+            if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
         }
     }
 
@@ -313,7 +556,26 @@ fun CitadelPlayerScreen(
         }
     }
 
-    val overlayActive = controlsVisible || showTracksDrawer || showSourcesDrawer || errorMsg != null
+    val filteredAudio = remember(audioChoices, appearance.onlyShowPreferredAudio, appearance.preferredAudioLang, appearance.includeOriginalAudio, request.originalLanguage, showAllAudio) {
+        if (!appearance.onlyShowPreferredAudio || showAllAudio) audioChoices
+        else audioChoices.filter { ch ->
+            ch.selected ||
+                matchesLang(ch.lang, ch.label, appearance.preferredAudioLang) ||
+                (appearance.includeOriginalAudio && matchesLang(ch.lang, ch.label, request.originalLanguage))
+        }.ifEmpty { audioChoices }
+    }
+    val hiddenAudioCount = (audioChoices.size - filteredAudio.size).coerceAtLeast(0)
+
+    val filteredSubs = remember(subChoices, appearance.onlyShowPreferredSubs, appearance.preferredSubLang, showAllSubs) {
+        if (!appearance.onlyShowPreferredSubs || showAllSubs || appearance.preferredSubLang == "off") subChoices
+        else subChoices.filter { ch ->
+            ch.isOff || ch.selected || matchesLang(ch.lang, ch.label, appearance.preferredSubLang)
+        }.ifEmpty { subChoices }
+    }
+    val hiddenSubCount = (subChoices.size - filteredSubs.size).coerceAtLeast(0)
+
+    val anyDrawerOpen = showTracksDrawer || showSourcesDrawer || showXRayDrawer
+    val overlayActive = controlsVisible || anyDrawerOpen || errorMsg != null
 
     Box(
         modifier = Modifier
@@ -325,6 +587,26 @@ fun CitadelPlayerScreen(
                 if (evt.type == KeyEventType.KeyDown) {
                     lastInteractionMs = System.currentTimeMillis()
                     val code = evt.nativeKeyEvent.keyCode
+
+                    // Hardware media buttons always control playback directly regardless of focus.
+                    when (code) {
+                        AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            if (player.isPlaying) player.pause() else player.play()
+                            wakeControls()
+                            return@onPreviewKeyEvent true
+                        }
+                        AndroidKeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                            player.pause()
+                            wakeControls()
+                            return@onPreviewKeyEvent true
+                        }
+                        AndroidKeyEvent.KEYCODE_MEDIA_PLAY -> {
+                            player.play()
+                            wakeControls()
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+
                     if (!overlayActive) {
                         when (code) {
                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
@@ -339,7 +621,7 @@ fun CitadelPlayerScreen(
                             }
                             AndroidKeyEvent.KEYCODE_DPAD_CENTER,
                             AndroidKeyEvent.KEYCODE_ENTER,
-                            AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                            AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
                             -> {
                                 if (player.isPlaying) player.pause() else player.play()
                                 wakeControls()
@@ -354,21 +636,18 @@ fun CitadelPlayerScreen(
                             }
                             else -> wakeControls()
                         }
-                    } else {
-                        if (code == AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                            if (player.isPlaying) player.pause() else player.play()
-                            wakeControls()
+                    } else if (code == AndroidKeyEvent.KEYCODE_BACK) {
+                        if (showXRayDrawer) {
+                            if (selectedXRayActor != null) selectedXRayActor = null else showXRayDrawer = false
                             return@onPreviewKeyEvent true
                         }
-                        if (code == AndroidKeyEvent.KEYCODE_BACK) {
-                            if (showTracksDrawer) {
-                                showTracksDrawer = false
-                                return@onPreviewKeyEvent true
-                            }
-                            if (showSourcesDrawer) {
-                                showSourcesDrawer = false
-                                return@onPreviewKeyEvent true
-                            }
+                        if (showTracksDrawer) {
+                            showTracksDrawer = false
+                            return@onPreviewKeyEvent true
+                        }
+                        if (showSourcesDrawer) {
+                            showSourcesDrawer = false
+                            return@onPreviewKeyEvent true
                         }
                     }
                 }
@@ -383,25 +662,30 @@ fun CitadelPlayerScreen(
                     isFocusable = false
                     isFocusableInTouchMode = false
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    setBackgroundColor(android.graphics.Color.BLACK)
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    setBackgroundColor(AndroidColor.BLACK)
+                    setShutterBackgroundColor(AndroidColor.BLACK)
                     resizeMode = resizeModes[aspectModeIdx]
                     keepScreenOn = true
+                    subtitleView?.apply {
+                        setStyle(buildCaptionStyle(appearance))
+                        setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
+                        setBottomPaddingFraction(0.06f)
+                    }
                 }
             },
             update = { view ->
                 view.resizeMode = resizeModes[aspectModeIdx]
+                view.subtitleView?.apply {
+                    setStyle(buildCaptionStyle(appearance))
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
+                    setBottomPaddingFraction(0.06f)
+                }
             },
             modifier = Modifier.fillMaxSize(),
         )
 
         if (isBuffering && errorMsg == null) {
-            CircularProgressIndicator(
-                color = accentColor,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(48.dp),
-            )
+            CircularProgressIndicator(color = accentColor, modifier = Modifier.align(Alignment.Center).size(48.dp))
         }
 
         skipToast?.let { msg ->
@@ -422,7 +706,7 @@ fun CitadelPlayerScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 36.dp, bottom = if (controlsVisible) 130.dp else 44.dp),
+                    .padding(end = 36.dp, bottom = if (controlsVisible) 136.dp else 44.dp),
             ) {
                 TvPillButton(
                     label = label,
@@ -465,25 +749,15 @@ fun CitadelPlayerScreen(
                         },
                     )
                     if (request.streams.size > 1) {
-                        TvPillButton(
-                            label = "Switch Source",
-                            icon = Icons.Rounded.Layers,
-                            accentColor = accentColor,
-                            onClick = { showSourcesDrawer = true },
-                        )
+                        TvPillButton("Switch Source", accentColor, icon = Icons.Rounded.Layers) { showSourcesDrawer = true }
                     }
-                    TvPillButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        accentColor = accentColor,
-                        onClick = onClose,
-                    )
+                    TvPillButton("Back", accentColor, icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onClose)
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && errorMsg == null && !showTracksDrawer && !showSourcesDrawer,
+            visible = controlsVisible && errorMsg == null && !anyDrawerOpen,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -494,35 +768,15 @@ fun CitadelPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopStart)
-                        .background(
-                            Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)),
-                        )
+                        .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
                         .padding(horizontal = 32.dp, vertical = 22.dp),
                 ) {
-                    TvPillButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        accentColor = accentColor,
-                        onClick = onClose,
-                    )
+                    TvPillButton("Back", accentColor, icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onClose)
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            request.title,
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(request.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         request.subtitle?.takeIf { it.isNotBlank() }?.let {
-                            Text(
-                                it,
-                                color = CitadelColors.TextSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Text(it, color = CitadelColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (request.isLive) {
@@ -542,139 +796,191 @@ fun CitadelPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomStart)
-                        .background(
-                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))),
-                        )
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE000000))))
                         .padding(horizontal = 32.dp, vertical = 20.dp),
                 ) {
+                    // Thumbnail preview bubble while scrubbing with D-pad on the seekbar
+                    if (!request.isLive && durMs > 0L && isScrubFocused && scrubMs >= 0L) {
+                        val deltaSec = ((scrubMs - posMs) / 1000L).toInt()
+                        val deltaLabel = if (deltaSec >= 0) "+${deltaSec}s" else "${deltaSec}s"
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .padding(bottom = 10.dp)
+                                .width(208.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xF0111118))
+                                .border(1.5.dp, accentColor, RoundedCornerShape(14.dp))
+                                .padding(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color.Black),
+                            ) {
+                                val bmp = scrubThumb
+                                if (bmp != null) {
+                                    Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                } else {
+                                    val fallbackImg = request.backdrop ?: request.poster
+                                    if (!fallbackImg.isNullOrBlank()) {
+                                        AsyncImage(model = fallbackImg, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "${formatMs(scrubMs)}  ·  $deltaLabel",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    // Focusable D-pad Seekbar
                     if (!request.isLive && durMs > 0L) {
+                        val displayPos = if (scrubMs >= 0L) scrubMs else posMs
+                        val prog = (displayPos.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(if (isScrubFocused) 1.5.dp else 0.dp, if (isScrubFocused) accentColor else Color.Transparent, RoundedCornerShape(10.dp))
+                                .background(if (isScrubFocused) Color(0x33FFFFFF) else Color.Transparent)
+                                .onFocusChanged {
+                                    isScrubFocused = it.isFocused
+                                    if (it.isFocused && scrubMs < 0L) scrubMs = posMs
+                                    if (!it.isFocused) scrubMs = -1L
+                                }
+                                .onPreviewKeyEvent { evt ->
+                                    if (evt.type == KeyEventType.KeyDown && isScrubFocused) {
+                                        val step = if (evt.nativeKeyEvent.repeatCount > 2) 30_000L else 15_000L
+                                        when (evt.nativeKeyEvent.keyCode) {
+                                            AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) - step).coerceIn(0L, durMs)
+                                                lastInteractionMs = System.currentTimeMillis()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) + step).coerceIn(0L, durMs)
+                                                lastInteractionMs = System.currentTimeMillis()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                                            AndroidKeyEvent.KEYCODE_ENTER,
+                                            AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+                                            -> {
+                                                if (scrubMs >= 0L) {
+                                                    player.seekTo(scrubMs)
+                                                    posMs = scrubMs
+                                                    scrubMs = -1L
+                                                }
+                                                wakeControls()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                        }
+                                    }
+                                    false
+                                }
+                                .focusable()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                         ) {
-                            Text(formatMs(posMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(formatMs(displayPos), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.width(12.dp))
                             LinearProgressIndicator(
-                                progress = { (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) },
+                                progress = { prog },
                                 color = accentColor,
-                                trackColor = Color.White.copy(alpha = 0.2f),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(5.dp)
-                                    .clip(CircleShape),
+                                trackColor = Color.White.copy(alpha = 0.22f),
+                                modifier = Modifier.weight(1f).height(if (isScrubFocused) 8.dp else 5.dp).clip(CircleShape),
                             )
                             Spacer(Modifier.width(12.dp))
                             Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 12.sp)
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(10.dp))
                     }
 
-                    LazyRow(
+                    // Synchronous horizontalScroll Row so Play/Pause is ALWAYS composed on frame 1!
+                    Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().focusGroup(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .focusGroup(),
                     ) {
                         if (!request.isLive) {
-                            item(key = "rew") {
-                                TvPillButton(
-                                    label = "-10s",
-                                    icon = Icons.Rounded.FastRewind,
-                                    accentColor = accentColor,
-                                    onClick = {
-                                        player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                                        wakeControls()
-                                    },
-                                )
+                            TvPillButton("-10s", accentColor, icon = Icons.Rounded.FastRewind) {
+                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                wakeControls()
                             }
                         }
-                        item(key = "playpause") {
-                            TvPillButton(
-                                label = if (isPlaying) "Pause" else "Play",
-                                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                selected = true,
-                                accentColor = accentColor,
-                                modifier = Modifier.focusRequester(playPauseFocusRequester),
-                                onClick = {
-                                    if (player.isPlaying) player.pause() else player.play()
-                                    wakeControls()
-                                },
-                            )
-                        }
+                        TvPillButton(
+                            label = if (isPlaying) "Pause" else "Play",
+                            icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            selected = true,
+                            accentColor = accentColor,
+                            modifier = Modifier.focusRequester(playPauseFocusRequester),
+                            onClick = {
+                                if (player.isPlaying) player.pause() else player.play()
+                                wakeControls()
+                            },
+                        )
                         if (!request.isLive) {
-                            item(key = "fwd") {
-                                TvPillButton(
-                                    label = "+10s",
-                                    icon = Icons.Rounded.FastForward,
-                                    accentColor = accentColor,
-                                    onClick = {
-                                        player.seekTo(player.currentPosition + 10_000L)
-                                        wakeControls()
-                                    },
-                                )
+                            TvPillButton("+10s", accentColor, icon = Icons.Rounded.FastForward) {
+                                player.seekTo(player.currentPosition + 10_000L)
+                                wakeControls()
                             }
                         } else {
-                            item(key = "synclive") {
-                                TvPillButton(
-                                    label = "Sync Live",
-                                    icon = Icons.Rounded.Refresh,
-                                    accentColor = accentColor,
-                                    onClick = {
-                                        player.seekToDefaultPosition()
-                                        player.play()
-                                        wakeControls()
-                                    },
-                                )
+                            TvPillButton("Sync Live", accentColor, icon = Icons.Rounded.Refresh) {
+                                player.seekToDefaultPosition()
+                                player.play()
+                                wakeControls()
                             }
                         }
-                        item(key = "aspect") {
-                            TvPillButton(
-                                label = aspectLabels[aspectModeIdx],
-                                icon = Icons.Rounded.AspectRatio,
-                                accentColor = accentColor,
-                                onClick = {
-                                    aspectModeIdx = (aspectModeIdx + 1) % resizeModes.size
-                                    wakeControls()
-                                },
-                            )
+                        TvPillButton(
+                            label = if (appearance.audioBoostDb > 0) "Boost +${appearance.audioBoostDb}dB" else "Boost Off",
+                            icon = Icons.Rounded.VolumeUp,
+                            selected = appearance.audioBoostDb > 0,
+                            accentColor = CitadelColors.Emerald,
+                            onClick = {
+                                val nextIdx = (boostSteps.indexOf(appearance.audioBoostDb) + 1) % boostSteps.size
+                                val nextDb = boostSteps[nextIdx]
+                                onUpdateAppearance { it.copy(audioBoostDb = nextDb) }
+                                wakeControls()
+                            },
+                        )
+                        TvPillButton(aspectLabels[aspectModeIdx], accentColor, icon = Icons.Rounded.AspectRatio) {
+                            aspectModeIdx = (aspectModeIdx + 1) % resizeModes.size
+                            wakeControls()
                         }
                         if (!request.isLive) {
-                            item(key = "speed") {
-                                TvPillButton(
-                                    label = "${speeds[speedIdx]}x",
-                                    icon = Icons.Rounded.Speed,
-                                    accentColor = accentColor,
-                                    onClick = {
-                                        speedIdx = (speedIdx + 1) % speeds.size
-                                        player.setPlaybackSpeed(speeds[speedIdx])
-                                        wakeControls()
-                                    },
-                                )
+                            TvPillButton("${speeds[speedIdx]}x", accentColor, icon = Icons.Rounded.Speed) {
+                                speedIdx = (speedIdx + 1) % speeds.size
+                                player.setPlaybackSpeed(speeds[speedIdx])
+                                wakeControls()
                             }
                         }
-                        item(key = "tracks") {
-                            TvPillButton(
-                                label = "Audio / Subs",
-                                icon = Icons.Rounded.ClosedCaption,
-                                accentColor = accentColor,
-                                onClick = {
-                                    showTracksDrawer = true
-                                    showSourcesDrawer = false
-                                    wakeControls()
-                                },
-                            )
+                        if (supportsXRay) {
+                            TvPillButton("X-Ray", Color(0xFFA78BFA), icon = Icons.Rounded.AutoAwesome) {
+                                launchXRay()
+                            }
+                        }
+                        TvPillButton("Audio / Subs", accentColor, icon = Icons.Rounded.ClosedCaption) {
+                            showTracksDrawer = true
+                            showSourcesDrawer = false
+                            showXRayDrawer = false
+                            wakeControls()
                         }
                         if (request.streams.size > 1) {
-                            item(key = "sources") {
-                                TvPillButton(
-                                    label = "Sources (${request.streams.size})",
-                                    icon = Icons.Rounded.Layers,
-                                    accentColor = accentColor,
-                                    onClick = {
-                                        showSourcesDrawer = true
-                                        showTracksDrawer = false
-                                        wakeControls()
-                                    },
-                                )
+                            TvPillButton("Sources (${request.streams.size})", accentColor, icon = Icons.Rounded.Layers) {
+                                showSourcesDrawer = true
+                                showTracksDrawer = false
+                                showXRayDrawer = false
+                                wakeControls()
                             }
                         }
                     }
@@ -682,13 +988,13 @@ fun CitadelPlayerScreen(
             }
         }
 
-        // Audio / Subtitle Picker Drawer
+        // Audio / Subtitle Picker Drawer (Respects preferred languages + original language)
         if (showTracksDrawer) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .width(340.dp)
+                    .width(360.dp)
                     .background(Color(0xF5101016))
                     .border(1.dp, CitadelColors.Border)
                     .focusGroup()
@@ -701,56 +1007,168 @@ fun CitadelPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Audio & Subtitles", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        TvPillButton(
-                            label = "Done",
-                            accentColor = accentColor,
-                            modifier = Modifier.focusRequester(tracksDrawerFocusRequester),
-                            onClick = { showTracksDrawer = false },
-                        )
+                        TvPillButton("Done", accentColor, modifier = Modifier.focusRequester(tracksDrawerFocusRequester)) {
+                            showTracksDrawer = false
+                        }
                     }
                     Spacer(Modifier.height(14.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
-                            Text("AUDIO TRACKS", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("AUDIO TRACKS", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                if (hiddenAudioCount > 0 || showAllAudio) {
+                                    TvPillButton(
+                                        label = if (showAllAudio) "Preferred Only" else "Show All (+$hiddenAudioCount)",
+                                        accentColor = accentColor,
+                                    ) { showAllAudio = !showAllAudio }
+                                }
+                            }
                         }
-                        items(audioChoices, key = { it.id }) { ch ->
-                            TvPillButton(
-                                label = ch.label,
-                                selected = ch.selected,
-                                accentColor = accentColor,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
-                                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                                        .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
-                                        .build()
-                                    showTracksDrawer = false
-                                },
-                            )
+                        items(filteredAudio, key = { it.id }) { ch ->
+                            TvPillButton(ch.label, accentColor, selected = ch.selected, modifier = Modifier.fillMaxWidth()) {
+                                val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
+                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
+                                    .build()
+                                showTracksDrawer = false
+                            }
                         }
                         item {
                             Spacer(Modifier.height(10.dp))
-                            Text("SUBTITLES", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("SUBTITLES", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                if (hiddenSubCount > 0 || showAllSubs) {
+                                    TvPillButton(
+                                        label = if (showAllSubs) "Preferred Only" else "Show All (+$hiddenSubCount)",
+                                        accentColor = accentColor,
+                                    ) { showAllSubs = !showAllSubs }
+                                }
+                            }
                         }
-                        items(subChoices, key = { it.id }) { ch ->
-                            TvPillButton(
-                                label = ch.label,
-                                selected = ch.selected,
-                                accentColor = accentColor,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    val builder = player.trackSelectionParameters.buildUpon()
-                                    if (ch.isOff) {
-                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                    } else {
-                                        val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
-                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                            .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
+                        items(filteredSubs, key = { it.id }) { ch ->
+                            TvPillButton(ch.label, accentColor, selected = ch.selected, modifier = Modifier.fillMaxWidth()) {
+                                val builder = player.trackSelectionParameters.buildUpon()
+                                if (ch.isOff) {
+                                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                } else {
+                                    val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
+                                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
+                                }
+                                player.trackSelectionParameters = builder.build()
+                                showTracksDrawer = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // X-Ray Side Drawer
+        if (showXRayDrawer) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(380.dp)
+                    .background(Color(0xF5101016))
+                    .border(1.dp, CitadelColors.Border)
+                    .focusGroup()
+                    .padding(20.dp),
+            ) {
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = Color(0xFFA78BFA), modifier = Modifier.size(18.dp))
+                            Text(if (selectedXRayActor != null) "Performer Info" else "X-Ray · In Scene", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
+                        TvPillButton(
+                            label = if (selectedXRayActor != null) "Back" else "Close",
+                            accentColor = accentColor,
+                            modifier = Modifier.focusRequester(xrayDrawerFocusRequester),
+                        ) {
+                            if (selectedXRayActor != null) selectedXRayActor = null else showXRayDrawer = false
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    when {
+                        actorBioLoading || xrayLoading -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CircularProgressIndicator(color = Color(0xFFA78BFA))
+                                Text(if (actorBioLoading) "Loading profile..." else "Scanning frame & cast...", color = CitadelColors.TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                        selectedXRayActor != null -> {
+                            val act = selectedXRayActor!!
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                                        if (!act.profilePath.isNullOrBlank()) {
+                                            AsyncImage(model = act.profilePath, contentDescription = act.name, contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(14.dp)))
+                                        }
+                                        Column {
+                                            Text(act.name, color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                                            listOfNotNull(act.knownForDepartment, act.birthday).joinToString(" · ").takeIf { it.isNotBlank() }?.let {
+                                                Text(it, color = CitadelColors.TextSecondary, fontSize = 11.sp)
+                                            }
+                                        }
                                     }
-                                    player.trackSelectionParameters = builder.build()
-                                    showTracksDrawer = false
-                                },
-                            )
+                                }
+                                act.biography?.takeIf { it.isNotBlank() }?.let { bio ->
+                                    item { Text(bio, color = Color(0xFFE4E4E7), fontSize = 12.sp, lineHeight = 16.sp) }
+                                }
+                            }
+                        }
+                        else -> {
+                            val actors = xrayResult?.actors.orEmpty()
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                xrayResult?.note?.takeIf { it.isNotBlank() }?.let { note ->
+                                    item { Text(note, color = CitadelColors.TextMuted, fontSize = 10.sp) }
+                                }
+                                if (actors.isEmpty()) {
+                                    item { Text("No cast info available for this title.", color = CitadelColors.TextSecondary, fontSize = 12.sp) }
+                                }
+                                items(actors, key = { "${it.id}-${it.name}" }) { act ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(CitadelColors.Surface)
+                                            .border(1.dp, CitadelColors.Border, RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                if (act.id > 0) {
+                                                    actorBioLoading = true
+                                                    scope.launch {
+                                                        selectedXRayActor = onLoadActor(act.id)
+                                                        actorBioLoading = false
+                                                    }
+                                                }
+                                            }
+                                            .focusable()
+                                            .padding(10.dp),
+                                    ) {
+                                        if (!act.profilePath.isNullOrBlank()) {
+                                            AsyncImage(model = act.profilePath, contentDescription = act.name, contentScale = ContentScale.Crop, modifier = Modifier.size(46.dp).clip(CircleShape))
+                                        } else {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF27272A))) {
+                                                Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(act.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (act.character.isNotBlank()) {
+                                                Text(act.character, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -776,12 +1194,9 @@ fun CitadelPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Switch Source", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        TvPillButton(
-                            label = "Close",
-                            accentColor = accentColor,
-                            modifier = Modifier.focusRequester(sourcesDrawerFocusRequester),
-                            onClick = { showSourcesDrawer = false },
-                        )
+                        TvPillButton("Close", accentColor, modifier = Modifier.focusRequester(sourcesDrawerFocusRequester)) {
+                            showSourcesDrawer = false
+                        }
                     }
                     Spacer(Modifier.height(14.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -794,11 +1209,7 @@ fun CitadelPlayerScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     showSourcesDrawer = false
-                                    if (!stream.url.isNullOrBlank()) {
-                                        currentUrl = stream.url
-                                    } else {
-                                        onSwitchSource(stream)
-                                    }
+                                    if (!stream.url.isNullOrBlank()) currentUrl = stream.url else onSwitchSource(stream)
                                 },
                             )
                         }
