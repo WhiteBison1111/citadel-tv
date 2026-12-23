@@ -314,12 +314,30 @@ data class SportsTeam(
 )
 
 @Serializable
+data class LiveNowNext(
+    val nowTitle: String? = null,
+    val nowStartMs: Long? = null,
+    val nowEndMs: Long? = null,
+    val nextTitle: String? = null,
+)
+
+@Serializable
+data class SportLeagueSummary(
+    val id: String = "",
+    val sport: String = "",
+    val name: String = "",
+    val slug: String = "",
+    val liveCount: Int = 0,
+    val totalCount: Int = 0,
+)
+
+@Serializable
 data class SportsEvent(
     val id: String = "",
-    val sport: String = "nfl",
-    val league: String = "nfl",
-    val leagueLabel: String = "",
-    val status: String = "pre",
+    val sport: String = "football",
+    val leagueId: String = "nfl",
+    val leagueName: String = "",
+    val status: String = "scheduled",
     val statusText: String = "",
     val startTime: String = "",
     val minute: String? = null,
@@ -327,6 +345,83 @@ data class SportsEvent(
     val broadcast: String? = null,
     val home: SportsTeam = SportsTeam(),
     val away: SportsTeam = SportsTeam(),
+) {
+    val league: String get() = leagueId
+    val leagueLabel: String get() = leagueName.ifBlank { leagueId.uppercase() }
+    val isLive: Boolean get() = status.equals("live", true) || status.equals("in", true)
+}
+
+@Serializable
+data class MatchPeriodScore(
+    val label: String = "",
+    val home: String = "",
+    val away: String = "",
+)
+
+@Serializable
+data class MatchTeamStat(
+    val label: String = "",
+    val homeValue: String = "",
+    val awayValue: String = "",
+    val homeNum: Double? = null,
+    val awayNum: Double? = null,
+)
+
+@Serializable
+data class MatchLeader(
+    val category: String = "",
+    val teamSide: String = "",
+    val playerName: String = "",
+    val displayValue: String = "",
+)
+
+@Serializable
+data class MatchPlay(
+    val id: String = "",
+    val clock: String? = null,
+    val period: String? = null,
+    val text: String = "",
+    val scoringPlay: Boolean = false,
+    val homeScore: String? = null,
+    val awayScore: String? = null,
+)
+
+@Serializable
+data class BoxScorePlayerRow(
+    val name: String = "",
+    val position: String? = null,
+    val stats: List<String> = emptyList(),
+)
+
+@Serializable
+data class BoxScoreCategory(
+    val label: String = "",
+    val columns: List<String> = emptyList(),
+    val players: List<BoxScorePlayerRow> = emptyList(),
+)
+
+@Serializable
+data class TeamBoxScore(
+    val teamName: String = "",
+    val side: String = "home",
+    val categories: List<BoxScoreCategory> = emptyList(),
+)
+
+@Serializable
+data class SportsMatchSummary(
+    val periodScores: List<MatchPeriodScore> = emptyList(),
+    val teamStats: List<MatchTeamStat> = emptyList(),
+    val leaders: List<MatchLeader> = emptyList(),
+    val plays: List<MatchPlay> = emptyList(),
+    val boxScore: List<TeamBoxScore> = emptyList(),
+)
+
+@Serializable
+data class StreamHealthInfo(
+    val url: String = "",
+    val status: String = "unknown",
+    val latencyMs: Int? = null,
+    val reason: String? = null,
 )
 
 @Serializable
@@ -339,7 +434,10 @@ data class SportsAddonItem(
     val addonId: String = "",
     val addonName: String = "",
     val manifestUrl: String = "",
+    val mediaType: String = "tv",
+    val catalogId: String = "",
     val isReplay: Boolean = false,
+    val isCollection: Boolean = false,
     val directUrl: String? = null,
 )
 

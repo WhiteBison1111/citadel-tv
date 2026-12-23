@@ -9,7 +9,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,107 +124,125 @@ class MainActivity : ComponentActivity() {
                             accentColor = accent,
                             onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },
                             onSwitchSource = { stream ->
-                                state.selectedTitle?.let { t ->
-                                    vm.playMedia(t, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, 0, stream)
+                                val match = state.selectedMatch
+                                val title = state.selectedTitle
+                                when {
+                                    title != null -> vm.playMedia(title, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, 0, stream)
+                                    match != null -> vm.playSportsStream(match, stream)
                                 }
                             },
                             onClose = { vm.handleBack() },
                         )
                     } else {
-                        when {
-                            state.selectedActor != null -> ActorDetailScreen(
-                                state = state,
+                        // True side-by-side Row so Left/Right D-pad jumps cleanly between NavRail and the page at ANY scroll depth.
+                        Row(Modifier.fillMaxSize()) {
+                            NavRail(
+                                activeTab = state.activeTab,
+                                profile = state.activeProfile,
                                 accentColor = accent,
-                                onBack = { vm.handleBack() },
-                                onOpenTitle = { vm.openTitleDetail(it) },
+                                onSelect = { vm.setTab(it) },
                             )
-                            state.selectedTitle != null -> TitleDetailScreen(
-                                state = state,
-                                accentColor = accent,
-                                onBack = { vm.handleBack() },
-                                onPlay = { item, s, e, epTitle, stream -> vm.playMedia(item, s, e, epTitle, 0, stream) },
-                                onToggleWatchlist = { vm.toggleWatchlist(it) },
-                                onSelectSeason = { id, s -> vm.loadSeason(id, s) },
-                                onOpenActor = { vm.openActor(it) },
-                                onOpenTitle = { vm.openTitleDetail(it) },
-                            )
-                            else -> when (state.activeTab) {
-                                AppTab.HOME -> HomeScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onOpenDetail = { vm.openTitleDetail(it) },
-                                    onPlay = { vm.playMedia(it) },
-                                    onToggleWatchlist = { vm.toggleWatchlist(it) },
-                                    onPlayHistory = { vm.playContinueWatching(it) },
-                                    onOpenCwMenu = { vm.openCwMenu(it) },
-                                    onDismissCwMenu = { vm.openCwMenu(null) },
-                                    onRemoveCw = { vm.removeWatchHistory(it) },
-                                    onClearAllCw = { vm.clearAllWatchHistory() },
-                                    onSelectGenre = { vm.selectGenre(it) },
-                                    onOpenQrSetup = { vm.openQrDialog(true) },
-                                )
-                                AppTab.SEARCH -> SearchScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onQueryChange = { vm.runSearch(it) },
-                                    onOpenDetail = { vm.openTitleDetail(it) },
-                                )
-                                AppTab.WATCHLIST -> WatchlistScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onOpenDetail = { vm.openTitleDetail(it) },
-                                )
-                                AppTab.LIVE_TV -> LiveTvScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onRefresh = { vm.refreshLiveTv() },
-                                    onTogglePreset = { vm.toggleLivePreset(it) },
-                                    onPlayChannel = { vm.playLiveChannel(it) },
-                                )
-                                AppTab.SPORTS -> SportsScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onSelectLeague = { vm.refreshSports(it) },
-                                    onPlayEvent = { vm.playSportsEvent(it) },
-                                    onPlayAddonItem = { vm.playSportsAddonItem(it) },
-                                )
-                                AppTab.WETUBE -> WeTubeScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onRefresh = { cat, q -> vm.refreshWeTube(cat, q) },
-                                    onToggleKids = {
-                                        vm.updateAppearance { it.copy(wetubeKidsMode = !it.wetubeKidsMode) }
-                                        vm.refreshWeTube(state.wetubeCategory, null)
-                                    },
-                                    onPlayVideo = { vm.playWeTubeVideo(it) },
-                                )
-                                AppTab.PROFILES -> ProfilesScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onSelectProfile = { vm.selectProfile(it) },
-                                    onOpenQrSetup = { vm.openQrDialog(true) },
-                                    onSyncNow = { vm.syncFromCloud() },
-                                    onSignOut = { vm.signOutCloud() },
-                                )
-                                AppTab.SETTINGS -> SettingsScreen(
-                                    state = state,
-                                    accentColor = accent,
-                                    onUpdateAppearance = { vm.updateAppearance(it) },
-                                    onToggleAddon = { vm.toggleAddon(it) },
-                                    onOpenQrSetup = { vm.openQrDialog(true) },
-                                    onCheckUpdates = { vm.checkForUpdates(silent = false) },
-                                    onInstallUpdate = { vm.installLatestUpdate() },
-                                )
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .focusGroup(),
+                            ) {
+                                when {
+                                    state.selectedActor != null -> ActorDetailScreen(
+                                        state = state,
+                                        accentColor = accent,
+                                        onBack = { vm.handleBack() },
+                                        onOpenTitle = { vm.openTitleDetail(it) },
+                                    )
+                                    state.selectedTitle != null -> TitleDetailScreen(
+                                        state = state,
+                                        accentColor = accent,
+                                        onBack = { vm.handleBack() },
+                                        onPlay = { item, s, e, epTitle, stream -> vm.playMedia(item, s, e, epTitle, 0, stream) },
+                                        onToggleWatchlist = { vm.toggleWatchlist(it) },
+                                        onSelectSeason = { id, s -> vm.loadSeason(id, s) },
+                                        onOpenActor = { vm.openActor(it) },
+                                        onOpenTitle = { vm.openTitleDetail(it) },
+                                    )
+                                    else -> when (state.activeTab) {
+                                        AppTab.HOME -> HomeScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onOpenDetail = { vm.openTitleDetail(it) },
+                                            onPlay = { vm.playMedia(it) },
+                                            onToggleWatchlist = { vm.toggleWatchlist(it) },
+                                            onPlayHistory = { vm.playContinueWatching(it) },
+                                            onOpenCwMenu = { vm.openCwMenu(it) },
+                                            onDismissCwMenu = { vm.openCwMenu(null) },
+                                            onRemoveCw = { vm.removeWatchHistory(it) },
+                                            onClearAllCw = { vm.clearAllWatchHistory() },
+                                            onSelectGenre = { vm.selectGenre(it) },
+                                            onOpenQrSetup = { vm.openQrDialog(true) },
+                                            onRetryHome = { vm.refreshHome(force = true) },
+                                        )
+                                        AppTab.SEARCH -> SearchScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onQueryChange = { vm.runSearch(it) },
+                                            onOpenDetail = { vm.openTitleDetail(it) },
+                                        )
+                                        AppTab.WATCHLIST -> WatchlistScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onOpenDetail = { vm.openTitleDetail(it) },
+                                        )
+                                        AppTab.LIVE_TV -> LiveTvScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onRefresh = { vm.refreshLiveTv() },
+                                            onTogglePreset = { vm.toggleLivePreset(it) },
+                                            onToggleFavorite = { vm.toggleFavoriteChannel(it) },
+                                            onPlayChannel = { vm.playLiveChannel(it) },
+                                        )
+                                        AppTab.SPORTS -> SportsScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onSelectSport = { vm.refreshSports(it) },
+                                            onSelectLeagueFilter = { vm.selectSportsLeagueFilter(it) },
+                                            onToggleFavoriteSport = { vm.toggleFavoriteSport(it) },
+                                            onOpenMatch = { vm.openSportsMatch(it) },
+                                            onCloseMatch = { vm.closeSportsMatch() },
+                                            onPlayMatchStream = { ev, st -> vm.playSportsStream(ev, st) },
+                                            onPlayAddonItem = { vm.playSportsAddonItem(it) },
+                                        )
+                                        AppTab.WETUBE -> WeTubeScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onRefresh = { cat, q -> vm.refreshWeTube(cat, q) },
+                                            onToggleKids = {
+                                                vm.updateAppearance { it.copy(wetubeKidsMode = !it.wetubeKidsMode) }
+                                                vm.refreshWeTube(state.wetubeCategory, null)
+                                            },
+                                            onPlayVideo = { vm.playWeTubeVideo(it) },
+                                        )
+                                        AppTab.PROFILES -> ProfilesScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onSelectProfile = { vm.selectProfile(it) },
+                                            onOpenQrSetup = { vm.openQrDialog(true) },
+                                            onSyncNow = { vm.syncFromCloud() },
+                                            onSignOut = { vm.signOutCloud() },
+                                        )
+                                        AppTab.SETTINGS -> SettingsScreen(
+                                            state = state,
+                                            accentColor = accent,
+                                            onUpdateAppearance = { vm.updateAppearance(it) },
+                                            onToggleAddon = { vm.toggleAddon(it) },
+                                            onOpenQrSetup = { vm.openQrDialog(true) },
+                                            onCheckUpdates = { vm.checkForUpdates(silent = false) },
+                                            onInstallUpdate = { vm.installLatestUpdate() },
+                                        )
+                                    }
+                                }
                             }
                         }
-
-                        NavRail(
-                            activeTab = state.activeTab,
-                            profileName = state.activeProfile.name,
-                            accentColor = accent,
-                            onSelect = { vm.setTab(it) },
-                            modifier = Modifier.align(Alignment.CenterStart),
-                        )
                     }
 
                     if (state.showQrDialog) {

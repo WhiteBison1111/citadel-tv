@@ -464,13 +464,19 @@ export const App: React.FC = () => {
           className={
             workerUnconfigured
               ? activeTab === 'home' && !selectedTitle
-                ? 'pt-3'
-                : isTv ? 'pl-[72px] pt-4' : 'pt-4 md:pl-[76px]'
+                ? 'pt-[calc(env(safe-area-inset-top,0px)+3.25rem)] md:pt-3'
+                : isTv
+                  ? 'pl-[72px] pt-4'
+                  : 'pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] md:pl-[76px] md:pt-4'
               : activeTab === 'home' && !selectedTitle
                 ? ''
                 : activeTab === 'home' && selectedTitle
-                  ? isTv ? 'pl-[72px] pt-2' : 'pt-2 md:pl-[76px] md:pt-3'
-                  : isTv ? 'pl-[72px] pt-14' : 'pt-14 md:pl-[76px] md:pt-14'
+                  ? isTv
+                    ? 'pl-[72px] pt-2'
+                    : 'pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] md:pl-[76px] md:pt-3'
+                  : isTv
+                    ? 'pl-[72px] pt-14'
+                    : 'pt-[calc(env(safe-area-inset-top,0px)+4rem)] md:pl-[76px] md:pt-14'
           }
         >
           <Suspense fallback={<LazyFallback />}>

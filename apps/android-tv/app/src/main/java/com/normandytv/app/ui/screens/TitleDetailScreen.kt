@@ -101,7 +101,7 @@ fun TitleDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 82.dp, end = 32.dp, top = 18.dp, bottom = 18.dp),
+                            .padding(start = 24.dp, end = 32.dp, top = 18.dp, bottom = 18.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         TvPillButton(
@@ -185,7 +185,7 @@ fun TitleDetailScreen(
             val cast = details?.cast.orEmpty()
             if (cast.isNotEmpty()) {
                 item(key = "cast") {
-                    Column(Modifier.padding(start = 82.dp)) {
+                    Column(Modifier.padding(start = 24.dp)) {
                         TvSectionHeader("Cast & Performers")
                         LazyRow(
                             contentPadding = PaddingValues(start = 4.dp, end = 28.dp, top = 4.dp, bottom = 6.dp),
@@ -233,7 +233,7 @@ fun TitleDetailScreen(
             val seasons = details?.seasons.orEmpty().filter { it.seasonNumber > 0 }
             if (item.isSeries && seasons.isNotEmpty()) {
                 item(key = "episodes") {
-                    Column(Modifier.padding(start = 82.dp)) {
+                    Column(Modifier.padding(start = 24.dp)) {
                         TvSectionHeader("Episodes", badge = "Season ${state.selectedSeason}")
                         LazyRow(
                             contentPadding = PaddingValues(start = 4.dp, end = 28.dp, bottom = 10.dp),
@@ -269,7 +269,7 @@ fun TitleDetailScreen(
             val collectionItems = details?.collectionItems.orEmpty()
             if (collectionItems.isNotEmpty()) {
                 item(key = "collection") {
-                    Column(Modifier.padding(start = 82.dp)) {
+                    Column(Modifier.padding(start = 24.dp)) {
                         TvSectionHeader(details?.collectionName ?: "Collection", badge = "${collectionItems.size} Movies")
                         LazyRow(
                             contentPadding = PaddingValues(start = 4.dp, end = 28.dp, top = 4.dp, bottom = 8.dp),
@@ -286,7 +286,7 @@ fun TitleDetailScreen(
             val spinoffs = details?.spinoffs.orEmpty()
             if (spinoffs.isNotEmpty()) {
                 item(key = "spinoffs") {
-                    Column(Modifier.padding(start = 82.dp)) {
+                    Column(Modifier.padding(start = 24.dp)) {
                         TvSectionHeader("Spin-Offs & Related")
                         LazyRow(
                             contentPadding = PaddingValues(start = 4.dp, end = 28.dp, top = 4.dp, bottom = 8.dp),
@@ -303,7 +303,7 @@ fun TitleDetailScreen(
             val recs = details?.recommendations.orEmpty()
             if (recs.isNotEmpty()) {
                 item(key = "recommendations") {
-                    Column(Modifier.padding(start = 82.dp)) {
+                    Column(Modifier.padding(start = 24.dp)) {
                         TvSectionHeader("Recommended & More Like This")
                         LazyRow(
                             contentPadding = PaddingValues(start = 4.dp, end = 28.dp, top = 4.dp, bottom = 8.dp),

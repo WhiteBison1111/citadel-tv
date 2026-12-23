@@ -3,7 +3,9 @@ package com.normandytv.app.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -13,6 +15,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.MediaType.Companion.toMediaType
@@ -33,6 +36,14 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
     private fun baseUrl(): String = byokProvider().customWorkerUrl.trim().trimEnd('/')
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    private fun JsonElement?.str(): String? = (this as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    private fun JsonElement?.intVal(): Int? = (this as? JsonPrimitive)?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+    private fun JsonElement?.longVal(): Long? = (this as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+    private fun JsonElement?.doubleVal(): Double? = (this as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
+    private fun JsonElement?.boolVal(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
+    private fun JsonElement?.objOrNull(): JsonObject? = this as? JsonObject
+    private fun JsonElement?.arrOrNull(): JsonArray? = this as? JsonArray
 
     private fun applyHeaders(builder: Request.Builder): Request.Builder {
         val byok = byokProvider()
@@ -71,14 +82,89 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         }
     }
 
+    /** Resiliently parses TMDB / Stremio meta items even when numeric fields (tmdbId, imdbRating, releaseInfo) arrive as numbers or strings. */
+    private fun parseMediaItem(el: JsonElement): MediaItem? {
+        val o = el.objOrNull() ?: return null
+        val id = o["id"].str() ?: o["tmdbId"].str() ?: return null
+        val type = o["type"].str() ?: o["mediaType"].str() ?: "movie"
+        val name = o["name"].str() ?: o["title"].str() ?: "Untitled"
+        val genres = o["genres"].arrOrNull()?.mapNotNull { it.str() } ?: emptyList()
+        return MediaItem(
+            id = id,
+            type = type,
+            name = name,
+            poster = o["poster"].str() ?: o["posterPath"].str(),
+            background = o["background"].str() ?: o["backdrop"].str() ?: o["backdropPath"].str(),
+            logo = o["logo"].str(),
+            description = o["description"].str() ?: o["overview"].str(),
+            releaseInfo = o["releaseInfo"].str() ?: o["releaseDate"].str()?.take(4) ?: o["year"].str(),
+            imdbRating = o["imdbRating"].str() ?: o["voteAverage"].doubleVal()?.let { "%.1f".format(it) },
+            runtime = o["runtime"].str(),
+            certification = o["certification"].str(),
+            genres = genres,
+            imdbId = o["imdbId"].str(),
+            tmdbId = o["tmdbId"].str(),
+        )
+    }
+
     private fun parseMediaItems(arr: JsonArray?): List<MediaItem> =
-        arr?.mapNotNull { runCatching { AppJson.decodeFromJsonElement<MediaItem>(it) }.getOrNull() }
-            ?: emptyList()
+        arr?.mapNotNull { parseMediaItem(it) } ?: emptyList()
+
+    private fun parseBadges(el: JsonElement?): StreamBadges {
+        val b = el.objOrNull() ?: return StreamBadges()
+        return StreamBadges(
+            resolution = b["resolution"].str(),
+            hdr = b["hdr"].str(),
+            audio = b["audio"].str(),
+            codec = b["codec"].str(),
+            sizeGb = b["sizeGb"].doubleVal(),
+            seeders = b["seeders"].intVal(),
+        )
+    }
+
+    private fun parseLiveChannel(el: JsonElement): LiveChannel? {
+        val o = el.objOrNull() ?: return null
+        val url = o["url"].str() ?: return null
+        val name = o["name"].str() ?: o["cleanName"].str() ?: "Channel"
+        return LiveChannel(
+            id = o["id"].str() ?: url,
+            name = name,
+            cleanName = o["cleanName"].str() ?: name,
+            url = url,
+            logo = o["logo"].str(),
+            groupTitle = o["groupTitle"].str(),
+            tvgId = o["tvgId"].str(),
+            sourceId = o["sourceId"].str() ?: "public",
+            priority = o["priority"].str() ?: "fallback",
+            badges = parseBadges(o["badges"]),
+        )
+    }
+
+    private fun parseResolvedStream(el: JsonElement, fallbackAddonName: String = ""): ResolvedStream? {
+        val o = el.objOrNull() ?: return null
+        val url = o["url"].str()
+        val infoHash = o["infoHash"].str()
+        if (url.isNullOrBlank() && infoHash.isNullOrBlank()) return null
+        val clean = o["cleanTitle"].str() ?: o["title"].str() ?: o["channelName"].str() ?: o["rawTitle"].str() ?: "Stream"
+        return ResolvedStream(
+            id = o["id"].str() ?: url ?: infoHash ?: clean,
+            addonId = o["addonId"].str(),
+            addonName = o["addonName"].str() ?: o["sourceName"].str() ?: fallbackAddonName,
+            rawTitle = o["rawTitle"].str() ?: o["channelName"].str() ?: clean,
+            cleanTitle = clean,
+            subtitle = o["subtitle"].str() ?: o["description"].str(),
+            url = url,
+            infoHash = infoHash,
+            fileIdx = o["fileIdx"].intVal(),
+            badges = parseBadges(o["badges"]),
+            webCompatible = o["webCompatible"].boolVal() ?: true,
+        )
+    }
 
     suspend fun fetchPopular(type: String, kids: Boolean = false, page: Int = 1): Pair<List<MediaItem>, Boolean> {
         val obj = getJson("/api/tmdb/popular?type=${enc(type)}&kids=${if (kids) "1" else "0"}&page=$page")
-        val items = parseMediaItems(obj["items"]?.jsonArray)
-        val hasMore = obj["hasMore"]?.jsonPrimitive?.booleanOrNull ?: (items.size >= 15)
+        val items = parseMediaItems(obj["items"].arrOrNull())
+        val hasMore = obj["hasMore"].boolVal() ?: (items.size >= 15)
         return items to hasMore
     }
 
@@ -89,52 +175,52 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         kids: Boolean = false,
     ): Pair<List<MediaItem>, Boolean> {
         val obj = getJson(
-            "/api/tmdb/discover?category=${enc(category)}&mediaType=${enc(mediaType)}&page=$page&kids=${if (kids) "1" else "0"}",
+            "/api/tmdb/discover?category=${enc(category)}&type=${enc(mediaType)}&page=$page&kids=${if (kids) "1" else "0"}",
         )
-        val items = parseMediaItems(obj["items"]?.jsonArray)
-        val hasMore = obj["hasMore"]?.jsonPrimitive?.booleanOrNull ?: (items.size >= 15)
+        val items = parseMediaItems(obj["items"].arrOrNull())
+        val hasMore = obj["hasMore"].boolVal() ?: (items.size >= 15)
         return items to hasMore
     }
 
-    suspend fun fetchStreamingShelves(region: String = "US"): List<MediaShelf> {
-        val obj = getJson("/api/tmdb/streaming-shelves?region=${enc(region)}&exclusive=1")
-        return obj["shelves"]?.jsonArray?.mapNotNull { el ->
-            val s = el.jsonObject
-            val id = s["serviceId"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val name = s["name"]?.jsonPrimitive?.contentOrNull ?: id
-            val items = parseMediaItems(s["items"]?.jsonArray)
+    suspend fun fetchStreamingShelves(region: String = "US", kids: Boolean = false): List<MediaShelf> {
+        val obj = getJson("/api/tmdb/streaming-shelves?region=${enc(region)}&kids=${if (kids) "1" else "0"}&exclusive=1")
+        return obj["shelves"].arrOrNull()?.mapNotNull { el ->
+            val s = el.objOrNull() ?: return@mapNotNull null
+            val id = s["serviceId"].str() ?: return@mapNotNull null
+            val name = s["name"].str() ?: id
+            val items = parseMediaItems(s["items"].arrOrNull())
             if (items.isEmpty()) null
-            else MediaShelf(key = "stream-$id", title = name, badge = "Streaming", items = items)
+            else MediaShelf(key = "stream-$id", title = name, badge = "Streaming", items = items, hasMore = s["hasMore"].boolVal() ?: false)
+        } ?: emptyList()
+    }
+
+    suspend fun fetchStudioShelves(kids: Boolean = false): List<MediaShelf> {
+        val obj = getJson("/api/tmdb/studio-shelves?kids=${if (kids) "1" else "0"}")
+        return obj["shelves"].arrOrNull()?.mapNotNull { el ->
+            val s = el.objOrNull() ?: return@mapNotNull null
+            val id = s["studioId"].str() ?: return@mapNotNull null
+            val name = s["name"].str() ?: id
+            val items = parseMediaItems(s["items"].arrOrNull())
+            if (items.isEmpty()) null
+            else MediaShelf(key = "studio-$id", title = name, badge = "Studio", items = items, hasMore = s["hasMore"].boolVal() ?: false)
         } ?: emptyList()
     }
 
     suspend fun fetchKidsCatalogs(): List<MediaShelf> {
         val obj = getJson("/api/tmdb/kids-catalogs")
-        return obj["shelves"]?.jsonArray?.mapNotNull { el ->
-            val s = el.jsonObject
-            val id = s["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val title = s["title"]?.jsonPrimitive?.contentOrNull ?: id
-            val items = parseMediaItems(s["items"]?.jsonArray)
+        return obj["shelves"].arrOrNull()?.mapNotNull { el ->
+            val s = el.objOrNull() ?: return@mapNotNull null
+            val id = s["id"].str() ?: return@mapNotNull null
+            val title = s["title"].str() ?: id
+            val items = parseMediaItems(s["items"].arrOrNull())
             if (items.isEmpty()) null
-            else MediaShelf(key = "kids-$id", title = title, badge = "Kids", items = items)
+            else MediaShelf(key = "kids-$id", title = title, badge = "Kids", items = items, hasMore = s["hasMore"].boolVal() ?: false)
         } ?: emptyList()
     }
 
     suspend fun searchTitles(query: String, kids: Boolean = false): List<MediaItem> {
         val obj = getJson("/api/recommendations/search-seeds?q=${enc(query)}&kids=${if (kids) "1" else "0"}")
-        return obj["items"]?.jsonArray?.mapNotNull { el ->
-            val o = el.jsonObject
-            val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val title = o["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val mediaType = o["mediaType"]?.jsonPrimitive?.contentOrNull ?: "movie"
-            MediaItem(
-                id = id,
-                type = mediaType,
-                name = title,
-                poster = o["poster"]?.jsonPrimitive?.contentOrNull,
-                releaseInfo = o["releaseInfo"]?.jsonPrimitive?.contentOrNull,
-            )
-        } ?: emptyList()
+        return obj["items"].arrOrNull()?.mapNotNull { parseMediaItem(it) } ?: emptyList()
     }
 
     suspend fun fetchAddonCatalog(
@@ -147,51 +233,89 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         val body = buildJsonObject {
             put("manifestUrl", manifestUrl)
             put("type", type)
-            put("id", catalogId)
-            if (!search.isNullOrBlank()) put("extra", buildJsonObject { put("search", search) })
-            else if (skip > 0) put("extra", buildJsonObject { put("skip", skip.toString()) })
+            put("catalogId", catalogId)
+            if (!search.isNullOrBlank()) {
+                put("search", search)
+                put("extra", buildJsonObject { put("search", search) })
+            } else if (skip > 0) {
+                put("extra", buildJsonObject { put("skip", skip.toString()) })
+            }
         }.toString()
         val obj = postJson("/api/addons/catalog", body)
-        return parseMediaItems(obj["metas"]?.jsonArray ?: obj["items"]?.jsonArray)
+        return parseMediaItems(obj["metas"].arrOrNull() ?: obj["items"].arrOrNull())
     }
 
     suspend fun fetchAddonManifest(manifestUrl: String): AddonManifest? {
         val body = buildJsonObject { put("manifestUrl", manifestUrl) }.toString()
         val obj = postJson("/api/addons/manifest", body)
-        val el = obj["manifest"] ?: obj
-        return runCatching { AppJson.decodeFromJsonElement<AddonManifest>(el) }.getOrNull()
+        val el = obj["manifest"].objOrNull() ?: obj
+        val catalogs = el["catalogs"].arrOrNull()?.mapNotNull { cEl ->
+            val co = cEl.objOrNull() ?: return@mapNotNull null
+            val cid = co["id"].str() ?: return@mapNotNull null
+            val extra = co["extra"].arrOrNull()
+            val requiresSearch = extra?.any { ex ->
+                val eo = ex.objOrNull()
+                eo?.get("name").str() == "search" && eo["isRequired"].boolVal() == true
+            } == true
+            if (requiresSearch) return@mapNotNull null
+            AddonCatalogDef(
+                type = co["type"].str() ?: "movie",
+                id = cid,
+                name = co["name"].str(),
+            )
+        } ?: emptyList()
+        val id = el["id"].str() ?: return null
+        return AddonManifest(
+            id = id,
+            name = el["name"].str() ?: id,
+            description = el["description"].str(),
+            version = el["version"].str(),
+            catalogs = catalogs,
+        )
     }
 
     suspend fun fetchTitleDetails(type: String, id: String): TitleDetails? {
         val t = if (type.equals("series", true) || type.equals("tv", true)) "series" else "movie"
         val obj = getJson("/api/title/${enc(t)}/${enc(id)}/details")
-        val d = obj["details"]?.jsonObject ?: return null
-        val cast = d["cast"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<CastMember>(it) }.getOrNull()
+        val d = obj["details"].objOrNull() ?: return null
+        val cast = d["cast"].arrOrNull()?.mapNotNull { el ->
+            val co = el.objOrNull() ?: return@mapNotNull null
+            CastMember(
+                id = co["id"].intVal() ?: return@mapNotNull null,
+                name = co["name"].str() ?: "",
+                character = co["character"].str(),
+                profilePath = co["profilePath"].str(),
+            )
         } ?: emptyList()
-        val seasons = d["seasons"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<SeasonSummary>(it) }.getOrNull()
+        val seasons = d["seasons"].arrOrNull()?.mapNotNull { el ->
+            val so = el.objOrNull() ?: return@mapNotNull null
+            SeasonSummary(
+                seasonNumber = so["seasonNumber"].intVal() ?: return@mapNotNull null,
+                name = so["name"].str() ?: "Season",
+                episodeCount = so["episodeCount"].intVal() ?: 0,
+                poster = so["poster"].str(),
+            )
         } ?: emptyList()
-        val collectionObj = d["collection"]?.jsonObject
-        val collectionName = collectionObj?.get("name")?.jsonPrimitive?.contentOrNull
-        val collectionItems = parseMediaItems(collectionObj?.get("items")?.jsonArray ?: d["collectionItems"]?.jsonArray)
-        val spinoffs = parseMediaItems(d["spinoffs"]?.jsonArray)
-        val recs = parseMediaItems(d["recommendations"]?.jsonArray)
-        val genres = d["genres"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        val collectionObj = d["collection"].objOrNull()
+        val collectionName = collectionObj?.get("name").str()
+        val collectionItems = parseMediaItems(collectionObj?.get("items").arrOrNull() ?: d["collectionItems"].arrOrNull())
+        val spinoffs = parseMediaItems(d["spinoffs"].arrOrNull())
+        val recs = parseMediaItems(d["recommendations"].arrOrNull())
+        val genres = d["genres"].arrOrNull()?.mapNotNull { it.str() } ?: emptyList()
         return TitleDetails(
-            id = d["id"]?.jsonPrimitive?.contentOrNull ?: id,
-            tmdbId = d["tmdbId"]?.jsonPrimitive?.intOrNull,
-            imdbId = d["imdbId"]?.jsonPrimitive?.contentOrNull,
-            mediaType = d["mediaType"]?.jsonPrimitive?.contentOrNull ?: t,
-            title = d["title"]?.jsonPrimitive?.contentOrNull,
-            tagline = d["tagline"]?.jsonPrimitive?.contentOrNull,
-            overview = d["overview"]?.jsonPrimitive?.contentOrNull ?: d["description"]?.jsonPrimitive?.contentOrNull,
-            poster = d["poster"]?.jsonPrimitive?.contentOrNull,
-            backdrop = d["backdrop"]?.jsonPrimitive?.contentOrNull ?: d["background"]?.jsonPrimitive?.contentOrNull,
-            releaseDate = d["releaseDate"]?.jsonPrimitive?.contentOrNull,
-            runtime = d["runtime"]?.jsonPrimitive?.intOrNull,
-            voteAverage = d["voteAverage"]?.jsonPrimitive?.doubleOrNull,
-            certification = d["certification"]?.jsonPrimitive?.contentOrNull,
+            id = d["id"].str() ?: id,
+            tmdbId = d["tmdbId"].intVal(),
+            imdbId = d["imdbId"].str(),
+            mediaType = d["mediaType"].str() ?: t,
+            title = d["title"].str(),
+            tagline = d["tagline"].str(),
+            overview = d["overview"].str() ?: d["description"].str(),
+            poster = d["poster"].str(),
+            backdrop = d["backdrop"].str() ?: d["background"].str(),
+            releaseDate = d["releaseDate"].str(),
+            runtime = d["runtime"].intVal(),
+            voteAverage = d["voteAverage"].doubleVal(),
+            certification = d["certification"].str(),
             genres = genres,
             cast = cast,
             seasons = seasons,
@@ -204,35 +328,44 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
 
     suspend fun fetchSeasonEpisodes(id: String, season: Int): List<EpisodeItem> {
         val obj = getJson("/api/title/series/${enc(id)}/season/$season")
-        val eps = obj["season"]?.jsonObject?.get("episodes")?.jsonArray ?: return emptyList()
+        val eps = obj["season"].objOrNull()?.get("episodes").arrOrNull() ?: return emptyList()
         return eps.mapNotNull { el ->
-            val o = el.jsonObject
+            val o = el.objOrNull() ?: return@mapNotNull null
             EpisodeItem(
-                season = o["seasonNumber"]?.jsonPrimitive?.intOrNull ?: o["season"]?.jsonPrimitive?.intOrNull ?: season,
-                episode = o["episodeNumber"]?.jsonPrimitive?.intOrNull ?: o["episode"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null,
-                name = o["name"]?.jsonPrimitive?.contentOrNull ?: o["title"]?.jsonPrimitive?.contentOrNull ?: "Episode",
-                overview = o["overview"]?.jsonPrimitive?.contentOrNull,
-                thumbnail = o["stillPath"]?.jsonPrimitive?.contentOrNull ?: o["thumbnail"]?.jsonPrimitive?.contentOrNull,
-                airDate = o["airDate"]?.jsonPrimitive?.contentOrNull,
-                runtime = o["runtime"]?.jsonPrimitive?.intOrNull,
+                season = o["seasonNumber"].intVal() ?: o["season"].intVal() ?: season,
+                episode = o["episodeNumber"].intVal() ?: o["episode"].intVal() ?: return@mapNotNull null,
+                name = o["name"].str() ?: o["title"].str() ?: "Episode",
+                overview = o["overview"].str(),
+                thumbnail = o["stillPath"].str() ?: o["thumbnail"].str(),
+                airDate = o["airDate"].str(),
+                runtime = o["runtime"].intVal(),
             )
         }
     }
 
     suspend fun fetchActorProfile(actorId: Int): ActorProfile? {
         val obj = getJson("/api/actors/$actorId")
-        val a = obj["actor"]?.jsonObject ?: return null
-        val credits = a["credits"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<ActorCredit>(it) }.getOrNull()
+        val a = obj["actor"].objOrNull() ?: return null
+        val credits = a["credits"].arrOrNull()?.mapNotNull { el ->
+            val co = el.objOrNull() ?: return@mapNotNull null
+            ActorCredit(
+                id = co["id"].str() ?: return@mapNotNull null,
+                title = co["title"].str() ?: co["name"].str() ?: "",
+                mediaType = co["mediaType"].str() ?: co["type"].str() ?: "movie",
+                character = co["character"].str(),
+                poster = co["poster"].str(),
+                releaseInfo = co["releaseInfo"].str(),
+                voteAverage = co["voteAverage"].doubleVal(),
+            )
         } ?: emptyList()
         return ActorProfile(
-            id = a["id"]?.jsonPrimitive?.intOrNull ?: actorId,
-            name = a["name"]?.jsonPrimitive?.contentOrNull ?: "",
-            biography = a["biography"]?.jsonPrimitive?.contentOrNull,
-            birthday = a["birthday"]?.jsonPrimitive?.contentOrNull,
-            placeOfBirth = a["placeOfBirth"]?.jsonPrimitive?.contentOrNull,
-            profilePath = a["profilePath"]?.jsonPrimitive?.contentOrNull,
-            knownForDepartment = a["knownForDepartment"]?.jsonPrimitive?.contentOrNull,
+            id = a["id"].intVal() ?: actorId,
+            name = a["name"].str() ?: "",
+            biography = a["biography"].str(),
+            birthday = a["birthday"].str(),
+            placeOfBirth = a["placeOfBirth"].str(),
+            profilePath = a["profilePath"].str(),
+            knownForDepartment = a["knownForDepartment"].str(),
             credits = credits,
         )
     }
@@ -252,15 +385,15 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                             put("id", a.id)
                             put("name", a.name)
                             put("manifestUrl", a.manifestUrl)
+                            put("enabled", true)
+                            put("kind", a.kind)
                         },
                     )
                 }
             }
         }.toString()
         val obj = postJson("/api/addons/streams", body)
-        return obj["streams"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<ResolvedStream>(it) }.getOrNull()
-        } ?: emptyList()
+        return obj["streams"].arrOrNull()?.mapNotNull { parseResolvedStream(it) } ?: emptyList()
     }
 
     suspend fun resolveDebridUrl(stream: ResolvedStream): String? {
@@ -277,7 +410,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             stream.url?.let { put("link", it) }
         }.toString()
         val obj = postJson("/api/debrid/resolve", body)
-        return obj["url"]?.jsonPrimitive?.contentOrNull
+        return obj["url"].str()
     }
 
     suspend fun fetchSubtitles(
@@ -295,6 +428,8 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                             put("id", a.id)
                             put("name", a.name)
                             put("manifestUrl", a.manifestUrl)
+                            put("enabled", true)
+                            put("kind", a.kind)
                         },
                     )
                 }
@@ -302,8 +437,15 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         }.toString()
         return runCatching {
             val obj = postJson("/api/addons/subtitles", body)
-            obj["subtitles"]?.jsonArray?.mapNotNull {
-                runCatching { AppJson.decodeFromJsonElement<ExternalSubtitleTrack>(it) }.getOrNull()
+            obj["subtitles"].arrOrNull()?.mapNotNull { el ->
+                val so = el.objOrNull() ?: return@mapNotNull null
+                val url = so["url"].str() ?: return@mapNotNull null
+                ExternalSubtitleTrack(
+                    id = so["id"].str() ?: url,
+                    url = url,
+                    lang = so["lang"].str() ?: "en",
+                    label = so["label"].str() ?: so["lang"].str() ?: "Subtitles",
+                )
             } ?: emptyList()
         }.getOrDefault(emptyList())
     }
@@ -323,25 +465,218 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
 
     suspend fun fetchPublicIptvPresets(): List<PublicIptvPreset> = runCatching {
         val obj = getJson("/api/livetv/public/presets")
-        obj["presets"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<PublicIptvPreset>(it) }.getOrNull()
+        obj["presets"].arrOrNull()?.mapNotNull { el ->
+            val o = el.objOrNull() ?: return@mapNotNull null
+            val id = o["id"].str() ?: return@mapNotNull null
+            PublicIptvPreset(
+                id = id,
+                name = o["name"].str() ?: id,
+                shortName = o["shortName"].str() ?: o["name"].str() ?: id,
+                description = o["description"].str().orEmpty(),
+            )
         } ?: emptyList()
     }.getOrDefault(emptyList())
 
-    suspend fun fetchPublicChannels(presets: List<String>, kids: Boolean): List<LiveChannel> {
-        val ids = presets.joinToString(",")
-        val obj = getJson("/api/livetv/public/channels?presets=${enc(ids)}&kids=${if (kids) "1" else "0"}")
-        return obj["channels"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<LiveChannel>(it) }.getOrNull()
-        } ?: emptyList()
+    suspend fun fetchPublicChannels(
+        presets: List<String>,
+        validPresetIds: Set<String> = emptySet(),
+    ): Pair<List<LiveChannel>, Map<String, LiveNowNext>> {
+        val filtered = if (validPresetIds.isNotEmpty()) {
+            presets.filter { it in validPresetIds }.take(4)
+        } else {
+            presets.take(4)
+        }
+        val presetParam = if (filtered.isEmpty()) "bundle" else filtered.joinToString(",")
+        val obj = getJson("/api/livetv/public/channels?preset=${enc(presetParam)}")
+        val channels = obj["channels"].arrOrNull()?.mapNotNull { parseLiveChannel(it) } ?: emptyList()
+        val nowMap = mutableMapOf<String, LiveNowNext>()
+        obj["nowPlayingByChannel"].objOrNull()?.forEach { (chId, el) ->
+            val nn = el.objOrNull() ?: return@forEach
+            val nowObj = nn["now"].objOrNull()
+            val nextObj = nn["next"].objOrNull()
+            nowMap[chId] = LiveNowNext(
+                nowTitle = nowObj?.get("title").str(),
+                nowStartMs = nowObj?.get("start").longVal() ?: nowObj?.get("startMs").longVal(),
+                nowEndMs = nowObj?.get("end").longVal() ?: nowObj?.get("endMs").longVal(),
+                nextTitle = nextObj?.get("title").str(),
+            )
+        }
+        return channels to nowMap
     }
 
-    suspend fun fetchScoreboard(league: String): List<SportsEvent> = runCatching {
-        val obj = getJson("/api/sports/scoreboard?league=${enc(league)}")
-        obj["events"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<SportsEvent>(it) }.getOrNull()
-        } ?: emptyList()
+    suspend fun fetchM3uPlaylistChannels(playlist: M3UPlaylistConfig): List<LiveChannel> = runCatching {
+        val body = buildJsonObject {
+            put(
+                "playlist",
+                buildJsonObject {
+                    put("id", playlist.id)
+                    put("name", playlist.name)
+                    put("url", playlist.url)
+                    put("kind", playlist.kind.ifBlank { "m3u" })
+                    put("enabled", true)
+                    put("priority", "byo")
+                },
+            )
+        }.toString()
+        val obj = postJson("/api/sports/m3u/parse", body)
+        obj["channels"].arrOrNull()?.mapNotNull { parseLiveChannel(it) } ?: emptyList()
     }.getOrDefault(emptyList())
+
+    suspend fun fetchScoreboard(sport: String, league: String = "all"): Pair<List<SportLeagueSummary>, List<SportsEvent>> {
+        val obj = getJson("/api/sports/scoreboard?sport=${enc(sport)}&league=${enc(league)}")
+        val leagues = obj["leagues"].arrOrNull()?.mapNotNull { el ->
+            val o = el.objOrNull() ?: return@mapNotNull null
+            val slug = o["slug"].str() ?: o["id"].str() ?: return@mapNotNull null
+            SportLeagueSummary(
+                id = o["id"].str() ?: slug,
+                sport = o["sport"].str() ?: sport,
+                name = o["name"].str() ?: slug.uppercase(),
+                slug = slug,
+                liveCount = o["liveCount"].intVal() ?: 0,
+                totalCount = o["totalCount"].intVal() ?: 0,
+            )
+        } ?: emptyList()
+        val matches = obj["matches"].arrOrNull()?.mapNotNull { el ->
+            val o = el.objOrNull() ?: return@mapNotNull null
+            val id = o["id"].str() ?: return@mapNotNull null
+            val parseTeam: (JsonObject?) -> SportsTeam = { t ->
+                SportsTeam(
+                    id = t?.get("id").str().orEmpty(),
+                    name = t?.get("name").str().orEmpty(),
+                    shortName = t?.get("shortName").str().orEmpty(),
+                    abbreviation = t?.get("abbreviation").str().orEmpty(),
+                    logo = t?.get("logo").str(),
+                    score = t?.get("score").str(),
+                )
+            }
+            SportsEvent(
+                id = id,
+                sport = o["sport"].str() ?: sport,
+                leagueId = o["leagueId"].str() ?: league,
+                leagueName = o["leagueName"].str().orEmpty(),
+                status = o["status"].str() ?: "scheduled",
+                statusText = o["statusText"].str().orEmpty(),
+                startTime = o["startTime"].str().orEmpty(),
+                minute = o["minute"].str(),
+                venue = o["venue"].str(),
+                broadcast = o["broadcast"].str(),
+                home = parseTeam(o["home"].objOrNull()),
+                away = parseTeam(o["away"].objOrNull()),
+            )
+        } ?: emptyList()
+        return leagues to matches
+    }
+
+    suspend fun fetchSportsMatchSummary(sport: String, leagueId: String, eventId: String): SportsMatchSummary? = runCatching {
+        val obj = getJson("/api/sports/match/${enc(sport)}/${enc(leagueId)}/${enc(eventId)}")
+        val p = obj["parsed"].objOrNull() ?: return@runCatching null
+        val periods = p["periodScores"].arrOrNull()?.mapNotNull { el ->
+            val o = el.objOrNull() ?: return@mapNotNull null
+            MatchPeriodScore(
+                label = o["label"].str().orEmpty(),
+                home = o["home"].str().orEmpty(),
+                away = o["away"].str().orEmpty(),
+            )
+        } ?: emptyList()
+        val stats = p["teamStats"].arrOrNull()?.mapNotNull { el ->
+            val o = el.objOrNull() ?: return@mapNotNull null
+            MatchTeamStat(
+                label = o["label"].str() ?: return@mapNotNull null,
+                homeValue = o["home"].str() ?: "-",
+                awayValue = o["away"].str() ?: "-",
+                homeNum = o["homeValue"].doubleVal(),
+                awayNum = o["awayValue"].doubleVal(),
+            )
+        } ?: emptyList()
+        val leaders = mutableListOf<MatchLeader>()
+        p["leaders"].arrOrNull()?.forEach { el ->
+            val o = el.objOrNull() ?: return@forEach
+            val cat = o["category"].str().orEmpty()
+            o["away"].objOrNull()?.let { a ->
+                leaders.add(
+                    MatchLeader(
+                        category = cat,
+                        teamSide = "away",
+                        playerName = a["name"].str().orEmpty(),
+                        displayValue = a["value"].str().orEmpty(),
+                    ),
+                )
+            }
+            o["home"].objOrNull()?.let { h ->
+                leaders.add(
+                    MatchLeader(
+                        category = cat,
+                        teamSide = "home",
+                        playerName = h["name"].str().orEmpty(),
+                        displayValue = h["value"].str().orEmpty(),
+                    ),
+                )
+            }
+        }
+        val plays = mutableListOf<MatchPlay>()
+        p["plays"].arrOrNull()?.forEach { el ->
+            val o = el.objOrNull() ?: return@forEach
+            val txt = o["text"].str() ?: return@forEach
+            plays.add(
+                MatchPlay(
+                    id = o["id"].str() ?: "${plays.size}",
+                    clock = o["clock"].str(),
+                    period = o["period"].str(),
+                    text = txt,
+                    scoringPlay = o["isScoring"].boolVal() ?: false,
+                    homeScore = o["homeScore"].str(),
+                    awayScore = o["awayScore"].str(),
+                ),
+            )
+        }
+        if (plays.isEmpty()) {
+            p["commentary"].arrOrNull()?.forEach { el ->
+                val o = el.objOrNull() ?: return@forEach
+                val txt = o["text"].str() ?: return@forEach
+                plays.add(
+                    MatchPlay(
+                        id = o["id"].str() ?: "c-${plays.size}",
+                        clock = o["minute"].str(),
+                        text = txt,
+                        scoringPlay = o["isHighlight"].boolVal() ?: false,
+                    ),
+                )
+            }
+        }
+        val boxScore = p["boxScore"].arrOrNull()?.mapNotNull { tEl ->
+            val to = tEl.objOrNull() ?: return@mapNotNull null
+            val cats = to["categories"].arrOrNull()?.mapNotNull { cEl ->
+                val co = cEl.objOrNull() ?: return@mapNotNull null
+                val cols = co["columns"].arrOrNull()?.mapNotNull { it.str() } ?: emptyList()
+                val rows = co["rows"].arrOrNull()?.mapNotNull { rEl ->
+                    val ro = rEl.objOrNull() ?: return@mapNotNull null
+                    BoxScorePlayerRow(
+                        name = ro["name"].str() ?: return@mapNotNull null,
+                        position = ro["position"].str(),
+                        stats = ro["stats"].arrOrNull()?.map { it.str() ?: "-" } ?: emptyList(),
+                    )
+                } ?: emptyList()
+                if (rows.isEmpty()) null else BoxScoreCategory(
+                    label = co["label"].str() ?: co["name"].str() ?: "Stats",
+                    columns = cols,
+                    players = rows,
+                )
+            } ?: emptyList()
+            if (cats.isEmpty()) null else TeamBoxScore(
+                teamName = to["teamName"].str() ?: "Team",
+                side = to["side"].str() ?: "home",
+                categories = cats,
+            )
+        } ?: emptyList()
+
+        SportsMatchSummary(
+            periodScores = periods,
+            teamStats = stats,
+            leaders = leaders,
+            plays = plays,
+            boxScore = boxScore,
+        )
+    }.getOrNull()
 
     suspend fun fetchSportsAddonCatalogs(addons: List<InstalledAddon>): List<SportsAddonItem> = runCatching {
         val sportsAddons = addons.filter { it.enabled && it.kind == "sports" && it.manifestUrl.isNotBlank() }
@@ -354,6 +689,8 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                             put("id", a.id)
                             put("name", a.name)
                             put("manifestUrl", a.manifestUrl)
+                            put("enabled", true)
+                            put("kind", a.kind)
                         },
                     )
                 }
@@ -361,26 +698,33 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         }.toString()
         val obj = postJson("/api/sports/addon-catalogs", body)
         val out = mutableListOf<SportsAddonItem>()
-        obj["groups"]?.jsonArray?.forEach { g ->
-            val gObj = g.jsonObject
-            val gTitle = gObj["title"]?.jsonPrimitive?.contentOrNull
-            val isReplay = gObj["isReplay"]?.jsonPrimitive?.booleanOrNull == true ||
-                (gTitle?.contains("replay", true) == true)
-            gObj["items"]?.jsonArray?.forEach { itemEl ->
-                val iObj = itemEl.jsonObject
+        obj["groups"].arrOrNull()?.forEach { g ->
+            val gObj = g.objOrNull() ?: return@forEach
+            val gAddonId = gObj["addonId"].str().orEmpty()
+            val gAddonName = gObj["addonName"].str().orEmpty()
+            val gManifest = gObj["manifestUrl"].str().orEmpty()
+            val gCatalogId = gObj["catalogId"].str().orEmpty()
+            val gTitle = gObj["catalogName"].str() ?: gObj["title"].str() ?: gAddonName
+            val gType = gObj["type"].str() ?: "tv"
+            val gReplay = gObj["isReplay"].boolVal() == true || (gTitle.contains("replay", true))
+            gObj["items"].arrOrNull()?.forEach { itemEl ->
+                val iObj = itemEl.objOrNull() ?: return@forEach
+                val itemReplay = iObj["isReplay"].boolVal() == true || gReplay
                 out.add(
                     SportsAddonItem(
-                        id = iObj["id"]?.jsonPrimitive?.contentOrNull ?: "",
-                        title = iObj["name"]?.jsonPrimitive?.contentOrNull
-                            ?: iObj["title"]?.jsonPrimitive?.contentOrNull ?: "Sports Feed",
+                        id = iObj["id"].str().orEmpty(),
+                        title = iObj["name"].str() ?: iObj["title"].str() ?: "Sports Feed",
                         groupTitle = gTitle,
-                        logo = iObj["logo"]?.jsonPrimitive?.contentOrNull ?: iObj["poster"]?.jsonPrimitive?.contentOrNull,
-                        poster = iObj["poster"]?.jsonPrimitive?.contentOrNull,
-                        addonId = iObj["addonId"]?.jsonPrimitive?.contentOrNull ?: "",
-                        addonName = iObj["addonName"]?.jsonPrimitive?.contentOrNull ?: "",
-                        manifestUrl = iObj["manifestUrl"]?.jsonPrimitive?.contentOrNull ?: "",
-                        isReplay = isReplay,
-                        directUrl = iObj["url"]?.jsonPrimitive?.contentOrNull,
+                        logo = iObj["logo"].str() ?: iObj["poster"].str(),
+                        poster = iObj["poster"].str(),
+                        addonId = iObj["addonId"].str() ?: gAddonId,
+                        addonName = iObj["addonName"].str() ?: gAddonName,
+                        manifestUrl = iObj["manifestUrl"].str() ?: gManifest,
+                        mediaType = iObj["type"].str() ?: gType,
+                        catalogId = gCatalogId,
+                        isReplay = itemReplay,
+                        isCollection = iObj["isCollection"].boolVal() == true,
+                        directUrl = iObj["url"].str(),
                     ),
                 )
             }
@@ -388,13 +732,56 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         out
     }.getOrDefault(emptyList())
 
-    suspend fun fetchSportsStreams(event: SportsEvent, addons: List<InstalledAddon>): List<ResolvedStream> {
-        val sportsAddons = addons.filter { it.enabled && it.kind == "sports" && it.manifestUrl.isNotBlank() }
+    suspend fun resolveSportsAddonStream(item: SportsAddonItem): List<ResolvedStream> {
         val body = buildJsonObject {
-            put("homeTeam", event.home.name)
-            put("awayTeam", event.away.name)
-            put("sport", event.sport)
-            put("league", event.league)
+            put("manifestUrl", item.manifestUrl)
+            put("type", item.mediaType.ifBlank { "tv" })
+            put("id", item.id)
+            if (item.addonId.isNotBlank()) put("addonId", item.addonId)
+            if (item.addonName.isNotBlank()) put("addonName", item.addonName)
+            put("itemName", item.title)
+            item.poster?.let { put("poster", it) }
+            put("isReplay", item.isReplay)
+        }.toString()
+        val obj = postJson("/api/sports/addon-stream", body)
+        return obj["streams"].arrOrNull()?.mapNotNull { parseResolvedStream(it, item.addonName) } ?: emptyList()
+    }
+
+    suspend fun fetchSportsStreams(event: SportsEvent, addons: List<InstalledAddon>): List<ResolvedStream> {
+        val sportsAddons = addons.filter { it.enabled && it.manifestUrl.isNotBlank() }
+        val body = buildJsonObject {
+            put(
+                "match",
+                buildJsonObject {
+                    put("id", event.id)
+                    put("sport", event.sport)
+                    put("leagueId", event.leagueId)
+                    put("leagueName", event.leagueLabel)
+                    put("status", event.status)
+                    put("statusText", event.statusText)
+                    put("startTime", event.startTime)
+                    put(
+                        "home",
+                        buildJsonObject {
+                            put("id", event.home.id)
+                            put("name", event.home.name)
+                            put("shortName", event.home.shortName.ifBlank { event.home.name })
+                            put("abbreviation", event.home.abbreviation)
+                            event.home.logo?.let { put("logo", it) }
+                        },
+                    )
+                    put(
+                        "away",
+                        buildJsonObject {
+                            put("id", event.away.id)
+                            put("name", event.away.name)
+                            put("shortName", event.away.shortName.ifBlank { event.away.name })
+                            put("abbreviation", event.away.abbreviation)
+                            event.away.logo?.let { put("logo", it) }
+                        },
+                    )
+                },
+            )
             putJsonArray("addons") {
                 sportsAddons.forEach { a ->
                     add(
@@ -402,27 +789,50 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                             put("id", a.id)
                             put("name", a.name)
                             put("manifestUrl", a.manifestUrl)
+                            put("enabled", true)
+                            put("kind", a.kind)
                         },
                     )
                 }
             }
+            put("includeFallback", true)
         }.toString()
         val obj = postJson("/api/sports/streams", body)
-        return obj["streams"]?.jsonArray?.mapNotNull {
-            runCatching { AppJson.decodeFromJsonElement<ResolvedStream>(it) }.getOrNull()
-        } ?: emptyList()
+        return obj["streams"].arrOrNull()?.mapNotNull { parseResolvedStream(it) } ?: emptyList()
     }
+
+    suspend fun probeSportsStreams(urls: List<String>, force: Boolean = false): Map<String, StreamHealthInfo> = runCatching {
+        val clean = urls.filter { it.startsWith("http") }.distinct().take(24)
+        if (clean.isEmpty()) return@runCatching emptyMap()
+        val body = buildJsonObject {
+            putJsonArray("urls") { clean.forEach { add(JsonPrimitive(it)) } }
+            put("force", force)
+        }.toString()
+        val obj = postJson("/api/sports/probe-streams", body)
+        val map = mutableMapOf<String, StreamHealthInfo>()
+        obj["results"].arrOrNull()?.forEach { el ->
+            val o = el.objOrNull() ?: return@forEach
+            val u = o["url"].str() ?: return@forEach
+            map[u] = StreamHealthInfo(
+                url = u,
+                status = o["status"].str() ?: "unknown",
+                latencyMs = o["latencyMs"].intVal(),
+                reason = o["reason"].str(),
+            )
+        }
+        map
+    }.getOrDefault(emptyMap())
 
     suspend fun fetchWeTubeTrending(category: String = "all", kids: Boolean = false): List<WeTubeVideo> = runCatching {
         val obj = getJson("/api/wetube/trending?category=${enc(category)}&kids=${if (kids) "1" else "0"}")
-        obj["videos"]?.jsonArray?.mapNotNull {
+        obj["videos"].arrOrNull()?.mapNotNull {
             runCatching { AppJson.decodeFromJsonElement<WeTubeVideo>(it) }.getOrNull()
         } ?: emptyList()
     }.getOrDefault(emptyList())
 
     suspend fun searchWeTube(query: String, kids: Boolean = false): List<WeTubeVideo> = runCatching {
         val obj = getJson("/api/wetube/search?q=${enc(query)}&kids=${if (kids) "1" else "0"}")
-        obj["videos"]?.jsonArray?.mapNotNull {
+        obj["videos"].arrOrNull()?.mapNotNull {
             runCatching { AppJson.decodeFromJsonElement<WeTubeVideo>(it) }.getOrNull()
         } ?: emptyList()
     }.getOrDefault(emptyList())

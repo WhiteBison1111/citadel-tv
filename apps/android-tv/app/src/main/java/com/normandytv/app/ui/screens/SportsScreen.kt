@@ -1,17 +1,21 @@
 package com.normandytv.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -19,11 +23,17 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,37 +43,73 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.normandytv.app.data.ResolvedStream
 import com.normandytv.app.data.SportsAddonItem
 import com.normandytv.app.data.SportsEvent
 import com.normandytv.app.ui.AppUiState
 import com.normandytv.app.ui.theme.CitadelColors
 import com.normandytv.app.ui.theme.TvFocusableCard
 import com.normandytv.app.ui.theme.TvPillButton
+import com.normandytv.app.ui.theme.TvSectionHeader
 
-private val LEAGUES = listOf("nfl" to "NFL", "nba" to "NBA", "mlb" to "MLB", "nhl" to "NHL", "cfb" to "NCAAF", "epl" to "EPL", "ufc" to "UFC")
+private val SPORTS_CATEGORIES = listOf(
+    "football" to "Football",
+    "basketball" to "Basketball",
+    "baseball" to "Baseball",
+    "hockey" to "Hockey",
+    "soccer" to "Soccer",
+    "mma" to "MMA",
+    "racing" to "Motorsports",
+    "tennis" to "Tennis",
+    "golf" to "Golf",
+)
 
 @Composable
 fun SportsScreen(
     state: AppUiState,
     accentColor: Color,
-    onSelectLeague: (String) -> Unit,
-    onPlayEvent: (SportsEvent) -> Unit,
+    onSelectSport: (String) -> Unit,
+    onSelectLeagueFilter: (String) -> Unit,
+    onToggleFavoriteSport: (String) -> Unit,
+    onOpenMatch: (SportsEvent) -> Unit,
+    onCloseMatch: () -> Unit,
+    onPlayMatchStream: (SportsEvent, ResolvedStream) -> Unit,
     onPlayAddonItem: (SportsAddonItem) -> Unit,
 ) {
+    // Full-pane Match Hub overlay when a game is selected.
+    val selectedMatch = state.selectedMatch
+    if (selectedMatch != null) {
+        SportsMatchHubOverlay(
+            match = selectedMatch,
+            state = state,
+            accentColor = accentColor,
+            onBack = onCloseMatch,
+            onPlayStream = { stream -> onPlayMatchStream(selectedMatch, stream) },
+        )
+        return
+    }
+
     var mode by remember { mutableStateOf("scores") } // scores | channels | replays
-    val orderedLeagues = remember(state.favoriteLeagues) {
-        val favs = state.favoriteLeagues.toSet()
-        LEAGUES.sortedByDescending { it.first in favs }
+    var selectedAddonGroup by remember { mutableStateOf("All") }
+
+    val orderedSports = remember(state.favoriteSports) {
+        val favs = state.favoriteSports.toSet()
+        SPORTS_CATEGORIES.sortedByDescending { it.first in favs }
+    }
+    val filteredMatches = remember(state.sportsEvents, state.sportsLeagueFilter) {
+        if (state.sportsLeagueFilter == "all") state.sportsEvents
+        else state.sportsEvents.filter { it.leagueId == state.sportsLeagueFilter }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 82.dp, end = 24.dp, top = 20.dp),
+            .padding(start = 24.dp, end = 24.dp, top = 20.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -72,39 +118,87 @@ fun SportsScreen(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvPillButton("Scoreboard", accentColor, selected = mode == "scores", onClick = { mode = "scores" })
-                TvPillButton("Live Channels", accentColor, selected = mode == "channels", onClick = { mode = "channels" })
-                TvPillButton("Replays", accentColor, selected = mode == "replays", onClick = { mode = "replays" })
+                TvPillButton("Live Channels", accentColor, selected = mode == "channels", onClick = { mode = "channels"; selectedAddonGroup = "All" })
+                TvPillButton("Replays", accentColor, selected = mode == "replays", onClick = { mode = "replays"; selectedAddonGroup = "All" })
             }
-            TvPillButton("Refresh", accentColor, icon = Icons.Rounded.Refresh, onClick = { onSelectLeague(state.sportsLeague) })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (mode == "scores") {
+                    val isFav = state.sportsSport in state.favoriteSports
+                    TvPillButton(
+                        label = if (isFav) "★ Favorited" else "☆ Favorite",
+                        accentColor = Color(0xFFFBBF24),
+                        selected = isFav,
+                        icon = Icons.Rounded.Star,
+                        onClick = { onToggleFavoriteSport(state.sportsSport) },
+                    )
+                }
+                TvPillButton("Refresh", accentColor, icon = Icons.Rounded.Refresh, onClick = { onSelectSport(state.sportsSport) })
+            }
         }
 
         Spacer(Modifier.height(12.dp))
         if (mode == "scores") {
+            // Sport categories row
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(orderedLeagues, key = { it.first }) { (id, label) ->
-                    TvPillButton(label, accentColor, selected = state.sportsLeague == id, onClick = { onSelectLeague(id) })
+                items(orderedSports, key = { it.first }) { (id, label) ->
+                    val star = if (id in state.favoriteSports) "★ " else ""
+                    TvPillButton(
+                        label = "$star$label",
+                        accentColor = accentColor,
+                        selected = state.sportsSport == id,
+                        onClick = { onSelectSport(id) },
+                    )
                 }
             }
+
+            // League filter pills row
+            if (state.sportsLeagues.size > 1) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        TvPillButton(
+                            label = "All Leagues (${state.sportsEvents.size})",
+                            accentColor = accentColor,
+                            selected = state.sportsLeagueFilter == "all",
+                            onClick = { onSelectLeagueFilter("all") },
+                        )
+                    }
+                    items(state.sportsLeagues, key = { it.slug }) { lg ->
+                        val suffix = if (lg.liveCount > 0) " (${lg.liveCount} live)" else " (${lg.totalCount})"
+                        TvPillButton(
+                            label = "${lg.name}$suffix",
+                            accentColor = if (lg.liveCount > 0) CitadelColors.Emerald else accentColor,
+                            selected = state.sportsLeagueFilter == lg.slug,
+                            onClick = { onSelectLeagueFilter(lg.slug) },
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(14.dp))
             if (state.sportsLoading) {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = accentColor)
                 }
-            } else if (state.sportsEvents.isEmpty()) {
-                Text("No scheduled games found for ${state.sportsLeague.uppercase()}.", color = CitadelColors.TextSecondary, fontSize = 13.sp)
+            } else if (filteredMatches.isEmpty()) {
+                val sportLabel = SPORTS_CATEGORIES.firstOrNull { it.first == state.sportsSport }?.second ?: state.sportsSport.uppercase()
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 20.dp)) {
+                    Text("No scheduled games found for $sportLabel.", color = CitadelColors.TextSecondary, fontSize = 14.sp)
+                    Text("Try another sport category or check Live Channels & Replays above.", color = CitadelColors.TextMuted, fontSize = 12.sp)
+                }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(260.dp),
+                    columns = GridCells.Adaptive(265.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
                 ) {
-                    items(state.sportsEvents, key = { it.id }) { ev ->
-                        val isLive = ev.status.equals("in", true) || ev.status.equals("live", true)
-                        TvFocusableCard(accentColor = accentColor, onClick = { onPlayEvent(ev) }) {
+                    items(filteredMatches, key = { "${it.leagueId}-${it.id}" }) { ev ->
+                        val isLive = ev.isLive
+                        TvFocusableCard(accentColor = accentColor, onClick = { onOpenMatch(ev) }) {
                             Column(Modifier.padding(14.dp)) {
                                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                    Text(ev.leagueLabel.ifBlank { ev.league.uppercase() }, color = CitadelColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(ev.leagueLabel, color = CitadelColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         if (isLive) "● LIVE ${ev.minute.orEmpty()}".trim() else ev.statusText,
                                         color = if (isLive) CitadelColors.Emerald else CitadelColors.TextSecondary,
@@ -116,6 +210,10 @@ fun SportsScreen(
                                 TeamScoreRow(ev.away.shortName.ifBlank { ev.away.name }, ev.away.logo, ev.away.score)
                                 Spacer(Modifier.height(6.dp))
                                 TeamScoreRow(ev.home.shortName.ifBlank { ev.home.name }, ev.home.logo, ev.home.score)
+                                ev.venue?.takeIf { it.isNotBlank() }?.let { venue ->
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(venue, color = CitadelColors.TextMuted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }
@@ -123,10 +221,34 @@ fun SportsScreen(
             }
         } else {
             val isReplayMode = mode == "replays"
-            val list = state.sportsAddonItems.filter { it.isReplay == isReplayMode }
-            if (list.isEmpty()) {
+            val baseList = remember(state.sportsAddonItems, isReplayMode) {
+                state.sportsAddonItems.filter { it.isReplay == isReplayMode }
+            }
+            val groupNames = remember(baseList) {
+                listOf("All") + baseList.mapNotNull { it.groupTitle?.takeIf { g -> g.isNotBlank() } ?: it.addonName.takeIf { a -> a.isNotBlank() } }.distinct().sorted()
+            }
+            val list = remember(baseList, selectedAddonGroup) {
+                if (selectedAddonGroup == "All") baseList
+                else baseList.filter { it.groupTitle == selectedAddonGroup || it.addonName == selectedAddonGroup }
+            }
+
+            if (groupNames.size > 1) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(groupNames, key = { it }) { g ->
+                        TvPillButton(g, accentColor, selected = selectedAddonGroup == g, onClick = { selectedAddonGroup = g })
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            if (state.sportsLoading && baseList.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = accentColor)
+                }
+            } else if (list.isEmpty()) {
                 Text(
-                    if (isReplayMode) "No sports replays loaded yet." else "No sports addon channels loaded yet.",
+                    if (isReplayMode) "No sports replays loaded from your enabled sports add-ons."
+                    else "No sports add-on channels loaded yet. Sync your sports add-ons in Profiles.",
                     color = CitadelColors.TextSecondary,
                     fontSize = 13.sp,
                 )
@@ -137,17 +259,412 @@ fun SportsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
                 ) {
-                    items(list, key = { "${it.addonId}-${it.id}-${it.title}" }) { item ->
+                    items(list, key = { "${it.addonId}-${it.catalogId}-${it.id}-${it.title}" }) { item ->
                         TvFocusableCard(accentColor = accentColor, onClick = { onPlayAddonItem(item) }) {
-                            Column(Modifier.padding(12.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val img = item.poster ?: item.logo
+                                if (!img.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = img,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(100.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF09090B)),
+                                    )
+                                }
                                 Text(item.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.height(4.dp))
-                                Text(item.addonName.ifBlank { item.groupTitle.orEmpty() }, color = CitadelColors.TextSecondary, fontSize = 10.sp, maxLines = 1)
+                                Text(item.addonName.ifBlank { item.groupTitle.orEmpty() }, color = CitadelColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SportsMatchHubOverlay(
+    match: SportsEvent,
+    state: AppUiState,
+    accentColor: Color,
+    onBack: () -> Unit,
+    onPlayStream: (ResolvedStream) -> Unit,
+) {
+    var hubTab by remember { mutableStateOf("streams") } // streams | stats | boxscore | plays
+    var showInvalid by remember { mutableStateOf(false) }
+    var boxTeamIdx by remember { mutableIntStateOf(0) }
+
+    val summary = state.selectedMatchSummary
+    val healthMap = state.selectedMatchHealth
+
+    val (workingStreams, invalidStreams) = remember(state.selectedMatchStreams, healthMap) {
+        val good = mutableListOf<ResolvedStream>()
+        val bad = mutableListOf<ResolvedStream>()
+        state.selectedMatchStreams.forEach { s ->
+            val st = s.url?.let { healthMap[it]?.status }
+            if (st == "dead" || st == "blocked" || st == "timeout") bad.add(s) else good.add(s)
+        }
+        val sortedGood = good.sortedBy { s ->
+            val lat = s.url?.let { healthMap[it]?.latencyMs }
+            val st = s.url?.let { healthMap[it]?.status }
+            when {
+                st == "ok" && lat != null -> lat
+                st == "ok" -> 5000
+                else -> 9999
+            }
+        }
+        sortedGood to bad
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CitadelColors.Background)
+            .padding(start = 24.dp, end = 24.dp, top = 20.dp),
+    ) {
+        // Match Header
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            TvPillButton("Back", accentColor, icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
+            Text(match.leagueLabel, color = CitadelColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (match.isLive) "● LIVE ${match.minute.orEmpty()}".trim() else match.statusText,
+                color = if (match.isLive) CitadelColors.Emerald else CitadelColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            match.venue?.takeIf { it.isNotBlank() }?.let {
+                Text("· $it", color = CitadelColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(CitadelColors.Surface)
+                .border(1.dp, CitadelColors.Border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 14.dp),
+        ) {
+            MatchHeaderTeam(match.away.name, match.away.logo, match.away.score, alignEnd = false, modifier = Modifier.weight(1f))
+            Text("VS", color = CitadelColors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 16.dp))
+            MatchHeaderTeam(match.home.name, match.home.logo, match.home.score, alignEnd = true, modifier = Modifier.weight(1f))
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TvPillButton("Watch Live (${workingStreams.size})", accentColor, selected = hubTab == "streams", onClick = { hubTab = "streams" })
+            TvPillButton("Stats & Leaders", accentColor, selected = hubTab == "stats", onClick = { hubTab = "stats" })
+            TvPillButton("Box Score", accentColor, selected = hubTab == "boxscore", onClick = { hubTab = "boxscore" })
+            TvPillButton("Key Plays", accentColor, selected = hubTab == "plays", onClick = { hubTab = "plays" })
+        }
+
+        Spacer(Modifier.height(14.dp))
+        if (state.selectedMatchLoading) {
+            Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = accentColor)
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 32.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                when (hubTab) {
+                    "streams" -> {
+                        if (invalidStreams.isNotEmpty()) {
+                            item {
+                                TvPillButton(
+                                    label = if (showInvalid) "Hide Invalid Links (${invalidStreams.size})" else "Show Invalid Links (${invalidStreams.size})",
+                                    icon = if (showInvalid) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    accentColor = CitadelColors.Rose,
+                                    selected = showInvalid,
+                                    onClick = { showInvalid = !showInvalid },
+                                )
+                            }
+                        }
+                        if (workingStreams.isEmpty() && !showInvalid) {
+                            item {
+                                Text(
+                                    "No working live streams matched for this game. Try Live Channels tab for 24/7 sports networks.",
+                                    color = CitadelColors.TextSecondary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+                        val shown = if (showInvalid) workingStreams + invalidStreams else workingStreams
+                        items(shown, key = { "${it.id}-${it.url.orEmpty()}" }) { s ->
+                            val health = s.url?.let { healthMap[it] }
+                            val isBad = health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout"
+                            TvFocusableCard(
+                                accentColor = if (isBad) CitadelColors.Rose else accentColor,
+                                onClick = { onPlayStream(s) },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(s.cleanTitle.ifBlank { s.rawTitle }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val meta = listOfNotNull(
+                                            s.addonName.takeIf { it.isNotBlank() },
+                                            s.badges.resolution,
+                                            s.subtitle?.takeIf { it.isNotBlank() },
+                                        ).joinToString(" · ")
+                                        if (meta.isNotBlank()) {
+                                            Text(meta, color = CitadelColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        when (health?.status) {
+                                            "ok" -> Text(
+                                                if (health.latencyMs != null) "● ${health.latencyMs}ms" else "● LIVE",
+                                                color = CitadelColors.Emerald,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            "dead", "blocked", "timeout" -> Text(
+                                                health.reason ?: "Invalid",
+                                                color = CitadelColors.Rose,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        TvPillButton("Play", accentColor, icon = Icons.Rounded.PlayArrow, selected = !isBad, onClick = { onPlayStream(s) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "stats" -> {
+                        if (summary == null || (summary.periodScores.isEmpty() && summary.teamStats.isEmpty() && summary.leaders.isEmpty())) {
+                            item {
+                                Text("Detailed stats are not available for this matchup yet.", color = CitadelColors.TextSecondary, fontSize = 13.sp)
+                            }
+                        } else {
+                            if (summary.periodScores.isNotEmpty()) {
+                                item {
+                                    TvSectionHeader("Line Score")
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(CitadelColors.Surface)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(Modifier.fillMaxWidth()) {
+                                            Text("TEAM", color = CitadelColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(120.dp))
+                                            summary.periodScores.forEach { p ->
+                                                Text(p.label, color = CitadelColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                        Row(Modifier.fillMaxWidth()) {
+                                            Text(match.away.abbreviation.ifBlank { match.away.shortName }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(120.dp))
+                                            summary.periodScores.forEach { p ->
+                                                Text(p.away, color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                        Row(Modifier.fillMaxWidth()) {
+                                            Text(match.home.abbreviation.ifBlank { match.home.shortName }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(120.dp))
+                                            summary.periodScores.forEach { p ->
+                                                Text(p.home, color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (summary.teamStats.isNotEmpty()) {
+                                item { TvSectionHeader("Team Stats") }
+                                items(summary.teamStats, key = { it.label }) { stat ->
+                                    val aNum = stat.awayNum ?: 0.0
+                                    val hNum = stat.homeNum ?: 0.0
+                                    val total = (aNum + hNum).coerceAtLeast(1.0)
+                                    val awayFrac = if (aNum + hNum > 0) (aNum / total).toFloat().coerceIn(0.05f, 0.95f) else 0.5f
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(CitadelColors.Surface)
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    ) {
+                                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                            Text(stat.awayValue, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(stat.label, color = CitadelColors.TextSecondary, fontSize = 11.sp)
+                                            Text(stat.homeValue, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF27272A))) {
+                                            Box(Modifier.weight(awayFrac).fillMaxHeight().background(CitadelColors.Sky))
+                                            Box(Modifier.weight(1f - awayFrac).fillMaxHeight().background(accentColor))
+                                        }
+                                    }
+                                }
+                            }
+                            if (summary.leaders.isNotEmpty()) {
+                                item { TvSectionHeader("Top Performers") }
+                                items(summary.leaders.take(12)) { l ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(CitadelColors.Surface)
+                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    ) {
+                                        Text("${l.category} (${l.teamSide.uppercase()})", color = CitadelColors.TextSecondary, fontSize = 11.sp)
+                                        Text("${l.playerName} · ${l.displayValue}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "boxscore" -> {
+                        val boxes = summary?.boxScore.orEmpty()
+                        if (boxes.isEmpty()) {
+                            item {
+                                Text("Box score is not available for this matchup yet.", color = CitadelColors.TextSecondary, fontSize = 13.sp)
+                            }
+                        } else {
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    boxes.forEachIndexed { idx, tb ->
+                                        TvPillButton(tb.teamName, accentColor, selected = boxTeamIdx == idx, onClick = { boxTeamIdx = idx })
+                                    }
+                                }
+                            }
+                            val activeTeam = boxes.getOrNull(boxTeamIdx) ?: boxes.first()
+                            activeTeam.categories.forEach { cat ->
+                                item(key = "bs-hdr-${cat.label}") {
+                                    TvSectionHeader(cat.label)
+                                }
+                                item(key = "bs-cols-${cat.label}") {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                                        Text("PLAYER", color = CitadelColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(170.dp))
+                                        cat.columns.take(6).forEach { col ->
+                                            Text(col, color = CitadelColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                                items(cat.players.take(15)) { p ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(CitadelColors.Surface)
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    ) {
+                                        Text(
+                                            if (!p.position.isNullOrBlank()) "${p.name} (${p.position})" else p.name,
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.width(170.dp),
+                                        )
+                                        p.stats.take(6).forEach { st ->
+                                            Text(st, color = CitadelColors.TextSecondary, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "plays" -> {
+                        val plays = summary?.plays.orEmpty()
+                        if (plays.isEmpty()) {
+                            item {
+                                Text("Play-by-play commentary is not available yet.", color = CitadelColors.TextSecondary, fontSize = 13.sp)
+                            }
+                        } else {
+                            items(plays.take(60), key = { it.id }) { play ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (play.scoringPlay) Color(0xFF0E291F) else CitadelColors.Surface)
+                                        .border(
+                                            1.dp,
+                                            if (play.scoringPlay) Color(0x5534D399) else Color.Transparent,
+                                            RoundedCornerShape(10.dp),
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    val stamp = listOfNotNull(play.period, play.clock).joinToString(" ")
+                                    if (stamp.isNotBlank()) {
+                                        Text(
+                                            stamp,
+                                            color = if (play.scoringPlay) CitadelColors.Emerald else CitadelColors.TextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.width(64.dp),
+                                        )
+                                    }
+                                    Text(play.text, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    if (!play.awayScore.isNullOrBlank() && !play.homeScore.isNullOrBlank()) {
+                                        Text(
+                                            "${play.awayScore}-${play.homeScore}",
+                                            color = if (play.scoringPlay) CitadelColors.Emerald else CitadelColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MatchHeaderTeam(
+    name: String,
+    logo: String?,
+    score: String?,
+    alignEnd: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+        modifier = modifier,
+    ) {
+        if (alignEnd) {
+            Text(score ?: "—", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.width(12.dp))
+            Text(name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(10.dp))
+        }
+        if (!logo.isNullOrBlank()) {
+            AsyncImage(model = logo, contentDescription = name, contentScale = ContentScale.Fit, modifier = Modifier.size(36.dp))
+        } else {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF27272A)))
+        }
+        if (!alignEnd) {
+            Spacer(Modifier.width(10.dp))
+            Text(name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(12.dp))
+            Text(score ?: "—", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
         }
     }
 }

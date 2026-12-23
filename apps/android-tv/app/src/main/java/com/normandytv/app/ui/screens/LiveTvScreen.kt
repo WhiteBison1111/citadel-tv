@@ -20,10 +20,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -54,6 +56,7 @@ fun LiveTvScreen(
     accentColor: Color,
     onRefresh: () -> Unit,
     onTogglePreset: (String) -> Unit,
+    onToggleFavorite: (LiveChannel) -> Unit,
     onPlayChannel: (LiveChannel) -> Unit,
 ) {
     var selectedGroup by remember { mutableStateOf("All") }
@@ -72,7 +75,7 @@ fun LiveTvScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 82.dp, end = 24.dp, top = 20.dp),
+            .padding(start = 24.dp, end = 24.dp, top = 20.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -81,7 +84,11 @@ fun LiveTvScreen(
         ) {
             Column {
                 Text("Live TV", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
-                Text("${state.liveChannels.size} channels loaded", color = CitadelColors.TextSecondary, fontSize = 11.sp)
+                Text(
+                    "${state.liveChannels.size} channels loaded · Hold OK on a channel to favorite",
+                    color = CitadelColors.TextSecondary,
+                    fontSize = 11.sp,
+                )
             }
             TvPillButton("Refresh", accentColor, icon = Icons.Rounded.Refresh, onClick = onRefresh)
         }
@@ -123,20 +130,36 @@ fun LiveTvScreen(
             }
 
             // Right Channels Grid
-            if (state.liveLoading && filtered.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+            when {
+                state.liveLoading && filtered.isEmpty() -> Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = accentColor)
                 }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(185.dp),
+                filtered.isEmpty() -> Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            if (selectedGroup == "Favorites") "No favorite channels yet. Hold OK on any channel to star it."
+                            else "No Live TV channels loaded yet.",
+                            color = CitadelColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                        TvPillButton("Refresh Channels", accentColor, icon = Icons.Rounded.Refresh, onClick = onRefresh)
+                    }
+                }
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(210.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 28.dp),
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) {
                     items(filtered, key = { it.id }) { ch ->
-                        TvFocusableCard(accentColor = accentColor, onClick = { onPlayChannel(ch) }) {
+                        val isFav = ch.id in state.favoriteChannels || ch.cleanName.lowercase() in state.favoriteChannels
+                        val nowTitle = state.liveNowPlaying[ch.id]?.nowTitle
+                        TvFocusableCard(
+                            accentColor = accentColor,
+                            onClick = { onPlayChannel(ch) },
+                            onLongClick = { onToggleFavorite(ch) },
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -148,7 +171,7 @@ fun LiveTvScreen(
                                         contentDescription = ch.name,
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier
-                                            .size(42.dp)
+                                            .size(44.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color(0xFF09090B))
                                             .padding(4.dp),
@@ -157,7 +180,7 @@ fun LiveTvScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(42.dp)
+                                            .size(44.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color(0xFF27272A)),
                                     ) {
@@ -165,8 +188,40 @@ fun LiveTvScreen(
                                     }
                                 }
                                 Column(Modifier.weight(1f)) {
-                                    Text(ch.cleanName.ifBlank { ch.name }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(ch.groupTitle ?: "Live", color = CitadelColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            ch.cleanName.ifBlank { ch.name },
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isFav) {
+                                            Icon(Icons.Rounded.Star, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(12.dp))
+                                        }
+                                    }
+                                    if (!nowTitle.isNullOrBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Box(Modifier.size(6.dp).clip(CircleShape).background(CitadelColors.Emerald))
+                                            Text(
+                                                nowTitle,
+                                                color = CitadelColors.Emerald,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            ch.groupTitle ?: "Live",
+                                            color = CitadelColors.TextSecondary,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }

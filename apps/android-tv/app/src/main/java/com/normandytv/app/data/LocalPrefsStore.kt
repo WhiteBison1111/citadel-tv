@@ -49,8 +49,17 @@ class LocalPrefsStore(context: Context) {
     fun getFavoriteLeagues(): List<String> = decode("fav_leagues") ?: listOf("nfl", "nba", "mlb", "nhl")
     fun saveFavoriteLeagues(ids: List<String>) = encode("fav_leagues", ids)
 
+    fun getFavoriteSports(): List<String> =
+        decode("fav_sports") ?: listOf("football", "basketball", "baseball", "hockey")
+    fun saveFavoriteSports(ids: List<String>) = encode("fav_sports", ids)
+
+    fun getLastSport(): String = prefs.getString("last_sport", "") ?: ""
+    fun saveLastSport(sport: String) {
+        prefs.edit().putString("last_sport", sport).apply()
+    }
+
     fun getEnabledPublicPresets(): List<String> =
-        decode("public_presets") ?: listOf("news", "movies", "sports", "entertainment", "kids")
+        decode("public_presets") ?: emptyList()
     fun saveEnabledPublicPresets(ids: List<String>) = encode("public_presets", ids)
 
     fun getWeTubeHistory(): List<WeTubeVideo> = decode("wetube_history") ?: emptyList()

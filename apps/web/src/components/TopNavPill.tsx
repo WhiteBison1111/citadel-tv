@@ -264,8 +264,16 @@ export const TopNavPill: React.FC = () => {
         <div className={isTv ? 'h-3' : 'h-10'} aria-hidden="true" />
       </aside>
 
+      {/* Mobile Top Safe-Area Scrim so scrolled content never clashes with iOS status bar / Dynamic Island */}
+      {!isTv && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 top-0 z-30 h-[env(safe-area-inset-top,0px)] bg-[#09090b]/85 backdrop-blur-md md:hidden"
+        />
+      )}
+
       {/* Subtle Top-Right Floating Utility Cluster */}
-      <div className="fixed right-4 top-3.5 z-30 flex items-center gap-2 sm:right-6 sm:top-4">
+      <div className="fixed right-4 top-[calc(env(safe-area-inset-top,0px)+0.75rem)] z-40 flex items-center gap-2 sm:right-6 sm:top-4">
         {pinnedMatch && (
           <button
             type="button"
@@ -313,13 +321,14 @@ export const TopNavPill: React.FC = () => {
 
       {/* Mobile Top-Left Profile Pill (keeps mobile clean without stealing hero height) */}
       {!isTv && (
-        <div className="fixed left-3.5 top-3.5 z-30 flex items-center gap-2 md:hidden">
+        <div className="fixed left-3.5 top-[calc(env(safe-area-inset-top,0px)+0.75rem)] z-40 flex items-center gap-2 md:hidden">
           <button
             type="button"
             data-focusable="true"
             onClick={() => navigateTab('profiles')}
-            className={`flex items-center gap-1.5 rounded-full border bg-black/50 px-2 py-1 text-xs font-medium text-zinc-100 backdrop-blur-md ${
-              isProfilesActive ? 'border-[var(--accent)]' : 'border-white/15'
+            aria-label={`Switch profile (${currentProfile?.name ?? 'Profile'})`}
+            className={`flex items-center gap-1.5 rounded-full border bg-black/75 px-2.5 py-1 text-xs font-semibold text-zinc-100 shadow-lg backdrop-blur-md transition active:scale-95 ${
+              isProfilesActive ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]' : 'border-white/25 hover:border-white/50'
             }`}
           >
             <ProfileAvatar
@@ -327,7 +336,7 @@ export const TopNavPill: React.FC = () => {
               customAvatarUrl={currentProfile?.customAvatarUrl}
               size="sm"
             />
-            <span className="max-w-[80px] truncate">{currentProfile?.name ?? 'Profile'}</span>
+            <span className="max-w-[88px] truncate">{currentProfile?.name ?? 'Profile'}</span>
           </button>
         </div>
       )}

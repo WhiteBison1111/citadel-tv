@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -86,6 +87,7 @@ fun HomeScreen(
     onClearAllCw: () -> Unit,
     onSelectGenre: (String) -> Unit,
     onOpenQrSetup: () -> Unit,
+    onRetryHome: () -> Unit,
 ) {
     val posterWidth = remember(state.appearance.cardScale) {
         when (state.appearance.cardScale) {
@@ -117,7 +119,7 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 82.dp, end = 28.dp, top = 28.dp),
+                            .padding(start = 24.dp, end = 28.dp, top = 28.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -168,7 +170,7 @@ fun HomeScreen(
 
             if (state.activeGenre == "all" && state.watchHistory.isNotEmpty()) {
                 item(key = "continue_watching") {
-                    Column(Modifier.padding(start = 82.dp)) {
+                    Column(Modifier.padding(start = 24.dp)) {
                         Box(Modifier.padding(end = 28.dp)) {
                             TvSectionHeader(
                                 title = "Continue Watching",
@@ -266,7 +268,7 @@ fun HomeScreen(
             // Genre / Category Pills
             item(key = "genres") {
                 LazyRow(
-                    contentPadding = PaddingValues(start = 82.dp, end = 28.dp, top = 6.dp, bottom = 6.dp),
+                    contentPadding = PaddingValues(start = 24.dp, end = 28.dp, top = 6.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(GENRE_PILLS, key = { it.first }) { (id, label) ->
@@ -282,7 +284,7 @@ fun HomeScreen(
 
             if (state.activeGenre != "all") {
                 item(key = "discover_header") {
-                    Box(Modifier.padding(start = 82.dp, end = 28.dp)) {
+                    Box(Modifier.padding(start = 24.dp, end = 28.dp)) {
                         TvSectionHeader(
                             title = GENRE_PILLS.firstOrNull { it.first == state.activeGenre }?.second ?: state.activeGenre,
                             badge = "Discover",
@@ -299,7 +301,7 @@ fun HomeScreen(
                     items(state.discoverItems.chunked(6)) { rowItems ->
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(start = 82.dp, end = 28.dp),
+                            modifier = Modifier.padding(start = 24.dp, end = 28.dp),
                         ) {
                             rowItems.forEach { item ->
                                 TvPosterCard(
@@ -319,9 +321,27 @@ fun HomeScreen(
                             CircularProgressIndicator(color = accentColor)
                         }
                     }
+                } else if (state.homeError != null && state.homeShelves.isEmpty() && state.workerConfigured) {
+                    item(key = "home_error") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 28.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF1A1416))
+                                .border(1.dp, Color(0x55FB7185), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                        ) {
+                            Text(state.homeError, color = Color(0xFFFECDD3), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(12.dp))
+                            TvPillButton("Retry", accentColor, icon = Icons.Rounded.Refresh, selected = true, onClick = onRetryHome)
+                        }
+                    }
                 }
                 items(state.homeShelves, key = { it.key }) { shelf ->
-                    Column(Modifier.padding(start = 82.dp)) {
+                    Column(Modifier.padding(start = 24.dp)) {
                         Box(Modifier.padding(end = 28.dp)) {
                             TvSectionHeader(
                                 title = shelf.title,
@@ -460,7 +480,7 @@ private fun IsolatedHeroBanner(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 82.dp, end = 40.dp, bottom = 22.dp)
+                .padding(start = 24.dp, end = 40.dp, bottom = 22.dp)
                 .width(500.dp),
         ) {
             Text(

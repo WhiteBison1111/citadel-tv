@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bookmark, ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import {
   formatMediaTypeLabel,
@@ -35,6 +35,36 @@ export const HeroBanner: React.FC<HeroBannerProps> = React.memo(({
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroHovered, setHeroHovered] = useState(false);
   const [failedLogoId, setFailedLogoId] = useState<string | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const goPrev = () => {
+    if (items.length <= 1) return;
+    setHeroIndex((idx) => (idx - 1 + items.length) % items.length);
+  };
+  const goNext = () => {
+    if (items.length <= 1) return;
+    setHeroIndex((idx) => (idx + 1) % items.length);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    const t = e.touches[0];
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || items.length <= 1) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (dx < 0) goNext();
+      else goPrev();
+    }
+  };
 
   useEffect(() => {
     if (heroIndex >= items.length) {
@@ -69,7 +99,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = React.memo(({
       key="hero"
       onMouseEnter={() => setHeroHovered(true)}
       onMouseLeave={() => setHeroHovered(false)}
-      className={`relative w-full overflow-hidden bg-[#09090b] ${heroMinHeightClass}`}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className={`relative w-full overflow-hidden bg-[#09090b] touch-pan-y ${heroMinHeightClass}`}
     >
       {(featured.background || featured.poster) && (
         <img
@@ -88,7 +120,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = React.memo(({
         className={`relative z-10 flex ${heroMinHeightClass} flex-col justify-end ${
           isTv
             ? 'pb-7 pl-[80px] pr-8 pt-10'
-            : 'px-5 pb-12 pt-24 sm:px-10 md:pl-24 md:pr-14'
+            : 'px-5 pb-10 pt-[calc(env(safe-area-inset-top,0px)+5.5rem)] sm:px-10 md:pl-24 md:pr-14'
         }`}
       >
         <div className="max-w-xl">
@@ -178,7 +210,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = React.memo(({
         </div>
 
         {items.length > 1 && (
-          <div className="mt-6 flex items-center justify-end gap-2 sm:absolute sm:bottom-9 sm:right-10 sm:mt-0">
+          <div className="mt-6 flex items-center justify-between gap-2 sm:absolute sm:bottom-9 sm:right-10 sm:mt-0 sm:justify-end">
             <div className="flex items-center gap-1.5">
               {items.map((hItem, idx) => (
                 <button
@@ -195,26 +227,28 @@ export const HeroBanner: React.FC<HeroBannerProps> = React.memo(({
                 />
               ))}
             </div>
-            <button
-              type="button"
-              data-focusable="true"
-              data-tv-skip={isTv ? 'true' : undefined}
-              aria-label="Previous featured title"
-              onClick={() => setHeroIndex((idx) => (idx - 1 + items.length) % items.length)}
-              className="ml-1 hidden rounded-full border border-white/15 bg-black/45 p-1.5 text-zinc-200 backdrop-blur-sm hover:bg-white/20 sm:inline-flex"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              data-focusable="true"
-              data-tv-skip={isTv ? 'true' : undefined}
-              aria-label="Next featured title"
-              onClick={() => setHeroIndex((idx) => (idx + 1) % items.length)}
-              className="hidden rounded-full border border-white/15 bg-black/45 p-1.5 text-zinc-200 backdrop-blur-sm hover:bg-white/20 sm:inline-flex"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-focusable="true"
+                data-tv-skip={isTv ? 'true' : undefined}
+                aria-label="Previous featured title"
+                onClick={goPrev}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/55 text-zinc-100 backdrop-blur-md transition hover:bg-white/20 active:scale-95"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-focusable="true"
+                data-tv-skip={isTv ? 'true' : undefined}
+                aria-label="Next featured title"
+                onClick={goNext}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/55 text-zinc-100 backdrop-blur-md transition hover:bg-white/20 active:scale-95"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         )}
       </div>

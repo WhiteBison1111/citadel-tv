@@ -71,7 +71,7 @@ fun WeTubeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 82.dp, end = 24.dp, top = 20.dp),
+            .padding(start = 24.dp, end = 24.dp, top = 20.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

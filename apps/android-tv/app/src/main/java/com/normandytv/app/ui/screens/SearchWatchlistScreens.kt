@@ -56,7 +56,7 @@ fun SearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 82.dp, end = 28.dp, top = 24.dp),
+            .padding(start = 24.dp, end = 28.dp, top = 24.dp),
     ) {
         Text("Search", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(12.dp))
@@ -110,7 +110,7 @@ fun WatchlistScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 82.dp, end = 28.dp, top = 24.dp),
+            .padding(start = 24.dp, end = 28.dp, top = 24.dp),
     ) {
         TvSectionHeader("Watchlist", badge = "${state.watchlist.size} saved")
         Spacer(Modifier.height(8.dp))
@@ -143,7 +143,7 @@ fun ActorDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CitadelColors.Background)
-            .padding(start = 82.dp, end = 32.dp, top = 22.dp, bottom = 24.dp),
+            .padding(start = 24.dp, end = 32.dp, top = 22.dp, bottom = 24.dp),
     ) {
         TvPillButton("Back", accentColor, icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
         Spacer(Modifier.height(16.dp))

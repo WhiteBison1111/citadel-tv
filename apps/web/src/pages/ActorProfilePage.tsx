@@ -183,7 +183,7 @@ export const ActorProfilePage: React.FC = () => {
       {/* Warm ambient background glow matching Image 1 & 5 */}
       <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(120,68,36,0.18),_transparent_60%)]" />
 
-      <div className="relative mx-auto flex max-w-6xl flex-col gap-6 p-6 md:flex-row">
+      <div className="relative mx-auto flex max-w-6xl flex-col gap-6 p-6 pt-[calc(env(safe-area-inset-top,0px)+1rem)] md:flex-row md:pt-6">
         {/* Persistent Left Sidebar matching Image 1 & 5 */}
         <aside className="tv-glass flex w-full shrink-0 flex-col justify-between rounded-3xl p-5 md:w-72">
           <div>

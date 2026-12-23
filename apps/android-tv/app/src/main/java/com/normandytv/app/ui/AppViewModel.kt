@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.normandytv.app.data.ActorProfile
+import com.normandytv.app.data.AddonCatalogDef
 import com.normandytv.app.data.AppJson
 import com.normandytv.app.data.AppUpdateAsset
 import com.normandytv.app.data.AppUpdater
@@ -12,6 +13,7 @@ import com.normandytv.app.data.ByokConfig
 import com.normandytv.app.data.EpisodeItem
 import com.normandytv.app.data.InstalledAddon
 import com.normandytv.app.data.LiveChannel
+import com.normandytv.app.data.LiveNowNext
 import com.normandytv.app.data.LocalPrefsStore
 import com.normandytv.app.data.LocalSetupPayload
 import com.normandytv.app.data.MediaItem
@@ -20,8 +22,11 @@ import com.normandytv.app.data.PlaybackRequest
 import com.normandytv.app.data.PublicIptvPreset
 import com.normandytv.app.data.QrAuthCrypto
 import com.normandytv.app.data.ResolvedStream
+import com.normandytv.app.data.SportLeagueSummary
 import com.normandytv.app.data.SportsAddonItem
 import com.normandytv.app.data.SportsEvent
+import com.normandytv.app.data.SportsMatchSummary
+import com.normandytv.app.data.StreamHealthInfo
 import com.normandytv.app.data.SupabaseConfig
 import com.normandytv.app.data.SupabaseSyncClient
 import com.normandytv.app.data.TitleDetails
@@ -29,6 +34,9 @@ import com.normandytv.app.data.UserProfile
 import com.normandytv.app.data.WatchHistoryEntry
 import com.normandytv.app.data.WeTubeVideo
 import com.normandytv.app.data.WorkerApiClient
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +61,7 @@ data class AppUiState(
     val watchHistory: List<WatchHistoryEntry> = emptyList(),
     val heroItems: List<MediaItem> = emptyList(),
     val homeShelves: List<MediaShelf> = emptyList(),
+    val homeError: String? = null,
     val activeGenre: String = "all",
     val discoverItems: List<MediaItem> = emptyList(),
     val discoverLoading: Boolean = false,
@@ -69,15 +78,24 @@ data class AppUiState(
     val selectedActor: ActorProfile? = null,
     val actorLoading: Boolean = false,
     val livePresets: List<PublicIptvPreset> = emptyList(),
-    val enabledPresets: List<String> = listOf("news", "movies", "sports", "entertainment", "kids"),
+    val enabledPresets: List<String> = emptyList(),
     val liveChannels: List<LiveChannel> = emptyList(),
+    val liveNowPlaying: Map<String, LiveNowNext> = emptyMap(),
     val favoriteChannels: Set<String> = emptySet(),
     val liveLoading: Boolean = false,
-    val sportsLeague: String = "nfl",
+    val sportsSport: String = "football",
+    val sportsLeagueFilter: String = "all",
+    val sportsLeagues: List<SportLeagueSummary> = emptyList(),
     val sportsEvents: List<SportsEvent> = emptyList(),
     val sportsAddonItems: List<SportsAddonItem> = emptyList(),
+    val favoriteSports: List<String> = listOf("football", "basketball", "baseball", "hockey"),
     val favoriteLeagues: List<String> = listOf("nfl", "nba", "mlb", "nhl"),
     val sportsLoading: Boolean = false,
+    val selectedMatch: SportsEvent? = null,
+    val selectedMatchSummary: SportsMatchSummary? = null,
+    val selectedMatchStreams: List<ResolvedStream> = emptyList(),
+    val selectedMatchHealth: Map<String, StreamHealthInfo> = emptyMap(),
+    val selectedMatchLoading: Boolean = false,
     val wetubeVideos: List<WeTubeVideo> = emptyList(),
     val wetubeHistory: List<WeTubeVideo> = emptyList(),
     val wetubeCategory: String = "all",
@@ -103,6 +121,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val supabaseSync = SupabaseSyncClient(store)
     val updater = AppUpdater(app, workerApi)
 
+    private val initialFavSports = store.getFavoriteSports()
+    private val initialSport = store.getLastSport().ifBlank { initialFavSports.firstOrNull() ?: "football" }
+
     private val _state = MutableStateFlow(
         AppUiState(
             byok = store.getByok(),
@@ -114,6 +135,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             watchlist = store.getWatchlist(),
             watchHistory = store.getWatchHistory(),
             favoriteChannels = store.getFavoriteChannels(),
+            favoriteSports = initialFavSports,
+            sportsSport = initialSport,
             favoriteLeagues = store.getFavoriteLeagues(),
             enabledPresets = store.getEnabledPublicPresets(),
             wetubeHistory = store.getWeTubeHistory(),
@@ -124,7 +147,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         loadCachedHome()
         viewModelScope.launch {
-            if (_state.value.supabase.isSignedIn) {
+            val supa = supabaseSync.ensureUserId(_state.value.supabase)
+            if (supa != _state.value.supabase) {
+                _state.update { it.copy(supabase = supa) }
+            }
+            if (supa.isSignedIn) {
                 syncFromCloud()
             }
             if (_state.value.workerConfigured) {
@@ -137,8 +164,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setTab(tab: AppTab) {
         _state.update { it.copy(activeTab = tab, selectedTitle = null, selectedActor = null) }
         when (tab) {
+            AppTab.HOME -> if (_state.value.homeShelves.isEmpty() && _state.value.workerConfigured) refreshHome(force = true)
             AppTab.LIVE_TV -> if (_state.value.liveChannels.isEmpty()) refreshLiveTv()
-            AppTab.SPORTS -> if (_state.value.sportsEvents.isEmpty()) refreshSports()
+            AppTab.SPORTS -> if (_state.value.sportsEvents.isEmpty() && _state.value.sportsAddonItems.isEmpty()) refreshSports()
             AppTab.WETUBE -> if (_state.value.wetubeVideos.isEmpty()) refreshWeTube()
             else -> Unit
         }
@@ -152,6 +180,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             s.activePlayback != null -> _state.update { it.copy(activePlayback = null) }
             s.selectedActor != null -> _state.update { it.copy(selectedActor = null) }
             s.selectedTitle != null -> _state.update { it.copy(selectedTitle = null, selectedDetails = null) }
+            s.selectedMatch != null -> closeSportsMatch()
             s.activeTab != AppTab.HOME -> _state.update { it.copy(activeTab = AppTab.HOME) }
             s.activeGenre != "all" -> _state.update { it.copy(activeGenre = "all", discoverItems = emptyList()) }
             else -> return false
@@ -262,15 +291,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             supa = supa.copy(url = handoff.supabaseUrl.trimEnd('/'), anonKey = handoff.supabaseAnonKey.trim())
         }
         if (!handoff.accessToken.isNullOrBlank() && !handoff.refreshToken.isNullOrBlank()) {
+            val (jwtSub, jwtEmail) = SupabaseSyncClient.decodeJwtClaims(handoff.accessToken)
             supa = supa.copy(
                 accessToken = handoff.accessToken,
                 refreshToken = handoff.refreshToken,
-                email = handoff.email ?: supa.email,
+                userId = jwtSub ?: supa.userId,
+                email = handoff.email ?: jwtEmail ?: supa.email,
             )
         }
         store.saveSupabase(supa)
         _state.update { it.copy(byok = byok, supabase = supa, showQrDialog = false, statusBanner = "Device connected!") }
         if (supa.isConfigured && supa.accessToken.isNotBlank()) {
+            supa = supabaseSync.ensureUserId(supa)
+            _state.update { it.copy(supabase = supa) }
             supabaseSync.refreshSession()?.let { refreshed ->
                 _state.update { it.copy(supabase = refreshed) }
             }
@@ -289,23 +322,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (!k.tmdbApiKey.isNullOrBlank()) byok = byok.copy(tmdbApiKey = k.tmdbApiKey)
                     if (!k.geminiApiKey.isNullOrBlank()) byok = byok.copy(geminiApiKey = k.geminiApiKey)
                     if (!k.groqApiKey.isNullOrBlank()) byok = byok.copy(groqApiKey = k.groqApiKey)
+                    if (!k.customAiApiKey.isNullOrBlank()) byok = byok.copy(customAiApiKey = k.customAiApiKey)
+                    if (!k.customAiUrl.isNullOrBlank()) byok = byok.copy(customAiUrl = k.customAiUrl)
+                    if (!k.customAiModel.isNullOrBlank()) byok = byok.copy(customAiModel = k.customAiModel)
                     if (!k.customWorkerUrl.isNullOrBlank()) byok = byok.copy(customWorkerUrl = k.customWorkerUrl.trimEnd('/'))
                     store.saveByok(byok)
                 }
+                val favSports = snap.favoriteSports.ifEmpty { store.getFavoriteSports() }
+                val nextPresets = snap.enabledPublicLivePresets.ifEmpty { store.getEnabledPublicPresets() }
                 _state.update {
                     it.copy(
                         byok = byok,
+                        appearance = snap.appearancePatch ?: it.appearance,
                         profiles = snap.profiles.ifEmpty { it.profiles },
                         activeProfileId = store.getActiveProfileId(),
                         addons = store.getAddons(),
                         watchlist = store.getWatchlist(),
                         watchHistory = store.getWatchHistory(),
                         favoriteChannels = store.getFavoriteChannels(),
+                        favoriteSports = favSports,
                         favoriteLeagues = store.getFavoriteLeagues(),
+                        enabledPresets = nextPresets,
                         syncStatus = "synced",
                     )
                 }
-                refreshHome(force = false)
+                refreshHome(force = true)
             } else {
                 _state.update { it.copy(syncStatus = "error") }
             }
@@ -329,38 +370,130 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val shelves = AppJson.decodeFromString<List<MediaShelf>>(cached.first)
             if (shelves.isNotEmpty()) {
-                val hero = shelves.flatMap { it.items }.take(8)
+                val hero = pickHeroItems(shelves)
                 _state.update { it.copy(homeShelves = shelves, heroItems = hero) }
             }
         }
     }
 
+    private fun pickHeroItems(shelves: List<MediaShelf>): List<MediaItem> {
+        val all = shelves.flatMap { it.items.take(6) }.distinctBy { it.id }
+        val withBackdrop = all.filter { !it.background.isNullOrBlank() }
+        val withPoster = all.filter { it.background.isNullOrBlank() && !it.poster.isNullOrBlank() }
+        return (withBackdrop + withPoster).take(8)
+    }
+
     fun refreshHome(force: Boolean = false) {
         if (!_state.value.workerConfigured) return
         val cached = store.readCache("home_shelves")
-        if (!force && cached != null && cached.second) return
+        if (!force && cached != null && cached.second && _state.value.homeShelves.isNotEmpty()) return
 
         viewModelScope.launch {
-            _state.update { it.copy(homeLoading = it.homeShelves.isEmpty()) }
+            _state.update { it.copy(homeLoading = it.homeShelves.isEmpty(), homeError = null) }
             val kids = _state.value.isKids
+            val currentAddons = _state.value.addons
             val shelves = mutableListOf<MediaShelf>()
-            if (kids) {
-                runCatching { workerApi.fetchKidsCatalogs() }.getOrNull()?.let { shelves.addAll(it) }
-            } else {
-                runCatching { workerApi.fetchPopular("movie", false, 1) }.getOrNull()?.let { (items, more) ->
-                    if (items.isNotEmpty()) shelves.add(MediaShelf("pop-movie", "Popular Movies", badge = "TMDB", items = items, hasMore = more))
+
+            coroutineScope {
+                if (kids) {
+                    val kidsDef = async { runCatching { workerApi.fetchKidsCatalogs() }.getOrDefault(emptyList()) }
+                    val movDef = async { runCatching { workerApi.fetchPopular("movie", true, 1) }.getOrNull() }
+                    val tvDef = async { runCatching { workerApi.fetchPopular("series", true, 1) }.getOrNull() }
+
+                    shelves.addAll(kidsDef.await())
+                    movDef.await()?.let { (items, more) ->
+                        if (items.isNotEmpty()) shelves.add(MediaShelf("pop-movie-kids", "Kids Movies", badge = "TMDB", items = items, hasMore = more))
+                    }
+                    tvDef.await()?.let { (items, more) ->
+                        if (items.isNotEmpty()) shelves.add(MediaShelf("pop-tv-kids", "Kids Shows", badge = "TMDB", items = items, hasMore = more))
+                    }
+                } else {
+                    val movDef = async { runCatching { workerApi.fetchPopular("movie", false, 1) }.getOrNull() }
+                    val tvDef = async { runCatching { workerApi.fetchPopular("series", false, 1) }.getOrNull() }
+                    val streamDef = async { runCatching { workerApi.fetchStreamingShelves("US", false) }.getOrDefault(emptyList()) }
+                    val studioDef = async { runCatching { workerApi.fetchStudioShelves(false) }.getOrDefault(emptyList()) }
+
+                    val addonJobs = async {
+                        val catalogAddons = currentAddons.filter {
+                            it.enabled && it.kind != "sports" && it.manifestUrl.isNotBlank()
+                        }.take(6)
+                        val updatedAddons = currentAddons.toMutableList()
+                        var addonsChanged = false
+                        val fetchedShelves = mutableListOf<MediaShelf>()
+
+                        for (addon in catalogAddons) {
+                            var manifest = addon.manifest
+                            if (manifest == null) {
+                                manifest = runCatching { workerApi.fetchAddonManifest(addon.manifestUrl) }.getOrNull()
+                                if (manifest != null) {
+                                    val idx = updatedAddons.indexOfFirst { it.id == addon.id }
+                                    if (idx >= 0) {
+                                        updatedAddons[idx] = addon.copy(manifest = manifest)
+                                        addonsChanged = true
+                                    }
+                                }
+                            }
+                            val rawCats = manifest?.catalogs.orEmpty()
+                            val cats = if (rawCats.isNotEmpty()) {
+                                rawCats.take(2)
+                            } else if (addon.manifestUrl.contains("cinemeta", ignoreCase = true)) {
+                                listOf(
+                                    AddonCatalogDef("movie", "top", "Featured Movies"),
+                                    AddonCatalogDef("series", "top", "Featured Series"),
+                                )
+                            } else {
+                                emptyList()
+                            }
+                            for (cat in cats) {
+                                val items = runCatching {
+                                    workerApi.fetchAddonCatalog(addon.manifestUrl, cat.type, cat.id)
+                                }.getOrDefault(emptyList())
+                                if (items.isNotEmpty()) {
+                                    val label = cat.name?.takeIf { it.isNotBlank() } ?: "${addon.name} ${cat.type.replaceFirstChar { c -> c.uppercase() }}"
+                                    fetchedShelves.add(
+                                        MediaShelf(
+                                            key = "addon-${addon.id}-${cat.type}-${cat.id}",
+                                            title = label,
+                                            badge = addon.name,
+                                            items = items.take(24),
+                                            manifestUrl = addon.manifestUrl,
+                                            catalogId = cat.id,
+                                            catalogType = cat.type,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        if (addonsChanged) {
+                            store.saveAddons(updatedAddons)
+                            _state.update { it.copy(addons = updatedAddons) }
+                        }
+                        fetchedShelves
+                    }
+
+                    movDef.await()?.let { (items, more) ->
+                        if (items.isNotEmpty()) shelves.add(MediaShelf("pop-movie", "Popular Movies", badge = "TMDB", items = items, hasMore = more))
+                    }
+                    tvDef.await()?.let { (items, more) ->
+                        if (items.isNotEmpty()) shelves.add(MediaShelf("pop-tv", "Popular TV Shows", badge = "TMDB", items = items, hasMore = more))
+                    }
+                    shelves.addAll(addonJobs.await())
+                    shelves.addAll(streamDef.await().take(6))
+                    shelves.addAll(studioDef.await().take(4))
                 }
-                runCatching { workerApi.fetchPopular("series", false, 1) }.getOrNull()?.let { (items, more) ->
-                    if (items.isNotEmpty()) shelves.add(MediaShelf("pop-tv", "Popular TV Shows", badge = "TMDB", items = items, hasMore = more))
-                }
-                runCatching { workerApi.fetchStreamingShelves("US") }.getOrNull()?.take(4)?.let { shelves.addAll(it) }
             }
+
             if (shelves.isNotEmpty()) {
                 store.writeCache("home_shelves", AppJson.encodeToString(shelves))
-                val hero = shelves.take(2).flatMap { it.items.take(4) }.distinctBy { it.id }.take(8)
-                _state.update { it.copy(homeShelves = shelves, heroItems = hero, homeLoading = false) }
+                val hero = pickHeroItems(shelves)
+                _state.update { it.copy(homeShelves = shelves, heroItems = hero, homeLoading = false, homeError = null) }
             } else {
-                _state.update { it.copy(homeLoading = false) }
+                _state.update {
+                    it.copy(
+                        homeLoading = false,
+                        homeError = "Could not load catalogs from ${it.byok.customWorkerUrl}. Check Worker connection or TMDB key.",
+                    )
+                }
             }
         }
     }
@@ -549,13 +682,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(liveLoading = true) }
             val presets = workerApi.fetchPublicIptvPresets()
-            val channels = runCatching {
-                workerApi.fetchPublicChannels(_state.value.enabledPresets, _state.value.isKids)
-            }.getOrDefault(emptyList())
+            val validIds = presets.map { it.id }.toSet()
+            val curPresets = _state.value.enabledPresets
+            val sanitized = if (validIds.isNotEmpty()) curPresets.filter { it in validIds } else emptyList()
+            if (sanitized != curPresets) {
+                store.saveEnabledPublicPresets(sanitized)
+            }
+
+            val playlists = store.getPlaylists().filter { it.enabled && it.url.isNotBlank() }
+            val mergedChannels = mutableListOf<LiveChannel>()
+            var nowPlaying: Map<String, LiveNowNext> = emptyMap()
+
+            coroutineScope {
+                val publicDef = async {
+                    runCatching { workerApi.fetchPublicChannels(sanitized, validIds) }
+                        .getOrDefault(emptyList<LiveChannel>() to emptyMap())
+                }
+                val byoDefs = playlists.map { pl ->
+                    async { runCatching { workerApi.fetchM3uPlaylistChannels(pl) }.getOrDefault(emptyList()) }
+                }
+                val byoAll = byoDefs.awaitAll().flatten()
+                val (pubCh, pubNow) = publicDef.await()
+                nowPlaying = pubNow
+                val seen = mutableSetOf<String>()
+                for (ch in (byoAll + pubCh)) {
+                    val key = ch.url.trim().lowercase()
+                    if (seen.add(key)) mergedChannels.add(ch)
+                }
+            }
+
             _state.update {
                 it.copy(
                     livePresets = presets.ifEmpty { it.livePresets },
-                    liveChannels = channels,
+                    enabledPresets = sanitized,
+                    liveChannels = mergedChannels,
+                    liveNowPlaying = nowPlaying,
                     liveLoading = false,
                 )
             }
@@ -564,10 +725,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleLivePreset(presetId: String) {
         val cur = _state.value.enabledPresets
-        val next = if (presetId in cur) cur - presetId else cur + presetId
+        val next = if (presetId in cur) cur - presetId else (cur + presetId).takeLast(4)
         store.saveEnabledPublicPresets(next)
         _state.update { it.copy(enabledPresets = next) }
         refreshLiveTv()
+    }
+
+    fun toggleFavoriteChannel(ch: LiveChannel) {
+        val cur = _state.value.favoriteChannels
+        val exists = ch.id in cur
+        val next = if (exists) cur - ch.id else cur + ch.id
+        store.saveFavoriteChannels(next)
+        _state.update {
+            it.copy(
+                favoriteChannels = next,
+                statusBanner = if (exists) "Removed ${ch.cleanName.ifBlank { ch.name }} from favorites" else "Added ${ch.cleanName.ifBlank { ch.name }} to favorites",
+            )
+        }
     }
 
     fun playLiveChannel(ch: LiveChannel) {
@@ -586,60 +760,162 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshSports(league: String = _state.value.sportsLeague) {
+    fun refreshSports(sport: String = _state.value.sportsSport, league: String = "all") {
         if (!_state.value.workerConfigured) return
-        _state.update { it.copy(sportsLeague = league, sportsLoading = true) }
+        store.saveLastSport(sport)
+        _state.update { it.copy(sportsSport = sport, sportsLeagueFilter = league, sportsLoading = true) }
         viewModelScope.launch {
-            val events = workerApi.fetchScoreboard(league)
-            val addonItems = workerApi.fetchSportsAddonCatalogs(_state.value.addons)
-            _state.update { it.copy(sportsEvents = events, sportsAddonItems = addonItems, sportsLoading = false) }
+            coroutineScope {
+                val sbDef = async {
+                    runCatching { workerApi.fetchScoreboard(sport, "all") }
+                        .getOrDefault(emptyList<SportLeagueSummary>() to emptyList())
+                }
+                val addonDef = async {
+                    runCatching { workerApi.fetchSportsAddonCatalogs(_state.value.addons) }
+                        .getOrDefault(emptyList())
+                }
+                val (leagues, matches) = sbDef.await()
+                val addonItems = addonDef.await()
+                _state.update {
+                    it.copy(
+                        sportsLeagues = leagues,
+                        sportsEvents = matches,
+                        sportsAddonItems = addonItems,
+                        sportsLoading = false,
+                    )
+                }
+            }
         }
     }
 
-    fun playSportsEvent(event: SportsEvent) {
+    fun selectSportsLeagueFilter(leagueSlug: String) {
+        _state.update { it.copy(sportsLeagueFilter = leagueSlug) }
+    }
+
+    fun toggleFavoriteSport(sportKey: String) {
+        val cur = _state.value.favoriteSports
+        val exists = sportKey in cur
+        val next = if (exists) cur - sportKey else listOf(sportKey) + cur
+        store.saveFavoriteSports(next)
+        _state.update {
+            it.copy(
+                favoriteSports = next,
+                statusBanner = if (exists) "Removed from favorite sports" else "Added to favorite sports",
+            )
+        }
+    }
+
+    fun openSportsMatch(event: SportsEvent) {
+        _state.update {
+            it.copy(
+                selectedMatch = event,
+                selectedMatchSummary = null,
+                selectedMatchStreams = emptyList(),
+                selectedMatchHealth = emptyMap(),
+                selectedMatchLoading = true,
+            )
+        }
         viewModelScope.launch {
-            _state.update { it.copy(statusBanner = "Finding live streams...") }
-            val streams = runCatching { workerApi.fetchSportsStreams(event, _state.value.addons) }.getOrDefault(emptyList())
+            val (summary, streams) = coroutineScope {
+                val sumDef = async {
+                    runCatching { workerApi.fetchSportsMatchSummary(event.sport, event.leagueId, event.id) }.getOrNull()
+                }
+                val strDef = async {
+                    runCatching { workerApi.fetchSportsStreams(event, _state.value.addons) }.getOrDefault(emptyList())
+                }
+                sumDef.await() to strDef.await()
+            }
+            _state.update {
+                it.copy(
+                    selectedMatchSummary = summary,
+                    selectedMatchStreams = streams,
+                    selectedMatchLoading = false,
+                )
+            }
+            val urls = streams.mapNotNull { it.url }.distinct().take(24)
+            if (urls.isNotEmpty()) {
+                val health = runCatching { workerApi.probeSportsStreams(urls) }.getOrDefault(emptyMap())
+                if (_state.value.selectedMatch?.id == event.id) {
+                    _state.update { it.copy(selectedMatchHealth = health) }
+                }
+            }
+        }
+    }
+
+    fun closeSportsMatch() {
+        _state.update {
+            it.copy(
+                selectedMatch = null,
+                selectedMatchSummary = null,
+                selectedMatchStreams = emptyList(),
+                selectedMatchHealth = emptyMap(),
+                selectedMatchLoading = false,
+            )
+        }
+    }
+
+    fun playSportsStream(event: SportsEvent, stream: ResolvedStream) {
+        val url = stream.url
+        if (url.isNullOrBlank()) {
+            _state.update { it.copy(statusBanner = "Stream URL unavailable") }
+            return
+        }
+        _state.update {
+            it.copy(
+                activePlayback = PlaybackRequest(
+                    mediaId = event.id,
+                    mediaType = "sports",
+                    title = "${event.away.shortName.ifBlank { event.away.name }} @ ${event.home.shortName.ifBlank { event.home.name }}",
+                    subtitle = "${event.leagueLabel} · ${stream.addonName.ifBlank { stream.cleanTitle }}",
+                    url = url,
+                    isLive = true,
+                    streams = it.selectedMatchStreams,
+                ),
+            )
+        }
+    }
+
+    fun playSportsAddonItem(item: SportsAddonItem) {
+        val direct = item.directUrl
+        if (!direct.isNullOrBlank()) {
+            _state.update {
+                it.copy(
+                    activePlayback = PlaybackRequest(
+                        mediaId = item.id,
+                        mediaType = "sports",
+                        title = item.title,
+                        subtitle = item.addonName,
+                        poster = item.logo ?: item.poster,
+                        url = direct,
+                        isLive = !item.isReplay,
+                    ),
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(statusBanner = "Resolving stream for ${item.title}...") }
+            val streams = runCatching { workerApi.resolveSportsAddonStream(item) }.getOrDefault(emptyList())
             val first = streams.firstOrNull { !it.url.isNullOrBlank() }
-            if (first?.url == null) {
-                _state.update { it.copy(statusBanner = "No working live streams found") }
+            if (first?.url.isNullOrBlank()) {
+                _state.update { it.copy(statusBanner = "No playable streams found for ${item.title}") }
                 return@launch
             }
             _state.update {
                 it.copy(
                     statusBanner = null,
                     activePlayback = PlaybackRequest(
-                        mediaId = event.id,
+                        mediaId = item.id,
                         mediaType = "sports",
-                        title = "${event.away.shortName.ifBlank { event.away.name }} @ ${event.home.shortName.ifBlank { event.home.name }}",
-                        subtitle = event.leagueLabel.ifBlank { event.league.uppercase() },
+                        title = item.title,
+                        subtitle = first.addonName.ifBlank { item.addonName },
+                        poster = item.logo ?: item.poster,
                         url = first.url,
-                        isLive = true,
+                        isLive = !item.isReplay,
                         streams = streams,
                     ),
                 )
             }
-        }
-    }
-
-    fun playSportsAddonItem(item: SportsAddonItem) {
-        val url = item.directUrl
-        if (url.isNullOrBlank()) {
-            _state.update { it.copy(statusBanner = "No direct stream URL available for this item") }
-            return
-        }
-        _state.update {
-            it.copy(
-                activePlayback = PlaybackRequest(
-                    mediaId = item.id,
-                    mediaType = "sports",
-                    title = item.title,
-                    subtitle = item.addonName,
-                    poster = item.logo ?: item.poster,
-                    url = url,
-                    isLive = !item.isReplay,
-                ),
-            )
         }
     }
 

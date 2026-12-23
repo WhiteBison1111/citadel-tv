@@ -65,7 +65,7 @@ fun SettingsScreen(
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 82.dp, end = 28.dp, top = 24.dp, bottom = 24.dp),
+            .padding(start = 24.dp, end = 28.dp, top = 24.dp, bottom = 24.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(200.dp)) {
             Text("Settings", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
