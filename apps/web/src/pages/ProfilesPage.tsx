@@ -14,6 +14,7 @@ import {
   Shield,
   Smartphone,
   Trash2,
+  Tv,
   Upload,
 } from 'lucide-react';
 import type { ProfileType, UserProfile } from '@normandy/shared';
@@ -27,6 +28,7 @@ import {
 } from '../lib/supabase';
 import { DevicePairModal } from '../components/DevicePairModal';
 import { TvQrLoginModal } from '../components/TvQrLoginModal';
+import { TvLoginApproveModal } from '../components/TvLoginApproveModal';
 import {
   AVATAR_CATALOG,
   ProfileAvatar,
@@ -80,8 +82,9 @@ export const ProfilesPage: React.FC = () => {
   } = useAppStore();
 
   const [supabaseReady, setSupabaseReady] = useState<boolean>(() => isSupabaseReady());
-  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | null>(null);
+  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | 'paste' | null>(null);
   const [showTvQrModal, setShowTvQrModal] = useState(false);
+  const [approveTvOpen, setApproveTvOpen] = useState(false);
 
   useEffect(() => {
     return onSupabaseConfigChange(() => {
@@ -236,22 +239,9 @@ export const ProfilesPage: React.FC = () => {
               <Cloud className="h-4 w-4 text-sky-400" />
               <span>Supabase Cloud Account</span>
             </div>
-            <div className="flex items-center gap-2">
-              {supabaseReady && (
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={() => setPairModalMode('show')}
-                  className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-zinc-200 hover:bg-white/15 hover:text-white"
-                >
-                  <QrCode className="h-3 w-3" />
-                  <span>Pair Device</span>
-                </button>
-              )}
-              <span className="text-[11px] text-zinc-400">
-                {cloudUserEmail ?? (supabaseReady ? 'Signed out' : 'Not paired')}
-              </span>
-            </div>
+            <span className="text-[11px] text-zinc-400">
+              {cloudUserEmail ?? (supabaseReady ? 'Signed out' : 'Not connected')}
+            </span>
           </div>
 
           {cloudUserEmail ? (
@@ -308,38 +298,81 @@ export const ProfilesPage: React.FC = () => {
               {cloudSyncError && (
                 <div className="text-[11px] text-rose-300">{cloudSyncError}</div>
               )}
+
+              {/* Clear role-based device linking actions */}
+              <div className="grid gap-2 pt-2 sm:grid-cols-2">
+                {!isWorkerUnconfigured() && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setApproveTvOpen(true)}
+                    className="flex flex-col items-start gap-0.5 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 text-left transition hover:bg-emerald-500/20"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-200">
+                      <Tv className="h-3.5 w-3.5" />
+                      <span>Approve a TV</span>
+                    </span>
+                    <span className="text-[10px] text-emerald-100/75">
+                      Scan a TV&apos;s QR code &amp; confirm its 6-digit code
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalMode('show')}
+                  className="flex flex-col items-start gap-0.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-left transition hover:bg-white/15"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>Add New Device</span>
+                  </span>
+                  <span className="text-[10px] text-zinc-400">
+                    Show Setup QR or Setup Code for a new phone/TV
+                  </span>
+                </button>
+              </div>
             </div>
           ) : !supabaseReady ? (
             <div className="mt-3 space-y-3 rounded-2xl border border-sky-400/25 bg-sky-500/10 p-3.5 text-xs">
               <div>
-                <div className="font-bold text-white">Connect Cloud Sync</div>
+                <div className="font-bold text-white">Connect This Device</div>
                 <p className="mt-1 text-[11px] leading-relaxed text-sky-100/85">
-                  This build isn&apos;t paired to your personal backend yet. On your PC or Web app,
-                  open <strong>Profiles → Pair Device</strong>, then scan the QR code or paste the
-                  pairing code here.
+                  Choose the option that matches this screen:
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={() => setPairModalMode('scan')}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl accent-bg px-3.5 py-2.5 text-xs font-bold"
-                >
-                  <QrCode className="h-4 w-4" />
-                  <span>Scan QR / Pair Device</span>
-                </button>
+              <div className="space-y-2">
                 {!isWorkerUnconfigured() && (
                   <button
                     type="button"
                     data-focusable="true"
                     onClick={() => setShowTvQrModal(true)}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/25"
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3.5 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30"
                   >
                     <Smartphone className="h-4 w-4" />
-                    <span>Sign in with Phone (QR)</span>
+                    <span>Link This TV with Phone (Show QR)</span>
                   </button>
                 )}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setPairModalMode('scan')}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl accent-bg px-3 py-2 text-[11px] font-bold"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>Scan Setup QR (Phone)</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setPairModalMode('paste')}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-[11px] font-semibold text-white hover:bg-white/20"
+                  >
+                    <Tv className="h-3.5 w-3.5" />
+                    <span>Paste Setup Code (TV)</span>
+                  </button>
+                </div>
               </div>
               {authStatus && <div className="text-[11px] text-emerald-300">{authStatus}</div>}
             </div>
@@ -386,7 +419,7 @@ export const ProfilesPage: React.FC = () => {
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-500/25"
                 >
                   <Smartphone className="h-3.5 w-3.5" />
-                  <span>Sign in with Phone (QR Code)</span>
+                  <span>Link This TV with Phone (Show QR)</span>
                 </button>
               )}
               {authStatus && <div className="text-[11px] text-zinc-300">{authStatus}</div>}
@@ -813,6 +846,13 @@ export const ProfilesPage: React.FC = () => {
             `Signed in${summary.signedInEmail ? ` as ${summary.signedInEmail}` : ''}${extra}!`,
           );
         }}
+      />
+
+      <TvLoginApproveModal
+        open={approveTvOpen}
+        code={null}
+        ephemeralKey={null}
+        onClose={() => setApproveTvOpen(false)}
       />
     </div>
   );

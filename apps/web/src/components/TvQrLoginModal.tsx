@@ -211,7 +211,7 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
             <Smartphone className="h-4 w-4 accent-text" />
-            <span>Sign in with Phone (QR)</span>
+            <span>Link This TV with Your Phone</span>
           </div>
           <button
             type="button"
@@ -233,10 +233,18 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
 
           {phase === 'ready' && (
             <>
-              <p className="text-xs leading-relaxed text-zinc-300">
-                Scan with your phone&apos;s camera to sign in to your account and transfer your
-                synced API keys automatically — zero remote typing.
-              </p>
+              <ol className="mx-auto max-w-xs space-y-1 text-left text-[11px] leading-snug text-zinc-300 list-decimal pl-4">
+                <li>
+                  Scan this QR with your phone&apos;s <strong>camera</strong>{' '}
+                  <span className="text-zinc-400">(or Citadel TV → Approve a TV)</span>.
+                </li>
+                <li>
+                  Confirm the code <strong className="font-mono text-white">{formatCode(code)}</strong> matches on your phone.
+                </li>
+                <li>
+                  Tap <strong>Approve</strong> — your account &amp; API keys connect automatically.
+                </li>
+              </ol>
 
               <div className="mx-auto inline-flex items-center justify-center rounded-2xl bg-white p-3 shadow-xl">
                 {qrDataUrl ? (
@@ -248,7 +256,7 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
 
               <div>
                 <div className="text-[11px] uppercase tracking-wider text-zinc-400">
-                  One-time code
+                  Confirmation Code
                 </div>
                 <div className="mt-1 font-mono text-3xl font-black tracking-[0.2em] text-white">
                   {formatCode(code)}

@@ -73,7 +73,7 @@ export const App: React.FC = () => {
     byok,
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
-  const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [pairModalOpen, setPairModalOpen] = useState<'scan' | 'paste' | null>(null);
   const [tvApproveReq, setTvApproveReq] = useState<{ code: string; key: string } | null>(null);
   const [supabaseRev, setSupabaseRev] = useState(0);
   const [startupUpdate, setStartupUpdate] = useState<AppUpdateCheckResult | null>(null);
@@ -342,20 +342,28 @@ export const App: React.FC = () => {
           <div className="mx-auto max-w-4xl px-4 pt-16 md:pl-[92px] md:pt-14">
             <div className="tv-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 shadow-lg">
               <div className="min-w-[200px] flex-1">
-                <div className="font-bold text-white">Backend not paired yet</div>
+                <div className="font-bold text-white">Connect This Device</div>
                 <div className="mt-0.5 text-[11px] text-amber-100/85">
-                  Scan your Pairing QR from PC/Web to enable WeTube, Sports, Live TV, Cloud Sync &amp; Updates.
+                  On your PC/Web app, open <strong>Profiles → Add New Device</strong>, then scan the Setup QR (phone) or paste the Setup Code (TV).
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   data-focusable="true"
-                  onClick={() => setPairModalOpen(true)}
+                  onClick={() => setPairModalOpen('scan')}
                   className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 font-bold text-black hover:bg-zinc-200"
                 >
                   <QrCode className="h-3.5 w-3.5" />
-                  <span>Scan QR / Pair Device</span>
+                  <span>Scan Setup QR (Phone)</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalOpen('paste')}
+                  className="rounded-full border border-white/25 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20"
+                >
+                  Paste Setup Code (TV)
                 </button>
                 <button
                   type="button"
@@ -368,7 +376,7 @@ export const App: React.FC = () => {
                     }
                     setActiveTab('settings');
                   }}
-                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20"
+                  className="rounded-full border border-white/20 bg-white/5 px-3 py-1.5 font-semibold text-zinc-200 hover:bg-white/15"
                 >
                   Settings
                 </button>
@@ -622,13 +630,14 @@ export const App: React.FC = () => {
       )}
       {/* Device Pairing Modal (opened from unpaired backend banner) */}
       <DevicePairModal
-        open={pairModalOpen}
-        initialMode="scan"
-        onClose={() => setPairModalOpen(false)}
+        open={pairModalOpen !== null}
+        initialMode={pairModalOpen ?? 'scan'}
+        onClose={() => setPairModalOpen(null)}
       />
 
       {/* Phone Approval Modal for Android TV / Mobile QR Sign-In */}
       <TvLoginApproveModal
+        open={Boolean(tvApproveReq)}
         code={tvApproveReq?.code ?? null}
         ephemeralKey={tvApproveReq?.key ?? null}
         onClose={() => {

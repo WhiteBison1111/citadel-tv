@@ -25,6 +25,7 @@ import {
   Subtitles,
   Trash2,
   Trophy,
+  Tv,
   Unlock,
   Upload,
   X,
@@ -72,6 +73,7 @@ import {
   fetchRecommendedSportsAddons,
   getDesktopBridgeInfo,
   importFromStremioAccount,
+  isWorkerUnconfigured,
   parseM3uPlaylistWithMeta,
   testTmdbByokKey,
   testTransmuxServer,
@@ -95,6 +97,7 @@ import {
   onSupabaseConfigChange,
 } from '../lib/supabase';
 import { DevicePairModal } from '../components/DevicePairModal';
+import { TvLoginApproveModal } from '../components/TvLoginApproveModal';
 import { getDeviceLocale } from '../lib/playerBridge';
 import {
   findInstalledSportsPreset,
@@ -258,7 +261,8 @@ export const SettingsPage: React.FC = () => {
   const [runtimeSupaUrl, setRuntimeSupaUrl] = useState(() => getActiveSupabaseConfig().url);
   const [runtimeSupaKey, setRuntimeSupaKey] = useState(() => getActiveSupabaseConfig().anonKey);
   const [supaConfigMsg, setSupaConfigMsg] = useState<string | null>(null);
-  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | null>(null);
+  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | 'paste' | null>(null);
+  const [approveTvOpen, setApproveTvOpen] = useState(false);
   const [apkQrDataUrl, setApkQrDataUrl] = useState<string>('');
 
   const LATEST_APK_URL =
@@ -4569,16 +4573,15 @@ export const SettingsPage: React.FC = () => {
               )}
             </div>
 
-            {/* Cloud Sync (Supabase) & QR Device Pairing */}
+            {/* Cloud Sync (Supabase) & Device Linking */}
             <div className="rounded-2xl border border-sky-500/25 bg-sky-500/5 p-4 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-white">
-                    Cloud Sync (Supabase) &amp; QR Device Pairing
+                    Cloud Sync (Supabase) &amp; Device Linking
                   </h2>
                   <p className="text-xs text-zinc-400">
-                    Connect phones, tablets, or Android TVs by scanning a QR code — or configure
-                    Supabase at runtime on unpaired public APK builds.
+                    Pick the option that matches what you&apos;re trying to do right now:
                   </p>
                 </div>
                 <span
@@ -4596,24 +4599,50 @@ export const SettingsPage: React.FC = () => {
                 </span>
               </div>
 
-              <div className="flex flex-wrap gap-2">
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                {cloudUserId && !isWorkerUnconfigured() && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setApproveTvOpen(true)}
+                    className="flex flex-col items-start gap-1 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-3 text-left transition hover:bg-emerald-500/20"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-200">
+                      <Tv className="h-3.5 w-3.5" />
+                      <span>Approve a TV</span>
+                    </span>
+                    <span className="text-[10px] leading-snug text-emerald-100/80">
+                      Scan a QR shown on your TV, confirm the 6-digit code, and sign it in.
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-focusable="true"
                   onClick={() => setPairModalMode('show')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black hover:bg-zinc-200"
+                  className="flex flex-col items-start gap-1 rounded-xl border border-white/20 bg-white/10 p-3 text-left transition hover:bg-white/20"
                 >
-                  <QrCode className="h-3.5 w-3.5" />
-                  <span>Pair Another Device (QR)</span>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>Add New Device</span>
+                  </span>
+                  <span className="text-[10px] leading-snug text-zinc-300">
+                    Show a Setup QR (for a new phone) or copy a Setup Code (for a new TV).
+                  </span>
                 </button>
                 <button
                   type="button"
                   data-focusable="true"
                   onClick={() => setPairModalMode('scan')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+                  className="flex flex-col items-start gap-1 rounded-xl border border-white/15 bg-black/40 p-3 text-left transition hover:bg-white/10"
                 >
-                  <QrCode className="h-3.5 w-3.5" />
-                  <span>Scan / Paste Pair Code</span>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>Connect This Device</span>
+                  </span>
+                  <span className="text-[10px] leading-snug text-zinc-400">
+                    Scan a Setup QR or paste a Setup Code from your PC/phone.
+                  </span>
                 </button>
               </div>
 
@@ -5163,7 +5192,7 @@ export const SettingsPage: React.FC = () => {
                       className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-4 py-1.5 font-semibold text-white hover:bg-white/20"
                     >
                       <QrCode className="h-3.5 w-3.5" />
-                      <span>Show Pairing QR</span>
+                      <span>Show Setup QR for New Device</span>
                     </button>
                   </div>
                 </div>
@@ -5215,6 +5244,13 @@ export const SettingsPage: React.FC = () => {
         onPaired={() => {
           setSupaConfigMsg('Paired! Cloud Sync & Worker backend updated.');
         }}
+      />
+
+      <TvLoginApproveModal
+        open={approveTvOpen}
+        code={null}
+        ephemeralKey={null}
+        onClose={() => setApproveTvOpen(false)}
       />
     </div>
   );

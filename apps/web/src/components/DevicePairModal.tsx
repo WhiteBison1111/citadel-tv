@@ -35,7 +35,7 @@ import { useAppStore } from '../store/useAppStore';
 
 interface DevicePairModalProps {
   open: boolean;
-  initialMode?: 'show' | 'scan';
+  initialMode?: 'show' | 'scan' | 'paste';
   onClose: () => void;
   onPaired?: (payload: DevicePairingPayload) => void;
 }
@@ -56,7 +56,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
   onPaired,
 }) => {
   const { byok, setByok, cloudUserId, cloudUserEmail } = useAppStore();
-  const [mode, setMode] = useState<'show' | 'scan'>(initialMode);
+  const [mode, setMode] = useState<'show' | 'scan'>(initialMode === 'show' ? 'show' : 'scan');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [pairCode, setPairCode] = useState<string>('');
   const [qrBusy, setQrBusy] = useState(false);
@@ -75,6 +75,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pasteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const supaCfg = useMemo(() => (open ? getActiveSupabaseConfig() : { url: '', anonKey: '', source: 'none' as const }), [open]);
 
@@ -132,8 +133,11 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
       setCopied(false);
       return;
     }
-    setMode(initialMode);
+    setMode(initialMode === 'show' ? 'show' : 'scan');
     setIncludeAuthAndKeys(Boolean(cloudUserId));
+    if (initialMode === 'paste') {
+      window.setTimeout(() => pasteInputRef.current?.focus(), 60);
+    }
   }, [open, initialMode, cloudUserId]);
 
   useEffect(() => {
@@ -420,7 +424,9 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2">
             <QrCode className="h-5 w-5 accent-text" />
-            <h2 className="text-base font-bold text-white">Pair Device</h2>
+            <h2 className="text-base font-bold text-white">
+              {mode === 'show' ? 'Add a New Phone, Tablet, or TV' : 'Connect This Device'}
+            </h2>
           </div>
           <button
             type="button"
@@ -446,7 +452,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
             }`}
           >
             <Camera className="h-3.5 w-3.5" />
-            <span>Scan / Enter Code</span>
+            <span>Connect This Device</span>
           </button>
           <button
             type="button"
@@ -460,7 +466,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
             }`}
           >
             <Smartphone className="h-3.5 w-3.5" />
-            <span>Show QR Code</span>
+            <span>Add Another Device</span>
           </button>
         </div>
 
@@ -475,10 +481,9 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
             ) : (
               <div className="space-y-4 text-center">
                 <p className="text-zinc-300">
-                  Scan this QR code from Citadel TV on your Android phone, tablet, or secondary device
-                  to connect Cloud Sync &amp; your Worker backend
-                  {includeAuthAndKeys && canIncludeAuth ? ', sign in, and transfer your API keys' : ''}{' '}
-                  all in one scan.
+                  Use this on your <strong>PC or already-connected phone</strong> to set up a{' '}
+                  <strong>new</strong> phone/tablet (scan this QR) or a new Android TV (copy the
+                  Setup Code below).
                 </p>
 
                 {canIncludeAuth && (
@@ -546,7 +551,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 font-semibold text-white hover:bg-white/20 disabled:opacity-50"
                   >
                     {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copied ? 'Copied Pairing Code' : 'Copy Pairing Code (for Android TV)'}</span>
+                    <span>{copied ? 'Copied Setup Code' : 'Copy Setup Code (for Android TV)'}</span>
                   </button>
                   {includeAuthAndKeys && canIncludeAuth && (
                     <button
@@ -560,46 +565,60 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                     </button>
                   )}
                 </div>
+                <p className="text-[10px] text-zinc-400">
+                  Already seeing a QR code on your TV screen? Close this and tap{' '}
+                  <strong className="text-zinc-200">Approve a TV</strong> instead.
+                </p>
               </div>
             )
           ) : (
             <div className="space-y-4">
+              <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-[11px] text-zinc-300">
+                Use this on a <strong>new</strong> device. On your already-connected PC or phone,
+                open <strong>Profiles → Add New Device</strong> to show the Setup QR or Setup Code.
+              </p>
+
               {/* Camera Scanner */}
-              <div className="overflow-hidden rounded-2xl border border-white/10 bg-black/70">
-                <div className="relative flex aspect-video items-center justify-center">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`}
-                  />
-                  <canvas ref={canvasRef} className="hidden" />
-                  {cameraActive && (
-                    <div className="pointer-events-none absolute inset-6 rounded-2xl border-2 border-emerald-400/70 shadow-[0_0_0_999px_rgba(0,0,0,0.35)]" />
-                  )}
-                  {!cameraActive && (
-                    <div className="flex flex-col items-center gap-2.5 px-4 text-center">
-                      {cameraBusy ? (
-                        <Loader2 className="h-6 w-6 animate-spin text-zinc-300" />
-                      ) : (
-                        <Camera className="h-8 w-8 text-zinc-500" />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void startCamera()}
-                        disabled={cameraBusy}
-                        className="rounded-full accent-bg px-4 py-2 font-bold disabled:opacity-60"
-                      >
-                        {cameraBusy ? 'Opening Camera...' : 'Start Camera Scanner'}
-                      </button>
-                    </div>
-                  )}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-zinc-200">
+                  Phone / Tablet (with camera)
+                </div>
+                <div className="overflow-hidden rounded-2xl border border-white/10 bg-black/70">
+                  <div className="relative flex aspect-video items-center justify-center">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`}
+                    />
+                    <canvas ref={canvasRef} className="hidden" />
+                    {cameraActive && (
+                      <div className="pointer-events-none absolute inset-6 rounded-2xl border-2 border-emerald-400/70 shadow-[0_0_0_999px_rgba(0,0,0,0.35)]" />
+                    )}
+                    {!cameraActive && (
+                      <div className="flex flex-col items-center gap-2.5 px-4 text-center">
+                        {cameraBusy ? (
+                          <Loader2 className="h-6 w-6 animate-spin text-zinc-300" />
+                        ) : (
+                          <Camera className="h-8 w-8 text-zinc-500" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void startCamera()}
+                          disabled={cameraBusy}
+                          className="rounded-full accent-bg px-4 py-2 font-bold disabled:opacity-60"
+                        >
+                          {cameraBusy ? 'Opening Camera...' : 'Start Camera Scanner'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
               {/* QR Image Upload Fallback */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
-                <span className="text-zinc-300">Have a screenshot of the QR code?</span>
+                <span className="text-zinc-300">Have a screenshot of the Setup QR?</span>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -617,16 +636,17 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20"
                 >
                   <ImageUp className="h-3.5 w-3.5" />
-                  <span>Scan from Image</span>
+                  <span>Scan from Screenshot</span>
                 </button>
               </div>
 
               {/* Manual Paste Fallback (Android TV / Remote App) */}
               <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3">
                 <label className="block font-semibold text-zinc-200">
-                  Paste Pairing Code (ideal for Android TV)
+                  Android TV / No Camera — Paste Setup Code
                 </label>
                 <textarea
+                  ref={pasteInputRef}
                   rows={3}
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
@@ -639,7 +659,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                   onClick={() => applyPairingRaw(manualCode)}
                   className="w-full rounded-xl bg-white py-2 font-bold text-black hover:bg-zinc-200 disabled:opacity-40"
                 >
-                  Apply Pairing Code
+                  Connect This Device
                 </button>
               </div>
             </div>
