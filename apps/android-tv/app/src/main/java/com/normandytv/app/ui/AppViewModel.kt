@@ -662,7 +662,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(statusBanner = "Loading video...") }
             val res = workerApi.fetchWeTubeStream(v.videoId)
             val url = res?.hlsUrl ?: res?.streams?.firstOrNull { !it.url.isNullOrBlank() }?.url
-            if (url.isNullOrBlank()) {
+            if (res == null || url.isNullOrBlank()) {
                 _state.update { it.copy(statusBanner = "Could not resolve direct stream for this video") }
                 return@launch
             }
