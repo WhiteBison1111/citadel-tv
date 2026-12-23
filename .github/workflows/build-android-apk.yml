@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'apps/android-tv/**'
       - 'apps/web/**'
       - 'packages/shared/**'
       - '.github/workflows/build-android-apk.yml'
@@ -31,21 +32,60 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
-      - name: Build shared package
-        run: npm run build --workspace=@normandy/shared
+      - name: Compute Version
+        run: |
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+          VERSION_NAME="2.1.${{ github.run_number }}"
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
 
-      - name: Prepare Android project & signing
-        working-directory: apps/web
+      - name: Build Native Android TV APK (Kotlin + Jetpack Compose)
+        working-directory: apps/android-tv
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
-          # Build initial web assets so `npx cap add android` succeeds cleanly.
-          VITE_APP_VARIANT=tv npm run build --workspace=@normandy/web
+          trap 'rm -f app/citadel-release.p12' EXIT
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > app/citadel-release.p12
+            KEY_ALIAS=$(keytool -list -keystore app/citadel-release.p12 -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+            if [ -z "$KEY_ALIAS" ]; then
+              echo "ERROR: Could not detect PrivateKeyEntry alias inside citadel-release.p12"
+              exit 1
+            fi
+            export ANDROID_KEY_ALIAS="$KEY_ALIAS"
+            echo "Building signed Native Android TV Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            gradle assembleRelease -PversionCode="${VERSION_CODE}" -PversionName="${VERSION_NAME}" --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
+          else
+            echo "Building Native Android TV Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            gradle assembleDebug -PversionCode="${VERSION_CODE}" -PversionName="${VERSION_NAME}" --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
+          fi
+
+      - name: Install JS dependencies & build shared package
+        run: |
+          npm ci
+          npm run build --workspace=@normandy/shared
+
+      - name: Build Android Mobile APK (Capacitor Touch-First)
+        working-directory: apps/web
+        env:
+          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          trap 'rm -f android/app/citadel-release.p12' EXIT
+          VITE_APP_VARIANT=mobile npm run build --workspace=@normandy/web
 
           if [ ! -d "android" ]; then
             npx cap add android
@@ -77,16 +117,13 @@ jobs:
             grep -q "coreLibraryDesugaringEnabled" android/app/build.gradle || printf '\nandroid {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }\n}\n' >> android/app/build.gradle
           fi
 
+          cp android-native/AndroidManifest.mobile.xml android/app/src/main/AndroidManifest.xml
+          npx cap sync android
           chmod +x android/gradlew
-          VERSION_CODE=$((100 + ${{ github.run_number }}))
-          VERSION_NAME="2.1.${{ github.run_number }}"
-          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
           sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" android/app/build.gradle
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ]; then
-            echo "USE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > android/app/citadel-release.p12
             KEY_ALIAS=$(keytool -list -keystore android/app/citadel-release.p12 -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
             if [ -z "$KEY_ALIAS" ]; then
@@ -112,56 +149,16 @@ jobs:
           }
           EOF
             grep -q "signing.gradle" android/app/build.gradle || echo "apply from: 'signing.gradle'" >> android/app/build.gradle
+            (cd android && ./gradlew assembleRelease --no-daemon)
+            cp android/app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-mobile.apk"
           else
-            echo "USE_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
+            (cd android && ./gradlew assembleDebug --no-daemon)
+            cp android/app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-mobile.apk"
           fi
 
-      - name: Build Android TV APK (Remote-First)
-        env:
-          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL }}
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
-          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-        run: |
-          # TV bundle already built in Prepare step; copy TV manifest & sync.
-          cp apps/web/android-native/AndroidManifest.tv.xml apps/web/android/app/src/main/AndroidManifest.xml
-          (cd apps/web && npx cap sync android)
-          if [ "$USE_RELEASE_SIGNING" = "true" ]; then
-            echo "Building signed Android TV Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            (cd apps/web/android && ./gradlew assembleRelease --no-daemon)
-            cp apps/web/android/app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
-          else
-            echo "Building Android TV Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            (cd apps/web/android && ./gradlew assembleDebug --no-daemon)
-            cp apps/web/android/app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
-          fi
-
-      - name: Build Android Mobile APK (Touch-First)
-        env:
-          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL }}
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
-          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-        run: |
-          trap 'rm -f apps/web/android/app/citadel-release.p12' EXIT
-          VITE_APP_VARIANT=mobile npm run build --workspace=@normandy/web
-          cp apps/web/android-native/AndroidManifest.mobile.xml apps/web/android/app/src/main/AndroidManifest.xml
-          (cd apps/web && npx cap sync android)
-          if [ "$USE_RELEASE_SIGNING" = "true" ]; then
-            echo "Building signed Android Mobile Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            (cd apps/web/android && ./gradlew assembleRelease --no-daemon)
-            cp apps/web/android/app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-mobile.apk"
-          else
-            echo "Building Android Mobile Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            (cd apps/web/android && ./gradlew assembleDebug --no-daemon)
-            cp apps/web/android/app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-mobile.apk"
-          fi
-
-      - name: Cleanup keystore file
+      - name: Cleanup keystore files
         if: always()
-        run: rm -f apps/web/android/app/citadel-release.p12
+        run: rm -f apps/android-tv/app/citadel-release.p12 apps/web/android/app/citadel-release.p12
 
       - name: Generate release metadata JSON files
         run: |
@@ -213,6 +210,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ! gh release view latest >/dev/null 2>&1; then
-            gh release create latest --title "Citadel TV Latest Builds" --notes "Automated rolling builds for Citadel TV Android TV APK, Android Mobile APK, and Windows Rust Desktop App (used by in-app self-updaters)." --latest
+            gh release create latest --title "Citadel TV Latest Builds" --notes "Automated rolling builds for Citadel TV Native Android TV APK, Android Mobile APK, and Windows Rust Desktop App (used by in-app self-updaters)." --latest
           fi
           gh release upload latest CitadelTV-android-tv.apk CitadelTV-android-mobile.apk android-tv-release.json android-mobile-release.json android-release.json --clobber

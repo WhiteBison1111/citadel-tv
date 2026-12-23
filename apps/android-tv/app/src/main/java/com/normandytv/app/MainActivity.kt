@@ -1,0 +1,253 @@
+package com.normandytv.app
+
+import android.graphics.Bitmap
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.normandytv.app.player.CitadelPlayerScreen
+import com.normandytv.app.ui.AppTab
+import com.normandytv.app.ui.AppViewModel
+import com.normandytv.app.ui.components.NavRail
+import com.normandytv.app.ui.screens.ActorDetailScreen
+import com.normandytv.app.ui.screens.HomeScreen
+import com.normandytv.app.ui.screens.LiveTvScreen
+import com.normandytv.app.ui.screens.ProfilesScreen
+import com.normandytv.app.ui.screens.SearchScreen
+import com.normandytv.app.ui.screens.SettingsScreen
+import com.normandytv.app.ui.screens.SportsScreen
+import com.normandytv.app.ui.screens.TitleDetailScreen
+import com.normandytv.app.ui.screens.TvQrSetupDialog
+import com.normandytv.app.ui.screens.WatchlistScreen
+import com.normandytv.app.ui.screens.WeTubeScreen
+import com.normandytv.app.ui.theme.CitadelColors
+import com.normandytv.app.ui.theme.CitadelTvTheme
+import com.normandytv.app.ui.theme.accentColorFor
+import kotlinx.coroutines.delay
+
+class MainActivity : ComponentActivity() {
+    private val vm: AppViewModel by viewModels()
+    private var lastBackMs = 0L
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // Configure fast TV-friendly Coil cache (RGB_565 cuts GPU texture RAM in half).
+        Coil.setImageLoader(
+            ImageLoader.Builder(this)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .memoryCache {
+                    MemoryCache.Builder(this).maxSizePercent(0.25).build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(cacheDir.resolve("coil_images"))
+                        .maxSizeBytes(128L * 1024L * 1024L)
+                        .build()
+                }
+                .crossfade(false)
+                .build(),
+        )
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (vm.handleBack()) {
+                        lastBackMs = 0L
+                        return
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackMs < 2000L) {
+                        finish()
+                    } else {
+                        lastBackMs = now
+                        Toast.makeText(this@MainActivity, "Press Back again to exit Citadel TV", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+        )
+
+        setContent {
+            val state by vm.state.collectAsState()
+            val accent = accentColorFor(state.appearance.accentTheme)
+
+            LaunchedEffect(state.statusBanner) {
+                if (state.statusBanner != null) {
+                    delay(3200L)
+                    vm.clearBanner()
+                }
+            }
+
+            CitadelTvTheme(state.appearance.accentTheme) {
+                Box(Modifier.fillMaxSize().background(CitadelColors.Background)) {
+                    val activePlayback = state.activePlayback
+                    if (activePlayback != null) {
+                        CitadelPlayerScreen(
+                            request = activePlayback,
+                            preferredAudioLang = state.appearance.preferredAudioLang,
+                            preferredSubLang = state.appearance.preferredSubLang,
+                            accentColor = accent,
+                            onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },
+                            onSwitchSource = { stream ->
+                                state.selectedTitle?.let { t ->
+                                    vm.playMedia(t, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, 0, stream)
+                                }
+                            },
+                            onClose = { vm.handleBack() },
+                        )
+                    } else {
+                        when {
+                            state.selectedActor != null -> ActorDetailScreen(
+                                state = state,
+                                accentColor = accent,
+                                onBack = { vm.handleBack() },
+                                onOpenTitle = { vm.openTitleDetail(it) },
+                            )
+                            state.selectedTitle != null -> TitleDetailScreen(
+                                state = state,
+                                accentColor = accent,
+                                onBack = { vm.handleBack() },
+                                onPlay = { item, s, e, epTitle, stream -> vm.playMedia(item, s, e, epTitle, 0, stream) },
+                                onToggleWatchlist = { vm.toggleWatchlist(it) },
+                                onSelectSeason = { id, s -> vm.loadSeason(id, s) },
+                                onOpenActor = { vm.openActor(it) },
+                                onOpenTitle = { vm.openTitleDetail(it) },
+                            )
+                            else -> when (state.activeTab) {
+                                AppTab.HOME -> HomeScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onOpenDetail = { vm.openTitleDetail(it) },
+                                    onPlay = { vm.playMedia(it) },
+                                    onToggleWatchlist = { vm.toggleWatchlist(it) },
+                                    onPlayHistory = { vm.playContinueWatching(it) },
+                                    onOpenCwMenu = { vm.openCwMenu(it) },
+                                    onDismissCwMenu = { vm.openCwMenu(null) },
+                                    onRemoveCw = { vm.removeWatchHistory(it) },
+                                    onClearAllCw = { vm.clearAllWatchHistory() },
+                                    onSelectGenre = { vm.selectGenre(it) },
+                                    onOpenQrSetup = { vm.openQrDialog(true) },
+                                )
+                                AppTab.SEARCH -> SearchScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onQueryChange = { vm.runSearch(it) },
+                                    onOpenDetail = { vm.openTitleDetail(it) },
+                                )
+                                AppTab.WATCHLIST -> WatchlistScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onOpenDetail = { vm.openTitleDetail(it) },
+                                )
+                                AppTab.LIVE_TV -> LiveTvScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onRefresh = { vm.refreshLiveTv() },
+                                    onTogglePreset = { vm.toggleLivePreset(it) },
+                                    onPlayChannel = { vm.playLiveChannel(it) },
+                                )
+                                AppTab.SPORTS -> SportsScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onSelectLeague = { vm.refreshSports(it) },
+                                    onPlayEvent = { vm.playSportsEvent(it) },
+                                    onPlayAddonItem = { vm.playSportsAddonItem(it) },
+                                )
+                                AppTab.WETUBE -> WeTubeScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onRefresh = { cat, q -> vm.refreshWeTube(cat, q) },
+                                    onToggleKids = {
+                                        vm.updateAppearance { it.copy(wetubeKidsMode = !it.wetubeKidsMode) }
+                                        vm.refreshWeTube(state.wetubeCategory, null)
+                                    },
+                                    onPlayVideo = { vm.playWeTubeVideo(it) },
+                                )
+                                AppTab.PROFILES -> ProfilesScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onSelectProfile = { vm.selectProfile(it) },
+                                    onOpenQrSetup = { vm.openQrDialog(true) },
+                                    onSyncNow = { vm.syncFromCloud() },
+                                    onSignOut = { vm.signOutCloud() },
+                                )
+                                AppTab.SETTINGS -> SettingsScreen(
+                                    state = state,
+                                    accentColor = accent,
+                                    onUpdateAppearance = { vm.updateAppearance(it) },
+                                    onToggleAddon = { vm.toggleAddon(it) },
+                                    onOpenQrSetup = { vm.openQrDialog(true) },
+                                    onCheckUpdates = { vm.checkForUpdates(silent = false) },
+                                    onInstallUpdate = { vm.installLatestUpdate() },
+                                )
+                            }
+                        }
+
+                        NavRail(
+                            activeTab = state.activeTab,
+                            profileName = state.activeProfile.name,
+                            accentColor = accent,
+                            onSelect = { vm.setTab(it) },
+                            modifier = Modifier.align(Alignment.CenterStart),
+                        )
+                    }
+
+                    if (state.showQrDialog) {
+                        TvQrSetupDialog(
+                            state = state,
+                            vm = vm,
+                            accentColor = accent,
+                            onClose = { vm.openQrDialog(false) },
+                        )
+                    }
+
+                    state.statusBanner?.let { msg ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 26.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xF018181E))
+                                .border(1.dp, CitadelColors.Border, RoundedCornerShape(50))
+                                .padding(horizontal = 20.dp, vertical = 9.dp),
+                        ) {
+                            Text(msg, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

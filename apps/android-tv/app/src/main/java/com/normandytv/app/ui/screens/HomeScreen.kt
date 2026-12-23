@@ -1,0 +1,523 @@
+package com.normandytv.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.normandytv.app.data.MediaItem
+import com.normandytv.app.data.WatchHistoryEntry
+import com.normandytv.app.ui.AppUiState
+import com.normandytv.app.ui.theme.CitadelColors
+import com.normandytv.app.ui.theme.TvFocusableCard
+import com.normandytv.app.ui.theme.TvPillButton
+import com.normandytv.app.ui.theme.TvPosterCard
+import com.normandytv.app.ui.theme.TvSectionHeader
+import kotlinx.coroutines.delay
+
+private val GENRE_PILLS = listOf(
+    "all" to "All Catalogs",
+    "action" to "Action",
+    "comedy" to "Comedy",
+    "drama" to "Drama",
+    "scifi" to "Sci-Fi & Fantasy",
+    "thriller" to "Thriller",
+    "crime" to "Crime",
+    "documentary" to "Documentary",
+    "animation" to "Animation",
+    "family" to "Family",
+    "adventure" to "Adventure",
+)
+
+@Composable
+fun HomeScreen(
+    state: AppUiState,
+    accentColor: Color,
+    onOpenDetail: (MediaItem) -> Unit,
+    onPlay: (MediaItem) -> Unit,
+    onToggleWatchlist: (MediaItem) -> Unit,
+    onPlayHistory: (WatchHistoryEntry) -> Unit,
+    onOpenCwMenu: (WatchHistoryEntry) -> Unit,
+    onDismissCwMenu: () -> Unit,
+    onRemoveCw: (WatchHistoryEntry) -> Unit,
+    onClearAllCw: () -> Unit,
+    onSelectGenre: (String) -> Unit,
+    onOpenQrSetup: () -> Unit,
+) {
+    val posterWidth = remember(state.appearance.cardScale) {
+        when (state.appearance.cardScale) {
+            "xs" -> 112.dp
+            "sm" -> 126.dp
+            "lg" -> 164.dp
+            "xl" -> 186.dp
+            else -> 142.dp
+        }
+    }
+    val cwWidth = remember(state.appearance.cardScale) {
+        when (state.appearance.cardScale) {
+            "xs" -> 160.dp
+            "sm" -> 182.dp
+            "lg" -> 236.dp
+            "xl" -> 264.dp
+            else -> 208.dp
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (!state.workerConfigured) {
+                item(key = "unpaired_banner") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 82.dp, end = 28.dp, top = 28.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF1F1912))
+                                .border(1.dp, Color(0x88FBBF24), RoundedCornerShape(18.dp))
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Welcome to Citadel TV", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    "Link this TV in seconds with zero typing using your phone's camera.",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            TvPillButton(
+                                label = "Link TV with Phone (Show QR)",
+                                icon = Icons.Rounded.QrCode2,
+                                selected = true,
+                                accentColor = CitadelColors.Emerald,
+                                onClick = onOpenQrSetup,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.activeGenre == "all" && state.heroItems.isNotEmpty()) {
+                item(key = "hero") {
+                    IsolatedHeroBanner(
+                        items = state.heroItems,
+                        watchlistIds = remember(state.watchlist) { state.watchlist.map { it.id }.toSet() },
+                        accentColor = accentColor,
+                        onOpenDetail = onOpenDetail,
+                        onPlay = onPlay,
+                        onToggleWatchlist = onToggleWatchlist,
+                    )
+                }
+            } else if (!state.workerConfigured) {
+                item(key = "top_spacer") { Spacer(Modifier.height(8.dp)) }
+            }
+
+            if (state.activeGenre == "all" && state.watchHistory.isNotEmpty()) {
+                item(key = "continue_watching") {
+                    Column(Modifier.padding(start = 82.dp)) {
+                        Box(Modifier.padding(end = 28.dp)) {
+                            TvSectionHeader(
+                                title = "Continue Watching",
+                                badge = "Hold OK to clear",
+                            )
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(
+                                state.watchHistory,
+                                key = { "${it.mediaId}-${it.season ?: 0}-${it.episode ?: 0}" },
+                            ) { entry ->
+                                val pct = if (entry.durationSec > 0) {
+                                    (entry.positionSec.toFloat() / entry.durationSec.toFloat()).coerceIn(0f, 1f)
+                                } else 0.15f
+                                TvFocusableCard(
+                                    accentColor = accentColor,
+                                    modifier = Modifier.width(cwWidth),
+                                    onClick = { onPlayHistory(entry) },
+                                    onLongClick = { onOpenCwMenu(entry) },
+                                ) {
+                                    Column {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(16f / 9f)
+                                                .background(Color(0xFF1A1A22)),
+                                        ) {
+                                            val thumb = entry.backdrop ?: entry.poster
+                                            if (!thumb.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = thumb,
+                                                    contentDescription = entry.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))),
+                                            )
+                                            if (entry.season != null && entry.episode != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(6.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(Color(0xCC000000))
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                ) {
+                                                    Text(
+                                                        "S${"%02d".format(entry.season)}E${"%02d".format(entry.episode)}",
+                                                        color = Color.White,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accentColor),
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, null, tint = Color(0xFF09090B), modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        Column(Modifier.padding(8.dp)) {
+                                            Text(entry.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Spacer(Modifier.height(4.dp))
+                                            LinearProgressIndicator(
+                                                progress = { pct },
+                                                color = accentColor,
+                                                trackColor = Color(0xFF27272A),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(3.dp)
+                                                    .clip(CircleShape),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Genre / Category Pills
+            item(key = "genres") {
+                LazyRow(
+                    contentPadding = PaddingValues(start = 82.dp, end = 28.dp, top = 6.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(GENRE_PILLS, key = { it.first }) { (id, label) ->
+                        TvPillButton(
+                            label = label,
+                            selected = state.activeGenre == id,
+                            accentColor = accentColor,
+                            onClick = { onSelectGenre(id) },
+                        )
+                    }
+                }
+            }
+
+            if (state.activeGenre != "all") {
+                item(key = "discover_header") {
+                    Box(Modifier.padding(start = 82.dp, end = 28.dp)) {
+                        TvSectionHeader(
+                            title = GENRE_PILLS.firstOrNull { it.first == state.activeGenre }?.second ?: state.activeGenre,
+                            badge = "Discover",
+                        )
+                    }
+                }
+                if (state.discoverLoading) {
+                    item(key = "discover_loading") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = accentColor)
+                        }
+                    }
+                } else {
+                    items(state.discoverItems.chunked(6)) { rowItems ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(start = 82.dp, end = 28.dp),
+                        ) {
+                            rowItems.forEach { item ->
+                                TvPosterCard(
+                                    item = item,
+                                    width = posterWidth,
+                                    accentColor = accentColor,
+                                    onClick = { onOpenDetail(item) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (state.homeLoading && state.homeShelves.isEmpty()) {
+                    item(key = "home_loading") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = accentColor)
+                        }
+                    }
+                }
+                items(state.homeShelves, key = { it.key }) { shelf ->
+                    Column(Modifier.padding(start = 82.dp)) {
+                        Box(Modifier.padding(end = 28.dp)) {
+                            TvSectionHeader(
+                                title = shelf.title,
+                                badge = shelf.badge,
+                                trailing = "${shelf.items.size} titles",
+                            )
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(shelf.items, key = { "${shelf.key}-${it.id}" }) { item ->
+                                TvPosterCard(
+                                    item = item,
+                                    width = posterWidth,
+                                    accentColor = accentColor,
+                                    onClick = { onOpenDetail(item) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Long-press OK modal for Continue Watching
+        state.cwMenuEntry?.let { entry ->
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC000000)),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .width(380.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF121218))
+                        .border(1.dp, CitadelColors.Border, RoundedCornerShape(22.dp))
+                        .padding(22.dp),
+                ) {
+                    Text(entry.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TvPillButton(
+                        label = "Resume Playback",
+                        icon = Icons.Rounded.PlayArrow,
+                        selected = true,
+                        accentColor = accentColor,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            onDismissCwMenu()
+                            onPlayHistory(entry)
+                        },
+                    )
+                    TvPillButton(
+                        label = "Title Details",
+                        icon = Icons.Rounded.Info,
+                        accentColor = accentColor,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            onDismissCwMenu()
+                            onOpenDetail(MediaItem(id = entry.mediaId, type = entry.mediaType, name = entry.title, poster = entry.poster, background = entry.backdrop))
+                        },
+                    )
+                    TvPillButton(
+                        label = "Remove from Watch History",
+                        icon = Icons.Rounded.Delete,
+                        accentColor = CitadelColors.Rose,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onRemoveCw(entry) },
+                    )
+                    TvPillButton(
+                        label = "Clear All Continue Watching",
+                        icon = Icons.Rounded.Delete,
+                        accentColor = CitadelColors.Rose,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onClearAllCw,
+                    )
+                    TvPillButton(
+                        label = "Cancel",
+                        accentColor = accentColor,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDismissCwMenu,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Isolated Hero Banner owning its own cycle timer so Home shelves never recompose. */
+@Composable
+private fun IsolatedHeroBanner(
+    items: List<MediaItem>,
+    watchlistIds: Set<String>,
+    accentColor: Color,
+    onOpenDetail: (MediaItem) -> Unit,
+    onPlay: (MediaItem) -> Unit,
+    onToggleWatchlist: (MediaItem) -> Unit,
+) {
+    var index by remember { mutableIntStateOf(0) }
+    LaunchedEffect(items.size) {
+        if (items.size <= 1) return@LaunchedEffect
+        while (true) {
+            delay(8500L)
+            index = (index + 1) % items.size
+        }
+    }
+    val item = items.getOrNull(index % items.size.coerceAtLeast(1)) ?: return
+    val saved = item.id in watchlistIds
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(275.dp)
+            .background(CitadelColors.Background),
+    ) {
+        item.heroUrl?.let { url ->
+            AsyncImage(
+                model = url,
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.horizontalGradient(listOf(Color(0xE609090B), Color(0x6609090B), Color.Transparent))),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, CitadelColors.Background))),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 82.dp, end = 40.dp, bottom = 22.dp)
+                .width(500.dp),
+        ) {
+            Text(
+                item.name,
+                color = Color.White,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (item.isSeries) "TV SERIES" else "MOVIE",
+                    color = CitadelColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                item.releaseInfo?.take(4)?.let {
+                    Text("· $it", color = CitadelColors.TextSecondary, fontSize = 11.sp)
+                }
+                item.imdbRating?.let {
+                    Text("· ★ $it", color = Color(0xFFF5C518), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            item.description?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    it,
+                    color = Color(0xFFE4E4E7),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 16.sp,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                TvPillButton(
+                    label = "View Details",
+                    selected = true,
+                    accentColor = accentColor,
+                    onClick = { onOpenDetail(item) },
+                )
+                TvPillButton(
+                    label = "Play Now",
+                    icon = Icons.Rounded.PlayArrow,
+                    accentColor = accentColor,
+                    onClick = { onPlay(item) },
+                )
+                TvPillButton(
+                    label = if (saved) "Saved" else "Watchlist",
+                    icon = if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                    accentColor = accentColor,
+                    onClick = { onToggleWatchlist(item) },
+                )
+            }
+        }
+    }
+}

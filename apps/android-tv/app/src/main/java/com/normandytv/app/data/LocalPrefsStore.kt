@@ -1,0 +1,97 @@
+package com.normandytv.app.data
+
+import android.content.Context
+import kotlinx.serialization.encodeToString
+
+class LocalPrefsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("citadel_tv_prefs", Context.MODE_PRIVATE)
+    private val cachePrefs = context.getSharedPreferences("citadel_tv_swr_cache", Context.MODE_PRIVATE)
+
+    companion object {
+        const val FRESH_MS = 30 * 60_000L
+        const val STALE_MS = 6 * 3600_000L
+    }
+
+    fun getByok(): ByokConfig = decode("byok") ?: ByokConfig()
+    fun saveByok(cfg: ByokConfig) = encode("byok", cfg)
+
+    fun getSupabase(): SupabaseConfig = decode("supabase") ?: SupabaseConfig()
+    fun saveSupabase(cfg: SupabaseConfig) = encode("supabase", cfg)
+
+    fun getAppearance(): AppearancePrefs = decode("appearance") ?: AppearancePrefs()
+    fun saveAppearance(prefsVal: AppearancePrefs) = encode("appearance", prefsVal)
+
+    fun getActiveProfileId(): String = prefs.getString("active_profile_id", "default") ?: "default"
+    fun saveActiveProfileId(id: String) {
+        prefs.edit().putString("active_profile_id", id).apply()
+    }
+
+    fun getProfiles(): List<UserProfile> = decode("profiles") ?: listOf(UserProfile())
+    fun saveProfiles(items: List<UserProfile>) = encode("profiles", items)
+
+    fun getAddons(): List<InstalledAddon> = decode("addons") ?: defaultAddons()
+    fun saveAddons(items: List<InstalledAddon>) = encode("addons", items)
+
+    fun getPlaylists(): List<M3UPlaylistConfig> = decode("playlists") ?: emptyList()
+    fun savePlaylists(items: List<M3UPlaylistConfig>) = encode("playlists", items)
+
+    fun getWatchlist(): List<MediaItem> = decode("watchlist") ?: emptyList()
+    fun saveWatchlist(items: List<MediaItem>) = encode("watchlist", items)
+
+    fun getWatchHistory(): List<WatchHistoryEntry> = decode("watch_history") ?: emptyList()
+    fun saveWatchHistory(items: List<WatchHistoryEntry>) = encode("watch_history", items.take(60))
+
+    fun getFavoriteChannels(): Set<String> = prefs.getStringSet("fav_channels", emptySet())?.toSet() ?: emptySet()
+    fun saveFavoriteChannels(ids: Set<String>) {
+        prefs.edit().putStringSet("fav_channels", ids).apply()
+    }
+
+    fun getFavoriteLeagues(): List<String> = decode("fav_leagues") ?: listOf("nfl", "nba", "mlb", "nhl")
+    fun saveFavoriteLeagues(ids: List<String>) = encode("fav_leagues", ids)
+
+    fun getEnabledPublicPresets(): List<String> =
+        decode("public_presets") ?: listOf("news", "movies", "sports", "entertainment", "kids")
+    fun saveEnabledPublicPresets(ids: List<String>) = encode("public_presets", ids)
+
+    fun getWeTubeHistory(): List<WeTubeVideo> = decode("wetube_history") ?: emptyList()
+    fun saveWeTubeHistory(items: List<WeTubeVideo>) = encode("wetube_history", items.take(50))
+
+    fun readCache(key: String): Pair<String, Boolean>? {
+        val raw = cachePrefs.getString(key, null) ?: return null
+        val savedAt = cachePrefs.getLong("${key}__ts", 0L)
+        val age = System.currentTimeMillis() - savedAt
+        if (savedAt <= 0L || age < 0L || age > STALE_MS) {
+            cachePrefs.edit().remove(key).remove("${key}__ts").apply()
+            return null
+        }
+        return raw to (age < FRESH_MS)
+    }
+
+    fun writeCache(key: String, json: String) {
+        cachePrefs.edit()
+            .putString(key, json)
+            .putLong("${key}__ts", System.currentTimeMillis())
+            .apply()
+    }
+
+    private inline fun <reified T> decode(key: String): T? {
+        val raw = prefs.getString(key, null) ?: return null
+        return runCatching { AppJson.decodeFromString<T>(raw) }.getOrNull()
+    }
+
+    private inline fun <reified T> encode(key: String, value: T) {
+        runCatching {
+            prefs.edit().putString(key, AppJson.encodeToString(value)).apply()
+        }
+    }
+
+    private fun defaultAddons(): List<InstalledAddon> = listOf(
+        InstalledAddon(
+            id = "cinemeta",
+            name = "Cinemeta",
+            manifestUrl = "https://v3-cinemeta.strem.io/manifest.json",
+            enabled = true,
+            kind = "stremio",
+        ),
+    )
+}

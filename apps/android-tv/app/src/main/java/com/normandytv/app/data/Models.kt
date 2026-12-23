@@ -1,0 +1,500 @@
+package com.normandytv.app.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+
+val AppJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+    encodeDefaults = true
+}
+
+@Serializable
+data class ByokConfig(
+    val customWorkerUrl: String = "",
+    val appWebUrl: String = "",
+    val tmdbApiKey: String = "",
+    val geminiApiKey: String = "",
+    val groqApiKey: String = "",
+    val customAiApiKey: String = "",
+    val customAiUrl: String = "",
+    val customAiModel: String = "",
+    val rdToken: String = "",
+    val torboxToken: String = "",
+)
+
+@Serializable
+data class SupabaseConfig(
+    val url: String = "",
+    val anonKey: String = "",
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val userId: String = "",
+    val email: String = "",
+) {
+    val isConfigured: Boolean get() = url.isNotBlank() && anonKey.isNotBlank()
+    val isSignedIn: Boolean get() = isConfigured && accessToken.isNotBlank() && userId.isNotBlank()
+}
+
+@Serializable
+data class AppearancePrefs(
+    val accentTheme: String = "white",
+    val cardScale: String = "md",
+    val blurUnwatchedEpisodes: Boolean = false,
+    val hideUnwatchedDescriptions: Boolean = false,
+    val kidsModeOverride: Boolean = false,
+    val preferredAudioLang: String = "eng",
+    val preferredSubLang: String = "eng",
+    val autoPlayBestStream: Boolean = true,
+    val wetubeKidsMode: Boolean = false,
+    val wetubeSponsorBlock: Boolean = true,
+)
+
+@Serializable
+data class UserProfile(
+    val id: String = "default",
+    val name: String = "Home",
+    @SerialName("avatar_id") val avatarId: String = "popcorn",
+    @SerialName("custom_avatar_url") val customAvatarUrl: String? = null,
+    @SerialName("profile_type") val profileType: String = "normal",
+    @SerialName("has_pin") val hasPin: Boolean = false,
+    @SerialName("pin_hash") val pinHash: String? = null,
+    val language: String = "system",
+    @SerialName("max_rating") val maxRating: String = "R",
+) {
+    val isKids: Boolean get() = profileType == "kids"
+}
+
+@Serializable
+data class AddonCatalogDef(
+    val type: String = "movie",
+    val id: String = "",
+    val name: String? = null,
+)
+
+@Serializable
+data class AddonManifest(
+    val id: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val version: String? = null,
+    val catalogs: List<AddonCatalogDef> = emptyList(),
+)
+
+@Serializable
+data class InstalledAddon(
+    val id: String = "",
+    val name: String = "",
+    val manifestUrl: String = "",
+    val enabled: Boolean = true,
+    val kind: String = "stremio",
+    val manifest: AddonManifest? = null,
+)
+
+@Serializable
+data class M3UPlaylistConfig(
+    val id: String = "",
+    val name: String = "",
+    val url: String = "",
+    val kind: String = "m3u",
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class MediaItem(
+    val id: String = "",
+    val type: String = "movie",
+    val name: String = "",
+    val poster: String? = null,
+    val background: String? = null,
+    val logo: String? = null,
+    val description: String? = null,
+    val releaseInfo: String? = null,
+    val imdbRating: String? = null,
+    val runtime: String? = null,
+    val certification: String? = null,
+    val genres: List<String> = emptyList(),
+    val imdbId: String? = null,
+    val tmdbId: String? = null,
+) {
+    val isSeries: Boolean get() = type.equals("series", ignoreCase = true) || type.equals("tv", ignoreCase = true)
+    val thumbUrl: String? get() = poster ?: background
+    val heroUrl: String? get() = background ?: poster
+}
+
+@Serializable
+data class MediaShelf(
+    val key: String,
+    val title: String,
+    val subtitle: String? = null,
+    val badge: String? = null,
+    val items: List<MediaItem> = emptyList(),
+    val manifestUrl: String? = null,
+    val catalogId: String? = null,
+    val catalogType: String = "movie",
+    val hasMore: Boolean = false,
+)
+
+@Serializable
+data class WatchHistoryEntry(
+    val mediaId: String = "",
+    val mediaType: String = "movie",
+    val title: String = "",
+    val poster: String? = null,
+    val backdrop: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
+    val positionSec: Int = 0,
+    val durationSec: Int = 0,
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class CastMember(
+    val id: Int = 0,
+    val name: String = "",
+    val character: String? = null,
+    val profilePath: String? = null,
+)
+
+@Serializable
+data class SeasonSummary(
+    val seasonNumber: Int = 1,
+    val name: String = "",
+    val episodeCount: Int = 0,
+    val poster: String? = null,
+)
+
+@Serializable
+data class EpisodeItem(
+    val season: Int = 1,
+    val episode: Int = 1,
+    val name: String = "",
+    val overview: String? = null,
+    val thumbnail: String? = null,
+    val airDate: String? = null,
+    val runtime: Int? = null,
+)
+
+@Serializable
+data class TitleDetails(
+    val id: String? = null,
+    val tmdbId: Int? = null,
+    val imdbId: String? = null,
+    val mediaType: String? = null,
+    val title: String? = null,
+    val tagline: String? = null,
+    val overview: String? = null,
+    val poster: String? = null,
+    val backdrop: String? = null,
+    val releaseDate: String? = null,
+    val runtime: Int? = null,
+    val voteAverage: Double? = null,
+    val certification: String? = null,
+    val genres: List<String> = emptyList(),
+    val cast: List<CastMember> = emptyList(),
+    val seasons: List<SeasonSummary> = emptyList(),
+    val collectionName: String? = null,
+    val collectionItems: List<MediaItem> = emptyList(),
+    val spinoffs: List<MediaItem> = emptyList(),
+    val recommendations: List<MediaItem> = emptyList(),
+)
+
+@Serializable
+data class ActorCredit(
+    val id: String = "",
+    val title: String = "",
+    val mediaType: String = "movie",
+    val character: String? = null,
+    val poster: String? = null,
+    val releaseInfo: String? = null,
+    val voteAverage: Double? = null,
+)
+
+@Serializable
+data class ActorProfile(
+    val id: Int = 0,
+    val name: String = "",
+    val biography: String? = null,
+    val birthday: String? = null,
+    val placeOfBirth: String? = null,
+    val profilePath: String? = null,
+    val knownForDepartment: String? = null,
+    val credits: List<ActorCredit> = emptyList(),
+)
+
+@Serializable
+data class StreamBadges(
+    val resolution: String? = null,
+    val hdr: String? = null,
+    val audio: String? = null,
+    val codec: String? = null,
+    val sizeGb: Double? = null,
+    val seeders: Int? = null,
+)
+
+@Serializable
+data class ResolvedStream(
+    val id: String = "",
+    val addonId: String? = null,
+    val addonName: String = "",
+    val rawTitle: String = "",
+    val cleanTitle: String = "",
+    val subtitle: String? = null,
+    val url: String? = null,
+    val infoHash: String? = null,
+    val fileIdx: Int? = null,
+    val badges: StreamBadges = StreamBadges(),
+    val webCompatible: Boolean = false,
+)
+
+@Serializable
+data class ExternalSubtitleTrack(
+    val id: String = "",
+    val url: String = "",
+    val lang: String = "en",
+    val label: String = "English",
+)
+
+@Serializable
+data class MediaSegment(
+    val startSec: Double = 0.0,
+    val endSec: Double = 0.0,
+)
+
+@Serializable
+data class MediaSegments(
+    val intro: MediaSegment? = null,
+    val outro: MediaSegment? = null,
+)
+
+@Serializable
+data class LiveChannel(
+    val id: String = "",
+    val name: String = "",
+    val cleanName: String = "",
+    val url: String = "",
+    val logo: String? = null,
+    val groupTitle: String? = null,
+    val tvgId: String? = null,
+    val sourceId: String = "public",
+    val priority: String = "primary",
+    val badges: StreamBadges = StreamBadges(),
+)
+
+@Serializable
+data class EpgProgram(
+    val title: String = "",
+    val description: String? = null,
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    val category: String? = null,
+)
+
+@Serializable
+data class PublicIptvPreset(
+    val id: String = "",
+    val name: String = "",
+    val shortName: String = "",
+    val description: String = "",
+)
+
+@Serializable
+data class SportsTeam(
+    val id: String = "",
+    val name: String = "",
+    val shortName: String = "",
+    val abbreviation: String = "",
+    val logo: String? = null,
+    val score: String? = null,
+)
+
+@Serializable
+data class SportsEvent(
+    val id: String = "",
+    val sport: String = "nfl",
+    val league: String = "nfl",
+    val leagueLabel: String = "",
+    val status: String = "pre",
+    val statusText: String = "",
+    val startTime: String = "",
+    val minute: String? = null,
+    val venue: String? = null,
+    val broadcast: String? = null,
+    val home: SportsTeam = SportsTeam(),
+    val away: SportsTeam = SportsTeam(),
+)
+
+@Serializable
+data class SportsAddonItem(
+    val id: String = "",
+    val title: String = "",
+    val groupTitle: String? = null,
+    val logo: String? = null,
+    val poster: String? = null,
+    val addonId: String = "",
+    val addonName: String = "",
+    val manifestUrl: String = "",
+    val isReplay: Boolean = false,
+    val directUrl: String? = null,
+)
+
+@Serializable
+data class WeTubeVideo(
+    val videoId: String = "",
+    val title: String = "",
+    val author: String = "",
+    val authorId: String? = null,
+    val thumbnail: String = "",
+    val durationText: String? = null,
+    val viewsText: String? = null,
+    val publishedText: String? = null,
+    val isLive: Boolean = false,
+)
+
+@Serializable
+data class SponsorBlockSegment(
+    val startSec: Double = 0.0,
+    val endSec: Double = 0.0,
+    val category: String = "sponsor",
+)
+
+@Serializable
+data class WeTubeStreamResponse(
+    val videoId: String = "",
+    val title: String = "",
+    val author: String = "",
+    val thumbnail: String = "",
+    val hlsUrl: String? = null,
+    val streams: List<ResolvedStream> = emptyList(),
+    val sponsorSegments: List<SponsorBlockSegment> = emptyList(),
+    val related: List<WeTubeVideo> = emptyList(),
+    val mode: String = "direct",
+    val note: String? = null,
+)
+
+@Serializable
+data class AppUpdateAsset(
+    val version: String = "",
+    val buildNumber: Int = 0,
+    val fileName: String = "",
+    val url: String = "",
+    val size: Long? = null,
+    val sha256: String? = null,
+    val builtAt: String? = null,
+    val commit: String? = null,
+    val notes: String? = null,
+)
+
+@Serializable
+data class AppUpdateManifest(
+    val repo: String = "WhiteBison1111/citadel-tv",
+    val releaseUrl: String = "",
+    val checkedAt: String = "",
+    val android: AppUpdateAsset? = null,
+    val androidTv: AppUpdateAsset? = null,
+    val windows: AppUpdateAsset? = null,
+)
+
+@Serializable
+data class EncryptedQrAuthBlob(
+    val v: Int = 1,
+    val ivB64: String = "",
+    val ctB64: String = "",
+)
+
+@Serializable
+data class SyncedByokKeys(
+    val tmdbApiKey: String? = null,
+    val geminiApiKey: String? = null,
+    val groqApiKey: String? = null,
+    val customAiApiKey: String? = null,
+    val customAiUrl: String? = null,
+    val customAiModel: String? = null,
+    val customWorkerUrl: String? = null,
+)
+
+@Serializable
+data class QrAuthHandoffPayload(
+    val v: Int = 1,
+    val workerUrl: String? = null,
+    val appUrl: String? = null,
+    val supabaseUrl: String? = null,
+    val supabaseAnonKey: String? = null,
+    val accessToken: String? = null,
+    val refreshToken: String? = null,
+    val email: String? = null,
+    val syncedByokKeys: SyncedByokKeys? = null,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class DevicePairingPayload(
+    val v: Int = 1,
+    val workerUrl: String? = null,
+    val appUrl: String? = null,
+    val supabaseUrl: String? = null,
+    val supabaseAnonKey: String? = null,
+    val handoffCode: String? = null,
+    val handoffSecret: String? = null,
+    val handoffKey: String? = null,
+)
+
+@Serializable
+data class LocalSetupPayload(
+    val pairCode: String? = null,
+    val workerUrl: String? = null,
+    val appUrl: String? = null,
+    val supabaseUrl: String? = null,
+    val supabaseAnonKey: String? = null,
+)
+
+@Serializable
+data class TvLoginStartResponse(
+    val code: String = "",
+    val pollSecret: String = "",
+    val expiresInSec: Int = 300,
+    val approveUrlBase: String = "",
+)
+
+@Serializable
+data class TvLoginPollResponse(
+    val status: String = "pending",
+    val encryptedBlob: EncryptedQrAuthBlob? = null,
+)
+
+@Serializable
+data class PlaybackRequest(
+    val mediaId: String,
+    val mediaType: String,
+    val title: String,
+    val subtitle: String? = null,
+    val poster: String? = null,
+    val backdrop: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
+    val url: String,
+    val isLive: Boolean = false,
+    val startPositionSec: Int = 0,
+    val externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
+    val streams: List<ResolvedStream> = emptyList(),
+    val segments: MediaSegments? = null,
+    val sponsorSegments: List<SponsorBlockSegment> = emptyList(),
+    val imdbId: String? = null,
+)
+
+@Serializable
+data class CloudProfileSettingsRow(
+    @SerialName("profile_id") val profileId: String = "",
+    @SerialName("addons_json") val addons: List<InstalledAddon> = emptyList(),
+    @SerialName("playlists_json") val playlists: List<M3UPlaylistConfig> = emptyList(),
+    @SerialName("followed_teams_json") val followedTeams: List<String> = emptyList(),
+    @SerialName("appearance_json") val appearance: JsonObject? = null,
+    @SerialName("playback_json") val playback: JsonObject? = null,
+    @SerialName("catalogs_json") val catalogs: JsonObject? = null,
+)
