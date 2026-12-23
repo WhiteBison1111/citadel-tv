@@ -65,6 +65,9 @@ class LocalPrefsStore(context: Context) {
     fun getWeTubeHistory(): List<WeTubeVideo> = decode("wetube_history") ?: emptyList()
     fun saveWeTubeHistory(items: List<WeTubeVideo>) = encode("wetube_history", items.take(50))
 
+    fun getTasteProfile(): ProfileTasteState = decode("taste_profile") ?: ProfileTasteState()
+    fun saveTasteProfile(taste: ProfileTasteState) = encode("taste_profile", taste)
+
     fun readCache(key: String): Pair<String, Boolean>? {
         val raw = cachePrefs.getString(key, null) ?: return null
         val savedAt = cachePrefs.getLong("${key}__ts", 0L)

@@ -24,16 +24,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -95,6 +101,11 @@ fun HomeScreen(
     onOpenQrSetup: () -> Unit,
     onRetryHome: () -> Unit,
     onToggleBoxOpen: (String) -> Unit,
+    onOpenTastePicker: () -> Unit,
+    onCloseTastePicker: () -> Unit,
+    onRefreshForYou: () -> Unit,
+    onTasteSearchChange: (String) -> Unit,
+    onToggleTasteFavorite: (MediaItem) -> Unit,
 ) {
     val posterWidth = remember(state.appearance.cardScale) {
         when (state.appearance.cardScale) {
@@ -339,6 +350,131 @@ fun HomeScreen(
                     }
                 }
             } else {
+                // Personalized "For You" Recommendations Engine (Recommendr + AI Themes)
+                if (state.workerConfigured) {
+                    item(key = "for_you_header") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 28.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.AutoAwesome, null, tint = if (state.forYouUsedAi) Color(0xFFA78BFA) else accentColor, modifier = Modifier.size(18.dp))
+                                    Text("For ${state.activeProfile.name}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (state.forYouUsedAi) Color(0x33A78BFA) else Color.White.copy(alpha = 0.08f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            if (state.forYouUsedAi) "AI Curated" else "For You",
+                                            color = if (state.forYouUsedAi) Color(0xFFDDD6FE) else CitadelColors.TextSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                state.forYouTasteSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(summary, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TvPillButton(
+                                    label = "Pick Favorites (${state.tasteProfile.seedFavorites.size})",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    accentColor = Color(0xFFA78BFA),
+                                    onClick = onOpenTastePicker,
+                                )
+                                if (state.forYouShelves.isNotEmpty()) {
+                                    TvPillButton(
+                                        label = "Refresh",
+                                        icon = Icons.Rounded.Refresh,
+                                        accentColor = accentColor,
+                                        onClick = onRefreshForYou,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.forYouLoading && state.forYouShelves.isEmpty()) {
+                        item(key = "for_you_loading") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(start = 24.dp, end = 28.dp),
+                            ) {
+                                CircularProgressIndicator(color = accentColor, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text("Building personalized picks for ${state.activeProfile.name}...", color = CitadelColors.TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    } else if (state.forYouShelves.isEmpty()) {
+                        item(key = "for_you_cta") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 24.dp, end = 28.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF151520))
+                                    .border(1.dp, Color(0x44A78BFA), RoundedCornerShape(18.dp))
+                                    .padding(horizontal = 22.dp, vertical = 16.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Personalize your Home screen", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        "Pick 3–5 favorite movies or TV shows — or start watching — to unlock Top Picks, \"Because you watched\", and AI-curated theme rows tailored to ${state.activeProfile.name}.",
+                                        color = CitadelColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                    )
+                                }
+                                Spacer(Modifier.width(16.dp))
+                                TvPillButton(
+                                    label = "Pick Favorites",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    selected = true,
+                                    accentColor = Color(0xFFA78BFA),
+                                    onClick = onOpenTastePicker,
+                                )
+                            }
+                        }
+                    } else {
+                        items(state.forYouShelves, key = { "fy-${it.id}" }) { shelf ->
+                            val isAi = shelf.source == "ai" || shelf.kind == "ai_theme"
+                            Column(Modifier.padding(start = 24.dp)) {
+                                Box(Modifier.padding(end = 28.dp)) {
+                                    TvSectionHeader(
+                                        title = shelf.title,
+                                        badge = if (isAi) "AI Theme" else "For You",
+                                        trailing = shelf.subtitle ?: "${shelf.items.size} picks",
+                                    )
+                                }
+                                LazyRow(
+                                    contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(shelf.items, key = { "fy-${shelf.id}-${it.id}" }) { item ->
+                                        TvPosterCard(
+                                            item = item,
+                                            width = posterWidth,
+                                            accentColor = if (isAi) Color(0xFFA78BFA) else accentColor,
+                                            onClick = { onOpenDetail(item) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (state.homeLoading && state.homeShelves.isEmpty()) {
                     item(key = "home_loading") {
                         Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
@@ -536,6 +672,176 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDismissCwMenu,
                     )
+                }
+            }
+        }
+
+        // Focus-trapped Taste / Favorites Picker Modal for TV remote
+        if (state.showTastePicker) {
+            TastePickerModal(
+                state = state,
+                accentColor = accentColor,
+                onSearchChange = onTasteSearchChange,
+                onToggleFavorite = onToggleTasteFavorite,
+                onClose = onCloseTastePicker,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TastePickerModal(
+    state: AppUiState,
+    accentColor: Color,
+    onSearchChange: (String) -> Unit,
+    onToggleFavorite: (MediaItem) -> Unit,
+    onClose: () -> Unit,
+) {
+    val doneFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(60L)
+        runCatching { doneFocus.requestFocus() }
+    }
+    val favIds = remember(state.tasteProfile.seedFavorites) {
+        state.tasteProfile.seedFavorites.map { it.id }.toSet()
+    }
+    val pool = remember(state.tasteSearchQuery, state.tasteSearchResults, state.homeShelves) {
+        if (state.tasteSearchQuery.trim().length >= 2) {
+            state.tasteSearchResults
+        } else {
+            state.homeShelves.flatMap { it.items.take(8) }.distinctBy { it.id }.take(18)
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xDD000000))
+            .padding(24.dp),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF121218))
+                .border(1.dp, CitadelColors.Border, RoundedCornerShape(22.dp))
+                .focusGroup()
+                .padding(22.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column {
+                    Text(
+                        "Pick Favorites for ${state.activeProfile.name}",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                    Text(
+                        "${state.tasteProfile.seedFavorites.size} selected · Tap any movie or show to toggle",
+                        color = CitadelColors.TextSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
+                TvPillButton(
+                    label = "Done",
+                    icon = Icons.Rounded.Check,
+                    selected = true,
+                    accentColor = CitadelColors.Emerald,
+                    modifier = Modifier.focusRequester(doneFocus),
+                    onClick = onClose,
+                )
+            }
+
+            if (state.tasteProfile.seedFavorites.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.tasteProfile.seedFavorites, key = { it.id }) { fav ->
+                        TvPillButton(
+                            label = fav.title,
+                            icon = Icons.Rounded.Close,
+                            selected = true,
+                            accentColor = Color(0xFFA78BFA),
+                            onClick = {
+                                onToggleFavorite(
+                                    MediaItem(
+                                        id = fav.id,
+                                        type = fav.mediaType,
+                                        name = fav.title,
+                                        poster = fav.poster,
+                                        releaseInfo = fav.releaseInfo,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = state.tasteSearchQuery,
+                onValueChange = onSearchChange,
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = CitadelColors.TextSecondary) },
+                placeholder = { Text("Optional: search a favorite movie or TV show...", color = CitadelColors.TextMuted, fontSize = 12.sp) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = accentColor,
+                    unfocusedBorderColor = CitadelColors.Border,
+                    focusedContainerColor = Color(0xFF0B0B10),
+                    unfocusedContainerColor = Color(0xFF0B0B10),
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (state.tasteSearchLoading) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = accentColor)
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    items(pool.chunked(6)) { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            row.forEach { item ->
+                                val picked = item.id in favIds
+                                Box(Modifier.weight(1f)) {
+                                    TvPosterCard(
+                                        item = item,
+                                        width = 132.dp,
+                                        accentColor = if (picked) CitadelColors.Emerald else accentColor,
+                                        onClick = { onToggleFavorite(item) },
+                                    )
+                                    if (picked) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .clip(CircleShape)
+                                                .background(CitadelColors.Emerald)
+                                                .padding(4.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Check, null, tint = Color(0xFF09090B), modifier = Modifier.size(12.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            repeat((6 - row.size).coerceAtLeast(0)) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         }

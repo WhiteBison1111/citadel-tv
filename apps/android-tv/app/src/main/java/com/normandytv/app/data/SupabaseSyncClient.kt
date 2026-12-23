@@ -33,6 +33,7 @@ data class CloudSnapshot(
     val favoriteChannels: Set<String>,
     val enabledPublicLivePresets: List<String>,
     val appearancePatch: AppearancePrefs?,
+    val tasteProfile: ProfileTasteState? = null,
 )
 
 class SupabaseSyncClient(private val store: LocalPrefsStore) {
@@ -246,6 +247,24 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         val syncedKeys = catalogs?.get("syncedByokKeys")?.takeIf { it is JsonObject }?.let {
             runCatching { AppJson.decodeFromJsonElement<SyncedByokKeys>(it) }.getOrNull()
         }
+        val tasteProfile = catalogs?.get("tasteProfile")?.takeIf { it is JsonObject }?.let { rawEl ->
+            runCatching {
+                val tpObj = rawEl.jsonObject
+                val seedFavs = (tpObj["seedFavorites"] as? JsonArray)?.mapNotNull { el ->
+                    runCatching { AppJson.decodeFromJsonElement<TasteSeedTitle>(el) }.getOrNull()
+                } ?: emptyList()
+                val liked = (tpObj["likedTitles"] as? JsonArray)?.mapNotNull { el ->
+                    runCatching { AppJson.decodeFromJsonElement<TasteSeedTitle>(el) }.getOrNull()
+                } ?: emptyList()
+                val ratings = (tpObj["ratings"] as? JsonObject)?.mapNotNull { (k, v) ->
+                    v.jsonPrimitive.contentOrNull?.let { k to it }
+                }?.toMap() ?: emptyMap()
+                ProfileTasteState(seedFavorites = seedFavs, ratings = ratings, likedTitles = liked)
+            }.getOrNull()
+        }
+        if (tasteProfile != null) {
+            store.saveTasteProfile(tasteProfile)
+        }
 
         val curApp = store.getAppearance()
         val appearanceObj = settingsRow?.appearance
@@ -294,6 +313,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             favoriteChannels = favChannels,
             enabledPublicLivePresets = livePresets,
             appearancePatch = appearancePatch,
+            tasteProfile = tasteProfile,
         )
     }.getOrNull()
 

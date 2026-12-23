@@ -19,9 +19,13 @@ import com.normandytv.app.data.LocalSetupPayload
 import com.normandytv.app.data.M3UPlaylistConfig
 import com.normandytv.app.data.MediaItem
 import com.normandytv.app.data.MediaShelf
+import com.normandytv.app.data.PersonalizedShelf
 import com.normandytv.app.data.PlaybackRequest
+import com.normandytv.app.data.ProfileTasteState
 import com.normandytv.app.data.PublicIptvPreset
 import com.normandytv.app.data.QrAuthCrypto
+import com.normandytv.app.data.RecommendationSeedInput
+import com.normandytv.app.data.RecommendationsResult
 import com.normandytv.app.data.ResolvedStream
 import com.normandytv.app.data.SportLeagueSummary
 import com.normandytv.app.data.SportsAddonItem
@@ -30,6 +34,7 @@ import com.normandytv.app.data.SportsMatchSummary
 import com.normandytv.app.data.StreamHealthInfo
 import com.normandytv.app.data.SupabaseConfig
 import com.normandytv.app.data.SupabaseSyncClient
+import com.normandytv.app.data.TasteSeedTitle
 import com.normandytv.app.data.TitleDetails
 import com.normandytv.app.data.UserProfile
 import com.normandytv.app.data.WatchHistoryEntry
@@ -66,6 +71,15 @@ data class AppUiState(
     val homeShelves: List<MediaShelf> = emptyList(),
     val openBoxKeys: Set<String> = emptySet(),
     val homeError: String? = null,
+    val tasteProfile: ProfileTasteState = ProfileTasteState(),
+    val forYouShelves: List<PersonalizedShelf> = emptyList(),
+    val forYouTasteSummary: String? = null,
+    val forYouUsedAi: Boolean = false,
+    val forYouLoading: Boolean = false,
+    val showTastePicker: Boolean = false,
+    val tasteSearchQuery: String = "",
+    val tasteSearchResults: List<MediaItem> = emptyList(),
+    val tasteSearchLoading: Boolean = false,
     val activeGenre: String = "all",
     val discoverItems: List<MediaItem> = emptyList(),
     val discoverLoading: Boolean = false,
@@ -145,6 +159,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             favoriteLeagues = store.getFavoriteLeagues(),
             enabledPresets = store.getEnabledPublicPresets(),
             wetubeHistory = store.getWeTubeHistory(),
+            tasteProfile = store.getTasteProfile(),
         ),
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -180,6 +195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun handleBack(): Boolean {
         val s = _state.value
         when {
+            s.showTastePicker -> openTastePicker(false)
             s.cwMenuEntry != null -> _state.update { it.copy(cwMenuEntry = null) }
             s.showQrDialog -> _state.update { it.copy(showQrDialog = false) }
             s.activePlayback != null -> _state.update { it.copy(activePlayback = null) }
@@ -410,10 +426,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         favoriteSports = favSports,
                         favoriteLeagues = store.getFavoriteLeagues(),
                         enabledPresets = nextPresets,
+                        tasteProfile = snap.tasteProfile ?: store.getTasteProfile(),
                         syncStatus = "synced",
                     )
                 }
                 refreshHome(force = true)
+                refreshForYou(forceRefresh = false)
             } else {
                 _state.update { it.copy(syncStatus = "error") }
             }
@@ -433,14 +451,165 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadCachedHome() {
-        val cached = store.readCache("home_shelves_v2") ?: return
-        runCatching {
-            val shelves = AppJson.decodeFromString<List<MediaShelf>>(cached.first)
-            if (shelves.isNotEmpty()) {
-                val hero = pickHeroItems(shelves)
-                _state.update { it.copy(homeShelves = shelves, heroItems = hero) }
+        val cached = store.readCache("home_shelves_v2")
+        if (cached != null) {
+            runCatching {
+                val shelves = AppJson.decodeFromString<List<MediaShelf>>(cached.first)
+                if (shelves.isNotEmpty()) {
+                    val hero = pickHeroItems(shelves)
+                    _state.update { it.copy(homeShelves = shelves, heroItems = hero) }
+                }
             }
         }
+        val cachedRecs = store.readCache("for_you_v1")
+        if (cachedRecs != null) {
+            runCatching {
+                val res = AppJson.decodeFromString<RecommendationsResult>(cachedRecs.first)
+                if (res.shelves.isNotEmpty()) {
+                    _state.update {
+                        it.copy(
+                            forYouShelves = res.shelves,
+                            forYouTasteSummary = res.tasteSummary,
+                            forYouUsedAi = res.usedAi,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshForYou(forceRefresh: Boolean = false) {
+        if (!_state.value.workerConfigured) return
+        val s = _state.value
+        val seeds = mutableListOf<RecommendationSeedInput>()
+        val seenKeys = mutableSetOf<String>()
+        fun addSeed(id: String, type: String, title: String, weight: Double, origin: String) {
+            if (id.isBlank() || title.isBlank()) return
+            val normType = if (type.equals("series", true) || type.equals("tv", true)) "series" else "movie"
+            val key = "$normType:$id"
+            if (seenKeys.add(key)) {
+                seeds.add(RecommendationSeedInput(id = id, mediaType = normType, title = title, weight = weight, origin = origin))
+            }
+        }
+        s.tasteProfile.seedFavorites.forEach { addSeed(it.id, it.mediaType, it.title, 4.0, "favorite") }
+        s.tasteProfile.likedTitles.forEach { addSeed(it.id, it.mediaType, it.title, 3.5, "liked") }
+        s.watchHistory.take(12).forEach { addSeed(it.mediaId, it.mediaType, it.title, 2.5, "watched") }
+        s.watchlist.take(8).forEach { addSeed(it.id, it.type, it.name, 1.5, "watchlist") }
+
+        if (seeds.isEmpty()) {
+            _state.update { it.copy(forYouShelves = emptyList(), forYouTasteSummary = null, forYouUsedAi = false, forYouLoading = false) }
+            return
+        }
+
+        val dislikedIds = s.tasteProfile.ratings.filterValues { it == "dislike" }.keys.toList()
+        val excludeIds = (s.watchHistory.map { it.mediaId } + dislikedIds).distinct().take(200)
+        val knownTitlesById = buildMap {
+            s.homeShelves.flatMap { it.items }.forEach { put(it.id, it.name) }
+            s.watchHistory.forEach { put(it.mediaId, it.title) }
+            s.watchlist.forEach { put(it.id, it.name) }
+        }
+        val dislikedTitles = dislikedIds.mapNotNull { knownTitlesById[it] }.distinct().take(20)
+
+        viewModelScope.launch {
+            _state.update { it.copy(forYouLoading = true) }
+            val result = workerApi.fetchForYouRecommendations(
+                profileId = s.activeProfileId,
+                profileName = s.activeProfile.name,
+                kids = s.isKids,
+                seeds = seeds.take(24),
+                excludeIds = excludeIds,
+                dislikedTitles = dislikedTitles,
+                forceRefresh = forceRefresh,
+            )
+            if (result != null && result.shelves.isNotEmpty()) {
+                store.writeCache("for_you_v1", AppJson.encodeToString(result))
+                _state.update {
+                    it.copy(
+                        forYouShelves = result.shelves,
+                        forYouTasteSummary = result.tasteSummary,
+                        forYouUsedAi = result.usedAi,
+                        forYouLoading = false,
+                    )
+                }
+            } else {
+                _state.update { it.copy(forYouLoading = false) }
+            }
+        }
+    }
+
+    fun openTastePicker(show: Boolean) {
+        _state.update {
+            if (show) it.copy(showTastePicker = true)
+            else it.copy(showTastePicker = false, tasteSearchQuery = "", tasteSearchResults = emptyList(), tasteSearchLoading = false)
+        }
+    }
+
+    fun searchTasteSeeds(query: String) {
+        _state.update { it.copy(tasteSearchQuery = query) }
+        if (query.trim().length < 2) {
+            _state.update { it.copy(tasteSearchResults = emptyList(), tasteSearchLoading = false) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(tasteSearchLoading = true) }
+            val res = runCatching { workerApi.searchTitles(query.trim(), _state.value.isKids) }.getOrDefault(emptyList())
+            _state.update { it.copy(tasteSearchResults = res, tasteSearchLoading = false) }
+        }
+    }
+
+    fun toggleTasteFavorite(item: MediaItem) {
+        val cur = _state.value.tasteProfile
+        val exists = cur.seedFavorites.any { it.id == item.id }
+        val nextFavs = if (exists) {
+            cur.seedFavorites.filterNot { it.id == item.id }
+        } else {
+            val seed = TasteSeedTitle(
+                id = item.id,
+                mediaType = if (item.isSeries) "series" else "movie",
+                title = item.name,
+                poster = item.poster,
+                releaseInfo = item.releaseInfo,
+            )
+            listOf(seed) + cur.seedFavorites
+        }
+        val next = cur.copy(seedFavorites = nextFavs.take(24))
+        store.saveTasteProfile(next)
+        _state.update { it.copy(tasteProfile = next) }
+        refreshForYou(forceRefresh = true)
+    }
+
+    fun rateTitle(item: MediaItem, rating: String) {
+        val cur = _state.value.tasteProfile
+        val prev = cur.ratings[item.id]
+        val nextRatings = cur.ratings.toMutableMap()
+        val nextLiked = cur.likedTitles.filterNot { it.id == item.id }.toMutableList()
+        val cleared = prev == rating
+        if (cleared) {
+            nextRatings.remove(item.id)
+        } else {
+            nextRatings[item.id] = rating
+            if (rating == "like") {
+                nextLiked.add(
+                    0,
+                    TasteSeedTitle(
+                        id = item.id,
+                        mediaType = if (item.isSeries) "series" else "movie",
+                        title = item.name,
+                        poster = item.poster,
+                        releaseInfo = item.releaseInfo,
+                    ),
+                )
+            }
+        }
+        val next = cur.copy(ratings = nextRatings, likedTitles = nextLiked.take(30))
+        store.saveTasteProfile(next)
+        val banner = when {
+            cleared -> "Rating cleared"
+            rating == "like" -> "Liked — updating For You picks"
+            else -> "Disliked — we'll show fewer like this"
+        }
+        _state.update { it.copy(tasteProfile = next, statusBanner = banner) }
+        refreshForYou(forceRefresh = true)
     }
 
     private fun pickHeroItems(shelves: List<MediaShelf>): List<MediaItem> {
@@ -562,6 +731,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 store.writeCache("home_shelves_v2", AppJson.encodeToString(shelves))
                 val hero = pickHeroItems(shelves)
                 _state.update { it.copy(homeShelves = shelves, heroItems = hero, homeLoading = false, homeError = null) }
+                refreshForYou(forceRefresh = false)
             } else {
                 _state.update {
                     it.copy(

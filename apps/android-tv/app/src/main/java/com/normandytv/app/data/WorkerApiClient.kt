@@ -885,6 +885,61 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         return AppJson.decodeFromJsonElement<AppUpdateManifest>(obj)
     }
 
+    suspend fun fetchForYouRecommendations(
+        profileId: String,
+        profileName: String,
+        kids: Boolean,
+        seeds: List<RecommendationSeedInput>,
+        excludeIds: List<String>,
+        dislikedTitles: List<String>,
+        forceRefresh: Boolean = false,
+    ): RecommendationsResult? = runCatching {
+        val body = buildJsonObject {
+            put("profileId", profileId)
+            put("profileName", profileName)
+            put("kids", kids)
+            put("includeAi", true)
+            put("forceRefresh", forceRefresh)
+            putJsonArray("seeds") {
+                seeds.forEach { s ->
+                    add(
+                        buildJsonObject {
+                            put("id", s.id)
+                            put("mediaType", if (s.mediaType.equals("series", true) || s.mediaType.equals("tv", true)) "series" else "movie")
+                            put("title", s.title)
+                            put("weight", s.weight)
+                            put("origin", s.origin)
+                        },
+                    )
+                }
+            }
+            putJsonArray("excludeIds") { excludeIds.forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("dislikedTitles") { dislikedTitles.forEach { add(JsonPrimitive(it)) } }
+        }.toString()
+        val obj = postJson("/api/recommendations/for-you", body)
+        val shelves = obj["shelves"].arrOrNull()?.mapNotNull { el ->
+            val s = el.objOrNull() ?: return@mapNotNull null
+            val id = s["id"].str() ?: return@mapNotNull null
+            val items = parseMediaItems(s["items"].arrOrNull())
+            if (items.isEmpty()) null
+            else PersonalizedShelf(
+                id = id,
+                kind = s["kind"].str() ?: "top_picks",
+                title = s["title"].str() ?: "Recommended",
+                subtitle = s["subtitle"].str(),
+                reason = s["reason"].str(),
+                source = s["source"].str() ?: "tmdb",
+                items = items,
+            )
+        } ?: emptyList()
+        RecommendationsResult(
+            shelves = shelves,
+            usedAi = obj["usedAi"].boolVal() == true,
+            aiProvider = obj["aiProvider"].str(),
+            tasteSummary = obj["tasteSummary"].str(),
+        )
+    }.getOrNull()
+
     suspend fun testWorkerHealth(): Pair<Boolean, String> {
         val start = System.currentTimeMillis()
         return runCatching {

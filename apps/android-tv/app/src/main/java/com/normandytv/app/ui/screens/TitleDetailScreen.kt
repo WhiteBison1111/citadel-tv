@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,6 +69,7 @@ fun TitleDetailScreen(
     onSelectSeason: (String, Int) -> Unit,
     onOpenActor: (Int) -> Unit,
     onOpenTitle: (MediaItem) -> Unit,
+    onRateTitle: (MediaItem, String) -> Unit,
 ) {
     val item = state.selectedTitle ?: return
     val details = state.selectedDetails
@@ -158,6 +161,21 @@ fun TitleDetailScreen(
                                         icon = if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                                         accentColor = accentColor,
                                         onClick = { onToggleWatchlist(item) },
+                                    )
+                                    val userRating = state.tasteProfile.ratings[item.id]
+                                    TvPillButton(
+                                        label = if (userRating == "like") "Liked" else "Like",
+                                        icon = Icons.Rounded.ThumbUp,
+                                        selected = userRating == "like",
+                                        accentColor = CitadelColors.Emerald,
+                                        onClick = { onRateTitle(item, "like") },
+                                    )
+                                    TvPillButton(
+                                        label = "",
+                                        icon = Icons.Rounded.ThumbDown,
+                                        selected = userRating == "dislike",
+                                        accentColor = CitadelColors.Rose,
+                                        onClick = { onRateTitle(item, "dislike") },
                                     )
                                     if (state.titleStreams.isNotEmpty()) {
                                         TvPillButton(

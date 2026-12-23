@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
                                         onSelectSeason = { id, s -> vm.loadSeason(id, s) },
                                         onOpenActor = { vm.openActor(it) },
                                         onOpenTitle = { vm.openTitleDetail(it) },
+                                        onRateTitle = { item, rating -> vm.rateTitle(item, rating) },
                                     )
                                     else -> when (state.activeTab) {
                                         AppTab.HOME -> HomeScreen(
@@ -184,6 +185,11 @@ class MainActivity : ComponentActivity() {
                                             onOpenQrSetup = { vm.openQrDialog(true) },
                                             onRetryHome = { vm.refreshHome(force = true) },
                                             onToggleBoxOpen = { vm.toggleShelfBoxOpen(it) },
+                                            onOpenTastePicker = { vm.openTastePicker(true) },
+                                            onCloseTastePicker = { vm.openTastePicker(false) },
+                                            onRefreshForYou = { vm.refreshForYou(forceRefresh = true) },
+                                            onTasteSearchChange = { vm.searchTasteSeeds(it) },
+                                            onToggleTasteFavorite = { vm.toggleTasteFavorite(it) },
                                         )
                                         AppTab.SEARCH -> SearchScreen(
                                             state = state,

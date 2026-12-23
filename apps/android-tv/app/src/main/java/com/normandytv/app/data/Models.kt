@@ -612,3 +612,47 @@ data class CloudProfileSettingsRow(
     @SerialName("playback_json") val playback: JsonObject? = null,
     @SerialName("catalogs_json") val catalogs: JsonObject? = null,
 )
+
+@Serializable
+data class TasteSeedTitle(
+    val id: String = "",
+    val mediaType: String = "movie",
+    val title: String = "",
+    val poster: String? = null,
+    val releaseInfo: String? = null,
+)
+
+@Serializable
+data class ProfileTasteState(
+    val seedFavorites: List<TasteSeedTitle> = emptyList(),
+    val ratings: Map<String, String> = emptyMap(),
+    val likedTitles: List<TasteSeedTitle> = emptyList(),
+)
+
+@Serializable
+data class RecommendationSeedInput(
+    val id: String,
+    val mediaType: String,
+    val title: String,
+    val weight: Double = 1.0,
+    val origin: String = "watched",
+)
+
+@Serializable
+data class PersonalizedShelf(
+    val id: String = "",
+    val kind: String = "top_picks",
+    val title: String = "",
+    val subtitle: String? = null,
+    val reason: String? = null,
+    val source: String = "tmdb",
+    val items: List<MediaItem> = emptyList(),
+)
+
+@Serializable
+data class RecommendationsResult(
+    val shelves: List<PersonalizedShelf> = emptyList(),
+    val usedAi: Boolean = false,
+    val aiProvider: String? = null,
+    val tasteSummary: String? = null,
+)
