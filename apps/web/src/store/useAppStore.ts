@@ -27,6 +27,7 @@ import {
   type M3UChannel,
   type M3UPlaylistConfig,
   type PlaybackSettings,
+  type ProfileTasteState,
   type ResolvedStream,
   type SponsorBlockSegment,
   type SportKey,
@@ -37,6 +38,8 @@ import {
   type StremioVideoEpisode,
   type SubtitleStyleSettings,
   type SyncedByokKeys,
+  type TasteRatingValue,
+  type TasteSeedTitle,
   type TitleOptimizerConfig,
   type TransferImportCandidate,
   type UserProfile,
@@ -153,6 +156,7 @@ interface AppState {
   customCatalogs: CustomCatalogConfig[];
   watchlist: StremioMetaPreview[];
   watchedIds: string[];
+  tasteProfile: ProfileTasteState;
   playerVolume: number;
   playerMuted: boolean;
   byok: ByokBackendConfig;
@@ -236,6 +240,9 @@ interface AppState {
   toggleWatchlist: (item: StremioMetaPreview) => void;
   importWatchlist: (items: StremioMetaPreview[]) => number;
   toggleWatched: (id: string) => void;
+  rateTitle: (item: StremioMetaPreview, value: TasteRatingValue | null) => void;
+  setTasteSeeds: (seeds: TasteSeedTitle[]) => void;
+  toggleTasteSeed: (item: TasteSeedTitle) => void;
   setPlayerAudio: (volume: number, muted: boolean) => void;
   setByok: (cfg: ByokBackendConfig) => void;
   setKeySyncMode: (mode: KeySyncMode) => Promise<void>;
@@ -312,7 +319,25 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   studioOrder: ALL_STUDIO_IDS,
   alwaysOpenStudios: [],
   homeSectionOrder: ['hero', 'continue_watching'],
+  showForYouShelves: true,
+  enableAiForYouRows: true,
 };
+
+const DEFAULT_TASTE_PROFILE: ProfileTasteState = {
+  seedFavorites: [],
+  ratings: {},
+  likedTitles: [],
+};
+
+function normalizeTasteMediaKey(rawId: string): string {
+  const trimmed = String(rawId || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('tmdb:')) {
+    const core = trimmed.slice(5).split(':')[0]?.trim() || '';
+    return core ? `tmdb:${core}` : '';
+  }
+  return trimmed.split(':')[0]?.trim() || trimmed;
+}
 
 const DEFAULT_PLAYBACK: PlaybackSettings = {
   maxQuality: 'auto',
@@ -387,6 +412,7 @@ function createAccountScopedDefaults(): Partial<AppState> {
     customCatalogs: [],
     watchlist: [],
     watchedIds: [],
+    tasteProfile: DEFAULT_TASTE_PROFILE,
     watchHistory: {},
     followedTeams: ['northfield'],
     favoriteSports: [],
@@ -434,6 +460,7 @@ function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
     customCatalogs: state.customCatalogs,
     watchlist: state.watchlist,
     watchedIds: state.watchedIds,
+    tasteProfile: state.tasteProfile,
     profileOrder: state.profiles.map((p) => p.id),
     includeFtaFallback: state.includeFtaFallback,
     autoProxyWebStreams: state.autoProxyWebStreams,
@@ -602,6 +629,13 @@ function applySettingsSnapshot(
   if (snap.customCatalogs) next.customCatalogs = snap.customCatalogs;
   if (snap.watchlist) next.watchlist = snap.watchlist;
   if (snap.watchedIds) next.watchedIds = snap.watchedIds;
+  if (snap.tasteProfile) {
+    next.tasteProfile = {
+      seedFavorites: Array.isArray(snap.tasteProfile.seedFavorites) ? snap.tasteProfile.seedFavorites : [],
+      ratings: snap.tasteProfile.ratings && typeof snap.tasteProfile.ratings === 'object' ? snap.tasteProfile.ratings : {},
+      likedTitles: Array.isArray(snap.tasteProfile.likedTitles) ? snap.tasteProfile.likedTitles : [],
+    };
+  }
   if (typeof snap.includeFtaFallback === 'boolean') next.includeFtaFallback = snap.includeFtaFallback;
   if (typeof snap.autoProxyWebStreams === 'boolean') next.autoProxyWebStreams = snap.autoProxyWebStreams;
   if (snap.keySyncMode === 'rls' && snap.syncedByokKeys) {
@@ -684,6 +718,7 @@ export const useAppStore = create<AppState>()(
       customCatalogs: [],
       watchlist: [],
       watchedIds: [],
+      tasteProfile: DEFAULT_TASTE_PROFILE,
       playerVolume: 1,
       playerMuted: false,
       byok: DEFAULT_BYOK,
@@ -993,6 +1028,7 @@ export const useAppStore = create<AppState>()(
           lastProfileByUserId: s.cloudUserId
             ? { ...s.lastProfileByUserId, [s.cloudUserId]: activeProfileId }
             : s.lastProfileByUserId,
+          tasteProfile: cached?.tasteProfile ?? DEFAULT_TASTE_PROFILE,
           ...applySettingsSnapshot(cached, s),
         });
         if (s.cloudUserId && isValidUuid(activeProfileId)) {
@@ -1006,7 +1042,10 @@ export const useAppStore = create<AppState>()(
                   [activeProfileId]: remoteSettings,
                 },
                 ...(latest.activeProfileId === activeProfileId
-                  ? applySettingsSnapshot(remoteSettings, latest)
+                  ? {
+                      tasteProfile: remoteSettings.tasteProfile ?? DEFAULT_TASTE_PROFILE,
+                      ...applySettingsSnapshot(remoteSettings, latest),
+                    }
                   : {}),
               });
             })
@@ -1297,6 +1336,82 @@ export const useAppStore = create<AppState>()(
           const exists = s.watchedIds.includes(id);
           return {
             watchedIds: exists ? s.watchedIds.filter((x) => x !== id) : [id, ...s.watchedIds],
+          };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      rateTitle: (item, value) => {
+        const key = normalizeTasteMediaKey(item.id);
+        if (!key) return;
+        set((s) => {
+          const cur = s.tasteProfile ?? DEFAULT_TASTE_PROFILE;
+          const prevVal = cur.ratings[key];
+          const nextRatings = { ...cur.ratings };
+          const effectiveValue = value === null || value === prevVal ? null : value;
+          if (effectiveValue === null) {
+            delete nextRatings[key];
+          } else {
+            nextRatings[key] = effectiveValue;
+          }
+
+          const existingLiked = cur.likedTitles ?? [];
+          let nextLiked = existingLiked.filter((t) => normalizeTasteMediaKey(t.id) !== key);
+          if (effectiveValue === 'like') {
+            nextLiked = [
+              {
+                id: key,
+                mediaType: item.type === 'series' ? ('series' as const) : ('movie' as const),
+                title: item.name,
+                poster: item.poster,
+                releaseInfo: item.releaseInfo,
+                genres: item.genres,
+              },
+              ...nextLiked,
+            ].slice(0, 40);
+          }
+
+          return {
+            tasteProfile: {
+              ...cur,
+              ratings: nextRatings,
+              likedTitles: nextLiked,
+            },
+          };
+        });
+        triggerSettingsCloudSync(get());
+      },
+      setTasteSeeds: (seeds) => {
+        const seen = new Set<string>();
+        const deduped: TasteSeedTitle[] = [];
+        for (const seed of seeds) {
+          const key = normalizeTasteMediaKey(seed.id);
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          deduped.push({ ...seed, id: key });
+          if (deduped.length >= 15) break;
+        }
+        set((s) => ({
+          tasteProfile: {
+            ...(s.tasteProfile ?? DEFAULT_TASTE_PROFILE),
+            seedFavorites: deduped,
+          },
+        }));
+        triggerSettingsCloudSync(get());
+      },
+      toggleTasteSeed: (item) => {
+        const key = normalizeTasteMediaKey(item.id);
+        if (!key) return;
+        set((s) => {
+          const cur = s.tasteProfile ?? DEFAULT_TASTE_PROFILE;
+          const exists = cur.seedFavorites.some((x) => normalizeTasteMediaKey(x.id) === key);
+          const nextSeeds = exists
+            ? cur.seedFavorites.filter((x) => normalizeTasteMediaKey(x.id) !== key)
+            : [{ ...item, id: key }, ...cur.seedFavorites].slice(0, 15);
+          return {
+            tasteProfile: {
+              ...cur,
+              seedFavorites: nextSeeds,
+            },
           };
         });
         triggerSettingsCloudSync(get());
@@ -1626,6 +1741,7 @@ export const useAppStore = create<AppState>()(
         customCatalogs: s.customCatalogs,
         watchlist: s.watchlist,
         watchedIds: s.watchedIds,
+        tasteProfile: s.tasteProfile,
         playerVolume: s.playerVolume,
         playerMuted: s.playerMuted,
         byok: s.byok,

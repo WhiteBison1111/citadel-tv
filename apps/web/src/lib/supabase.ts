@@ -10,6 +10,7 @@ import type {
   KeySyncMode,
   M3UPlaylistConfig,
   PlaybackSettings,
+  ProfileTasteState,
   SportKey,
   StremioMetaPreview,
   SubtitleStyleSettings,
@@ -74,6 +75,7 @@ export interface CloudProfileSettingsPayload {
   customCatalogs?: CustomCatalogConfig[];
   watchlist?: StremioMetaPreview[];
   watchedIds?: string[];
+  tasteProfile?: ProfileTasteState;
   profileOrder?: string[];
   includeFtaFallback: boolean;
   autoProxyWebStreams: boolean;
@@ -150,6 +152,7 @@ export async function syncProfileSettingsToCloud(
         customCatalogs: payload.customCatalogs ?? [],
         watchlist: payload.watchlist ?? [],
         watchedIds: payload.watchedIds ?? [],
+        tasteProfile: payload.tasteProfile,
         profileOrder: payload.profileOrder ?? [],
         favoriteSports: payload.favoriteSports ?? [],
         favoriteLeagues: payload.favoriteLeagues ?? [],
@@ -260,6 +263,7 @@ interface RawSettingsRow {
     customCatalogs?: CustomCatalogConfig[];
     watchlist?: StremioMetaPreview[];
     watchedIds?: string[];
+    tasteProfile?: ProfileTasteState;
     profileOrder?: string[];
     favoriteSports?: SportKey[];
     favoriteLeagues?: string[];
@@ -323,6 +327,17 @@ function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayloa
     }
     if (Array.isArray(row.catalogs_json.watchedIds)) {
       result.watchedIds = row.catalogs_json.watchedIds;
+    }
+    if (
+      row.catalogs_json.tasteProfile &&
+      typeof row.catalogs_json.tasteProfile === 'object'
+    ) {
+      const tp = row.catalogs_json.tasteProfile as Partial<ProfileTasteState>;
+      result.tasteProfile = {
+        seedFavorites: Array.isArray(tp.seedFavorites) ? tp.seedFavorites : [],
+        ratings: tp.ratings && typeof tp.ratings === 'object' ? tp.ratings : {},
+        likedTitles: Array.isArray(tp.likedTitles) ? tp.likedTitles : [],
+      };
     }
     if (Array.isArray(row.catalogs_json.profileOrder)) {
       result.profileOrder = row.catalogs_json.profileOrder;

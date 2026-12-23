@@ -1670,6 +1670,53 @@ export const SettingsPage: React.FC = () => {
 
               <div className="flex items-center justify-between px-4 py-3 text-xs">
                 <div>
+                  <div className="font-semibold text-white">For You Personalized Rows</div>
+                  <div className="text-zinc-400">
+                    Netflix-style picks based on each profile&apos;s watch history, likes &amp; starter favorites
+                  </div>
+                </div>
+                <button
+                  data-focusable="true"
+                  onClick={() =>
+                    setAppearance({
+                      ...appearance,
+                      showForYouShelves: !(appearance.showForYouShelves !== false),
+                    })
+                  }
+                  className={`rounded-full px-3.5 py-1 font-bold ${
+                    appearance.showForYouShelves !== false ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {appearance.showForYouShelves !== false ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between px-4 py-3 text-xs">
+                <div>
+                  <div className="font-semibold text-white">AI-Curated Theme Rows</div>
+                  <div className="text-zinc-400">
+                    Add dynamic thematic micro-genre rows using synced Gemini, Groq, Custom AI, or Workers AI
+                  </div>
+                </div>
+                <button
+                  data-focusable="true"
+                  disabled={appearance.showForYouShelves === false}
+                  onClick={() =>
+                    setAppearance({
+                      ...appearance,
+                      enableAiForYouRows: !(appearance.enableAiForYouRows !== false),
+                    })
+                  }
+                  className={`rounded-full px-3.5 py-1 font-bold disabled:opacity-40 ${
+                    appearance.enableAiForYouRows !== false ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {appearance.enableAiForYouRows !== false ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between px-4 py-3 text-xs">
+                <div>
                   <div className="font-semibold text-white">Show Card Titles &amp; Info</div>
                   <div className="text-zinc-400">Turn off for clean poster-only Nuvio artwork walls</div>
                 </div>

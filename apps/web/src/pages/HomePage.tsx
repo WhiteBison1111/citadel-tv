@@ -8,9 +8,12 @@ import {
   Loader2,
   Play,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
+  ThumbsDown,
   X,
 } from 'lucide-react';
 import {
@@ -30,6 +33,8 @@ import {
   type CardScale,
   type HeroSourceMode,
   type KidsCatalogShelf,
+  type PersonalizedShelf,
+  type RecommendationSeedInput,
   type ResolvedStream,
   type StreamingServiceShelf,
   type StudioCatalogShelf,
@@ -55,6 +60,7 @@ import {
   fetchAddonMeta,
   fetchDiscoverCategory,
   fetchKidsCatalogs,
+  fetchPersonalizedRecommendations,
   fetchPopularCatalog,
   fetchStreamingServiceShelves,
   fetchStreamsForTitle,
@@ -62,6 +68,7 @@ import {
   fetchTitleDetails,
 } from '../lib/api';
 import { TitleDetailView } from '../components/TitleDetailView';
+import { TasteTunerModal } from '../components/TasteTunerModal';
 
 interface LiveCatalogShelf {
   key: string;
@@ -83,6 +90,29 @@ const AUTO_PREFETCH_PAGE_LIMIT = 3;
 function mergeUniqueCatalogItems<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
   const seen = new Set(existing.map((item) => item.id));
   return [...existing, ...incoming.filter((item) => !seen.has(item.id))];
+}
+
+function normalizeTasteKey(rawId: string): string {
+  const trimmed = String(rawId || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('tmdb:')) {
+    const core = trimmed.slice(5).split(':')[0]?.trim() || '';
+    return core ? `tmdb:${core}` : '';
+  }
+  return trimmed.split(':')[0]?.trim() || trimmed;
+}
+
+const FOR_YOU_CACHE_TTL_MS = 6 * 3600_000;
+
+interface ForYouClientCacheEntry {
+  fingerprint: string;
+  shelves: PersonalizedShelf[];
+  usedAi: boolean;
+  aiProvider?: string;
+  aiModel?: string;
+  tasteSummary?: string;
+  configured: boolean;
+  savedAt: number;
 }
 
 function catalogInitials(name: string): string {
@@ -123,8 +153,11 @@ export const HomePage: React.FC = () => {
     customCatalogs,
     watchlist,
     watchedIds,
+    tasteProfile,
     toggleWatchlist,
     toggleWatched,
+    rateTitle,
+    toggleTasteSeed,
     appearance,
     setAppearance,
     playback,
@@ -152,6 +185,14 @@ export const HomePage: React.FC = () => {
   const [liveShelves, setLiveShelves] = useState<LiveCatalogShelf[]>([]);
   const [showQuickCustomize, setShowQuickCustomize] = useState(false);
   const [failedLogoId, setFailedLogoId] = useState<string | null>(null);
+  const [showTasteModal, setShowTasteModal] = useState(false);
+  const [forYouShelves, setForYouShelves] = useState<PersonalizedShelf[]>([]);
+  const [forYouLoading, setForYouLoading] = useState(false);
+  const [forYouConfigured, setForYouConfigured] = useState(true);
+  const [forYouUsedAi, setForYouUsedAi] = useState(false);
+  const [forYouTasteSummary, setForYouTasteSummary] = useState<string | undefined>(undefined);
+  const [forYouRefreshNonce, setForYouRefreshNonce] = useState(0);
+  const forYouForceNextRef = useRef(false);
 
   useEffect(() => {
     if (librarySearchOpen) {
@@ -199,6 +240,188 @@ export const HomePage: React.FC = () => {
   const isActualKidsProfile = activeProfile?.type === 'kids';
   const isKidsProfile = isActualKidsProfile || kidsModeOverride;
   const profileHistory = watchHistory[activeProfileId] ?? [];
+  const showForYouShelves = appearance.showForYouShelves !== false;
+  const enableAiForYouRows = appearance.enableAiForYouRows !== false;
+
+  const dislikedKeySet = useMemo(() => {
+    const out = new Set<string>();
+    for (const [k, v] of Object.entries(tasteProfile?.ratings ?? {})) {
+      if (v === 'dislike') out.add(normalizeTasteKey(k));
+    }
+    return out;
+  }, [tasteProfile?.ratings]);
+
+  const forYouInput = useMemo(() => {
+    const seedMap = new Map<string, RecommendationSeedInput>();
+    const addSeed = (seed: RecommendationSeedInput) => {
+      const key = normalizeTasteKey(seed.id);
+      if (!key || dislikedKeySet.has(key)) return;
+      const existing = seedMap.get(key);
+      if (!existing || (seed.weight ?? 1) > (existing.weight ?? 1)) {
+        seedMap.set(key, { ...seed, id: key });
+      }
+    };
+
+    for (const fav of tasteProfile?.seedFavorites ?? []) {
+      addSeed({ id: fav.id, mediaType: fav.mediaType, title: fav.title, weight: 3, origin: 'favorite' });
+    }
+    for (const liked of tasteProfile?.likedTitles ?? []) {
+      addSeed({ id: liked.id, mediaType: liked.mediaType, title: liked.title, weight: 3, origin: 'liked' });
+    }
+    for (const h of profileHistory) {
+      if (h.mediaType !== 'movie' && h.mediaType !== 'series') continue;
+      const pct = h.durationSec > 0 ? h.positionSec / h.durationSec : 0;
+      addSeed({
+        id: h.mediaId,
+        mediaType: h.mediaType,
+        title: h.title,
+        weight: pct >= 0.5 ? 2.5 : 1.5,
+        origin: 'watched',
+      });
+    }
+    for (const w of watchlist) {
+      if (w.type !== 'movie' && w.type !== 'series') continue;
+      addSeed({ id: w.id, mediaType: w.type, title: w.name, weight: 1, origin: 'watchlist' });
+    }
+
+    const seeds = [...seedMap.values()]
+      .sort((a, b) => (b.weight ?? 1) - (a.weight ?? 1))
+      .slice(0, 20);
+
+    const excludeSet = new Set<string>();
+    for (const wid of watchedIds) excludeSet.add(normalizeTasteKey(wid));
+    for (const h of profileHistory) {
+      if (h.mediaType === 'movie' || h.mediaType === 'series') {
+        excludeSet.add(normalizeTasteKey(h.mediaId));
+      }
+    }
+    for (const dk of dislikedKeySet) excludeSet.add(dk);
+    const excludeIds = [...excludeSet].filter(Boolean).slice(0, 250);
+
+    const titleLookup = new Map<string, string>();
+    for (const h of profileHistory) titleLookup.set(normalizeTasteKey(h.mediaId), h.title);
+    for (const w of watchlist) titleLookup.set(normalizeTasteKey(w.id), w.name);
+    for (const p of popularMovies) titleLookup.set(normalizeTasteKey(p.id), p.name);
+    for (const p of popularSeries) titleLookup.set(normalizeTasteKey(p.id), p.name);
+    const dislikedTitles = [...dislikedKeySet]
+      .map((k) => titleLookup.get(k))
+      .filter((t): t is string => Boolean(t))
+      .slice(0, 20);
+
+    const fingerprint = JSON.stringify({
+      k: isKidsProfile ? 1 : 0,
+      ai: enableAiForYouRows ? 1 : 0,
+      s: seeds.slice(0, 10).map((s) => `${s.id}:${s.weight ?? 1}`),
+      d: [...dislikedKeySet].sort().slice(0, 20),
+    });
+
+    return { seeds, excludeIds, dislikedTitles, fingerprint };
+  }, [
+    tasteProfile?.seedFavorites,
+    tasteProfile?.likedTitles,
+    profileHistory,
+    watchlist,
+    watchedIds,
+    dislikedKeySet,
+    popularMovies,
+    popularSeries,
+    isKidsProfile,
+    enableAiForYouRows,
+  ]);
+
+  useEffect(() => {
+    if (!showForYouShelves || forYouInput.seeds.length === 0) {
+      setForYouShelves([]);
+      setForYouLoading(false);
+      setForYouUsedAi(false);
+      setForYouTasteSummary(undefined);
+      return;
+    }
+
+    const storageKey = `citadel:for-you-cache:v1:${activeProfileId}:${isKidsProfile ? 'kids' : 'std'}`;
+    const forceRefresh = forYouForceNextRef.current;
+    forYouForceNextRef.current = false;
+
+    if (!forceRefresh) {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (raw) {
+          const cached = JSON.parse(raw) as ForYouClientCacheEntry;
+          if (
+            cached.fingerprint === forYouInput.fingerprint &&
+            Date.now() - cached.savedAt < FOR_YOU_CACHE_TTL_MS &&
+            Array.isArray(cached.shelves) &&
+            cached.shelves.length > 0
+          ) {
+            setForYouShelves(cached.shelves);
+            setForYouUsedAi(Boolean(cached.usedAi));
+            setForYouTasteSummary(cached.tasteSummary);
+            setForYouConfigured(cached.configured !== false);
+            setForYouLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // Ignore stale or malformed cache
+      }
+    }
+
+    const controller = new AbortController();
+    setForYouLoading(true);
+    void fetchPersonalizedRecommendations(
+      {
+        profileId: activeProfileId,
+        profileName: activeProfile?.name,
+        kids: isKidsProfile,
+        seeds: forYouInput.seeds,
+        excludeIds: forYouInput.excludeIds,
+        dislikedTitles: forYouInput.dislikedTitles,
+        includeAi: enableAiForYouRows,
+        forceRefresh,
+      },
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setForYouConfigured(res.configured !== false);
+        setForYouShelves(res.shelves ?? []);
+        setForYouUsedAi(Boolean(res.usedAi));
+        setForYouTasteSummary(res.tasteSummary);
+        if ((res.shelves?.length ?? 0) > 0) {
+          try {
+            const entry: ForYouClientCacheEntry = {
+              fingerprint: forYouInput.fingerprint,
+              shelves: res.shelves,
+              usedAi: Boolean(res.usedAi),
+              aiProvider: res.aiProvider,
+              aiModel: res.aiModel,
+              tasteSummary: res.tasteSummary,
+              configured: res.configured !== false,
+              savedAt: Date.now(),
+            };
+            window.localStorage.setItem(storageKey, JSON.stringify(entry));
+          } catch {
+            // Non-fatal quota error
+          }
+        }
+      })
+      .catch(() => {
+        // Leave previous shelves intact on transient error
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setForYouLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [
+    showForYouShelves,
+    activeProfileId,
+    activeProfile?.name,
+    isKidsProfile,
+    enableAiForYouRows,
+    forYouInput.fingerprint,
+    forYouRefreshNonce,
+  ]);
 
   const enabledStreamingServiceIds = useMemo(() => {
     const all = STREAMING_SERVICE_CATALOGS.map((s) => s.id);
@@ -1230,6 +1453,8 @@ export const HomePage: React.FC = () => {
         onOpenActor={(id, name) => openActorProfile(id, name)}
         onToggleWatchlist={(item) => toggleWatchlist(item)}
         onToggleWatched={(id) => toggleWatched(id)}
+        tasteRating={tasteProfile?.ratings?.[normalizeTasteKey(selectedTitle.id)] ?? null}
+        onRateTitle={(item, value) => rateTitle(item, value)}
         onPlayTitle={handlePlayTitle}
       />
     );
@@ -1402,7 +1627,11 @@ export const HomePage: React.FC = () => {
     );
   };
 
-  const renderMediaCard = (item: StremioMetaPreview, keyPrefix: string) => {
+  const renderMediaCard = (
+    item: StremioMetaPreview,
+    keyPrefix: string,
+    opts?: { onDismiss?: () => void },
+  ) => {
     const clean = optimizeTitle(item.name, titleOptimizer).cleanTitle;
     const saved = watchlist.some((w) => w.id === item.id);
     const thumbUrl =
@@ -1462,8 +1691,22 @@ export const HomePage: React.FC = () => {
           )}
         </button>
 
-        {/* Subtle Hover Quick Actions: Instant Autoplay + Watchlist Toggle */}
+        {/* Subtle Hover Quick Actions: Instant Autoplay + Watchlist Toggle + Optional Dismiss */}
         <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+          {opts?.onDismiss && (
+            <button
+              type="button"
+              title={`Not interested in ${clean}`}
+              aria-label={`Not interested in ${clean}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                opts.onDismiss?.();
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/80 text-zinc-200 shadow-lg transition hover:border-rose-400/60 hover:bg-rose-600/80 hover:text-white"
+            >
+              <ThumbsDown className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             title={`Play ${clean}`}
@@ -1995,6 +2238,34 @@ export const HomePage: React.FC = () => {
               </select>
             </div>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setAppearance({
+                    ...appearance,
+                    showForYouShelves: !showForYouShelves,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-semibold transition ${
+                  showForYouShelves
+                    ? 'border-white/30 bg-white/15 text-white'
+                    : 'border-white/10 bg-white/5 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 accent-text" />
+                <span>For You Rows: {showForYouShelves ? 'On' : 'Off'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTasteModal(true)}
+                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+              >
+                Tune Taste
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2105,6 +2376,142 @@ export const HomePage: React.FC = () => {
                 </div>
               )}
             </section>
+          )}
+
+          {/* Personalized "For You" Shelves (TMDB Taste Engine + Optional AI Theme Rails) */}
+          {activeGenreId === 'all' && showForYouShelves && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Sparkles className="h-4 w-4 accent-text" />
+                    <h2 className="text-base font-bold text-white">
+                      For {activeProfile?.name || 'You'}
+                    </h2>
+                    <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-300">
+                      {forYouUsedAi ? 'AI + TMDB' : 'TMDB'}
+                    </span>
+                  </div>
+                  {forYouTasteSummary && (
+                    <p className="mt-0.5 text-xs text-zinc-400">{forYouTasteSummary}</p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setShowTasteModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/15 hover:text-white"
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    <span>Tune Taste</span>
+                  </button>
+                  {forYouInput.seeds.length > 0 && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={forYouLoading}
+                      onClick={() => {
+                        forYouForceNextRef.current = true;
+                        setForYouRefreshNonce((n) => n + 1);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/15 hover:text-white disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${forYouLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {!forYouConfigured ? (
+                <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                  Add your TMDB API key in Settings → API Keys &amp; Backend to unlock personalized For You rows.
+                </div>
+              ) : forYouInput.seeds.length === 0 ? (
+                <div className="tv-panel flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-gradient-to-r from-white/[0.05] to-transparent p-5">
+                  <div className="max-w-xl">
+                    <div className="text-sm font-bold text-white">
+                      Personalize your Home screen
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Pick 3–5 favorite movies or TV shows — or start watching — to unlock dynamic &ldquo;Top Picks&rdquo;, &ldquo;Because you watched&rdquo;, and AI-curated theme rows tailored to {activeProfile?.name || 'this profile'}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setShowTasteModal(true)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full accent-bg px-5 py-2.5 text-xs font-bold shadow"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Pick Favorites</span>
+                  </button>
+                </div>
+              ) : forYouLoading && forYouShelves.length === 0 ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs text-zinc-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin accent-text" />
+                    <span>Building personalized recommendations for {activeProfile?.name || 'you'}...</span>
+                  </div>
+                  <div className={`flex ${gapClass} overflow-x-hidden pb-2`}>
+                    {Array.from({ length: 6 }).map((_, idx) => (
+                      <div
+                        key={`fy-skel-${idx}`}
+                        className={`shrink-0 animate-pulse rounded-2xl bg-white/[0.05] ${rowCardWidthClass} ${
+                          cardStyle === 'landscape' ? 'aspect-video' : 'aspect-[2/3]'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                forYouShelves.map((shelf) => {
+                  const shelfItems = shelf.items
+                    .filter(filterItem)
+                    .filter((item) => !dislikedKeySet.has(normalizeTasteKey(item.id)));
+                  if (shelfItems.length === 0) return null;
+                  return (
+                    <section key={`fy-${shelf.id}`} className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-semibold text-white">{shelf.title}</h3>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                shelf.source === 'ai'
+                                  ? 'border-fuchsia-400/30 bg-fuchsia-500/15 text-fuchsia-200'
+                                  : 'border-white/10 bg-white/5 text-zinc-400'
+                              }`}
+                            >
+                              {shelf.source === 'ai' ? 'AI Pick' : 'TMDB'}
+                            </span>
+                          </div>
+                          {shelf.subtitle && (
+                            <p className="mt-0.5 text-[11px] text-zinc-400">{shelf.subtitle}</p>
+                          )}
+                        </div>
+                        <span className="text-xs text-zinc-500">{shelfItems.length} titles</span>
+                      </div>
+                      <div
+                        className={
+                          layoutMode === 'row'
+                            ? `flex ${gapClass} overflow-x-auto pb-3`
+                            : `grid ${gapClass} ${gridColsClass}`
+                        }
+                      >
+                        {shelfItems.map((item) =>
+                          renderMediaCard(item, `foryou-${shelf.id}`, {
+                            onDismiss: () => rateTitle(item, 'dislike'),
+                          }),
+                        )}
+                      </div>
+                    </section>
+                  );
+                })
+              )}
+            </div>
           )}
 
           {/* TMDB Popular Movies / TV Shows (extra catalog source beside addons) */}
@@ -2655,6 +3062,32 @@ export const HomePage: React.FC = () => {
           <span>{resolvingPlaybackMsg}</span>
         </div>
       )}
+
+      {/* Taste Tuner Modal */}
+      <TasteTunerModal
+        open={showTasteModal}
+        onClose={() => setShowTasteModal(false)}
+        profileName={activeProfile?.name || 'You'}
+        isKidsProfile={isKidsProfile}
+        tasteProfile={tasteProfile ?? { seedFavorites: [], ratings: {}, likedTitles: [] }}
+        suggestedStarters={
+          isKidsProfile
+            ? kidsShelves.flatMap((s) => s.items)
+            : [...popularMovies, ...popularSeries]
+        }
+        enableAiRows={enableAiForYouRows}
+        onToggleAiRows={(enabled) =>
+          setAppearance({ ...appearance, enableAiForYouRows: enabled })
+        }
+        onToggleSeed={(seed) => toggleTasteSeed(seed)}
+        onClearRating={(id) =>
+          rateTitle({ id, type: 'movie', name: id }, null)
+        }
+        onApplyAndRefresh={() => {
+          forYouForceNextRef.current = true;
+          setForYouRefreshNonce((n) => n + 1);
+        }}
+      />
       </div>
     </div>
   );

@@ -16,6 +16,8 @@ import {
   Search,
   Sparkles,
   Star,
+  ThumbsDown,
+  ThumbsUp,
   Tv,
   Volume2,
   VolumeX,
@@ -35,6 +37,7 @@ import {
   type StremioMeta,
   type StremioMetaPreview,
   type StremioVideoEpisode,
+  type TasteRatingValue,
   type TitleOptimizerConfig,
   type TmdbEpisodeInfo,
   type TmdbSeasonDetails,
@@ -72,6 +75,8 @@ interface TitleDetailViewProps {
   onOpenActor: (actorId: number, actorName?: string) => void;
   onToggleWatchlist: (item: StremioMetaPreview) => void;
   onToggleWatched: (id: string) => void;
+  tasteRating?: TasteRatingValue | null;
+  onRateTitle?: (item: StremioMetaPreview, value: TasteRatingValue | null) => void;
   onPlayTitle: (
     meta: StremioMeta,
     stream?: ResolvedStream,
@@ -119,6 +124,8 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
   onOpenActor,
   onToggleWatchlist,
   onToggleWatched,
+  tasteRating,
+  onRateTitle,
   onPlayTitle,
 }) => {
   const [tmdbDetails, setTmdbDetails] = useState<TmdbTitleDetails | null>(null);
@@ -673,6 +680,43 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                 <Check className="h-3.5 w-3.5" />
                 <span>{isWatched ? 'Watched' : 'Mark Watched'}</span>
               </button>
+
+              {onRateTitle && (
+                <>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    title={tasteRating === 'like' ? 'Remove Like' : 'More like this'}
+                    onClick={() =>
+                      onRateTitle(enrichedMeta, tasteRating === 'like' ? null : 'like')
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                      tasteRating === 'like'
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                        : 'border-white/15 bg-white/10 text-zinc-200 hover:bg-white/15'
+                    }`}
+                  >
+                    <ThumbsUp className={`h-3.5 w-3.5 ${tasteRating === 'like' ? 'fill-current' : ''}`} />
+                    <span>{tasteRating === 'like' ? 'Liked' : 'Like'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    title={tasteRating === 'dislike' ? 'Undo Not for me' : 'Less like this / Hide from For You'}
+                    onClick={() =>
+                      onRateTitle(enrichedMeta, tasteRating === 'dislike' ? null : 'dislike')
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                      tasteRating === 'dislike'
+                        ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                        : 'border-white/15 bg-white/10 text-zinc-200 hover:bg-white/15'
+                    }`}
+                  >
+                    <ThumbsDown className={`h-3.5 w-3.5 ${tasteRating === 'dislike' ? 'fill-current' : ''}`} />
+                    <span>{tasteRating === 'dislike' ? 'Not for me' : 'Dislike'}</span>
+                  </button>
+                </>
+              )}
 
               {tmdbDetails?.trailerUrl && (
                 <a

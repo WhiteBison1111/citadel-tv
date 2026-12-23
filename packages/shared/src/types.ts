@@ -764,6 +764,10 @@ export interface AppearanceSettings {
   studioOrder?: string[];
   alwaysOpenStudios?: string[];
   homeSectionOrder?: string[];
+  /** Show personalized "For You" shelves on Discover Home. */
+  showForYouShelves?: boolean;
+  /** Enable AI-curated Netflix-style thematic micro-genre rows inside "For You". */
+  enableAiForYouRows?: boolean;
 }
 
 export interface PlaybackSettings {
@@ -1068,4 +1072,61 @@ export interface WeTubeStreamResponse {
   embedUrl: string;
   mode: 'direct' | 'embed';
   note?: string;
+}
+
+export type TasteRatingValue = 'like' | 'dislike';
+
+export interface TasteSeedTitle {
+  id: string;
+  mediaType: 'movie' | 'series';
+  title: string;
+  poster?: string;
+  releaseInfo?: string;
+  genres?: string[];
+}
+
+export interface ProfileTasteState {
+  seedFavorites: TasteSeedTitle[];
+  ratings: Record<string, TasteRatingValue>;
+  likedTitles?: TasteSeedTitle[];
+}
+
+export interface RecommendationSeedInput {
+  id: string;
+  mediaType: 'movie' | 'series';
+  title: string;
+  weight?: number;
+  origin?: 'watched' | 'liked' | 'favorite' | 'watchlist';
+}
+
+export interface PersonalizedShelf {
+  id: string;
+  kind: 'top_picks' | 'because_watched' | 'creator_spotlight' | 'ai_theme';
+  title: string;
+  subtitle?: string;
+  reason?: string;
+  source: 'tmdb' | 'ai';
+  items: StremioMetaPreview[];
+}
+
+export interface RecommendationsRequest {
+  profileId: string;
+  profileName?: string;
+  kids?: boolean;
+  seeds: RecommendationSeedInput[];
+  excludeIds: string[];
+  dislikedTitles?: string[];
+  includeAi?: boolean;
+  forceRefresh?: boolean;
+}
+
+export interface RecommendationsResponse {
+  shelves: PersonalizedShelf[];
+  configured: boolean;
+  usedAi: boolean;
+  aiProvider?: string;
+  aiModel?: string;
+  tasteSummary?: string;
+  generatedAt: string;
+  source: 'kv-cache' | 'live';
 }

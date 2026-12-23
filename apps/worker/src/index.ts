@@ -11,6 +11,7 @@ import { segmentRoutes } from './routes/segments.js';
 import { liveTvRoutes, refreshPublicGuideCache } from './routes/livetv.js';
 import { wetubeRoutes } from './routes/wetube.js';
 import { configRoutes } from './routes/config.js';
+import { recommendationsRoutes } from './routes/recommendations.js';
 import { runM3UHealthCheck } from './jobs/m3uHealthCheck.js';
 
 export const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -58,6 +59,7 @@ app.route('/api/segments', segmentRoutes);
 app.route('/api/livetv', liveTvRoutes);
 app.route('/api/wetube', wetubeRoutes);
 app.route('/api/config', configRoutes);
+app.route('/api/recommendations', recommendationsRoutes);
 
 app.post('/api/sports/health-check', async (c) => {
   const result = await runM3UHealthCheck(c.env);

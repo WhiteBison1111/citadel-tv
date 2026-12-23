@@ -15,6 +15,8 @@ import {
   type MatchedSportStream,
   type MediaSegments,
   type PublicIptvPreset,
+  type RecommendationsRequest,
+  type RecommendationsResponse,
   type ResolvedStream,
   type ScannedSportsAddonSummary,
   type SportKey,
@@ -31,6 +33,7 @@ import {
   type StremioMeta,
   type StremioMetaPreview,
   type StremioStream,
+  type TasteSeedTitle,
   type TitleOptimizerConfig,
   type TmdbSeasonDetails,
   type TmdbTitleDetails,
@@ -1874,4 +1877,27 @@ export function triggerThumbPrewarm(
     `${base}/thumbs/prewarm?url=${encodeURIComponent(rawUrl)}&duration=${dur}${focusPart}`,
     { signal: AbortSignal.timeout(2500) },
   ).catch(() => {});
+}
+
+export async function fetchPersonalizedRecommendations(
+  body: RecommendationsRequest,
+  options?: { signal?: AbortSignal },
+): Promise<RecommendationsResponse> {
+  return postJson<RecommendationsResponse>('/api/recommendations/for-you', body, undefined, {
+    timeoutMs: 20000,
+    signal: options?.signal,
+  });
+}
+
+export async function searchTasteSeeds(
+  query: string,
+  kids = false,
+): Promise<{ items: TasteSeedTitle[]; configured: boolean }> {
+  const clean = query.trim();
+  if (clean.length < 2) return { items: [], configured: true };
+  return getJson<{ items: TasteSeedTitle[]; configured: boolean }>(
+    `/api/recommendations/search-seeds?q=${encodeURIComponent(clean)}&kids=${kids ? '1' : '0'}`,
+    undefined,
+    { timeoutMs: 8000 },
+  );
 }
