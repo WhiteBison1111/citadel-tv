@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   ArrowDown,
   ArrowLeftRight,
@@ -16,6 +17,7 @@ import {
   Lock,
   PlayCircle,
   Plus,
+  QrCode,
   RefreshCw,
   Shield,
   Sliders,
@@ -86,6 +88,13 @@ import {
   type InstalledAppInfo,
   type UpdateProgressState,
 } from '../lib/appUpdater';
+import {
+  clearRuntimeSupabase,
+  configureRuntimeSupabase,
+  getActiveSupabaseConfig,
+  onSupabaseConfigChange,
+} from '../lib/supabase';
+import { DevicePairModal } from '../components/DevicePairModal';
 import { getDeviceLocale } from '../lib/playerBridge';
 import {
   findInstalledSportsPreset,
@@ -243,6 +252,46 @@ export const SettingsPage: React.FC = () => {
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressState | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
   const [updateNeedsPerm, setUpdateNeedsPerm] = useState(false);
+
+  // Runtime Cloud Sync (Supabase) & Device Pairing state
+  const [supaConfigInfo, setSupaConfigInfo] = useState(() => getActiveSupabaseConfig());
+  const [runtimeSupaUrl, setRuntimeSupaUrl] = useState(() => getActiveSupabaseConfig().url);
+  const [runtimeSupaKey, setRuntimeSupaKey] = useState(() => getActiveSupabaseConfig().anonKey);
+  const [supaConfigMsg, setSupaConfigMsg] = useState<string | null>(null);
+  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | null>(null);
+  const [apkQrDataUrl, setApkQrDataUrl] = useState<string>('');
+
+  const LATEST_APK_URL =
+    'https://github.com/WhiteBison1111/citadel-tv/releases/download/latest/CitadelTV-android-universal.apk';
+
+  useEffect(() => {
+    return onSupabaseConfigChange(() => {
+      const cfg = getActiveSupabaseConfig();
+      setSupaConfigInfo(cfg);
+      setRuntimeSupaUrl(cfg.url);
+      setRuntimeSupaKey(cfg.anonKey);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'about') return;
+    let cancelled = false;
+    void QRCode.toDataURL(LATEST_APK_URL, {
+      width: 180,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#09090b', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setApkQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setApkQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section]);
 
   useEffect(() => {
     if (section !== 'about') return;
@@ -4520,6 +4569,102 @@ export const SettingsPage: React.FC = () => {
               )}
             </div>
 
+            {/* Cloud Sync (Supabase) & QR Device Pairing */}
+            <div className="rounded-2xl border border-sky-500/25 bg-sky-500/5 p-4 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Cloud Sync (Supabase) &amp; QR Device Pairing
+                  </h2>
+                  <p className="text-xs text-zinc-400">
+                    Connect phones, tablets, or Android TVs by scanning a QR code — or configure
+                    Supabase at runtime on unpaired public APK builds.
+                  </p>
+                </div>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                    supaConfigInfo.source === 'none'
+                      ? 'bg-amber-500/15 text-amber-300'
+                      : 'bg-emerald-500/15 text-emerald-300'
+                  }`}
+                >
+                  {supaConfigInfo.source === 'runtime'
+                    ? 'Connected (Paired)'
+                    : supaConfigInfo.source === 'env'
+                      ? 'Connected (Build Env)'
+                      : 'Not Configured'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalMode('show')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-black hover:bg-zinc-200"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>Pair Another Device (QR)</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalMode('scan')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>Scan / Paste Pair Code</span>
+                </button>
+              </div>
+
+              <div className="grid gap-2.5 pt-1 md:grid-cols-2">
+                <input
+                  value={runtimeSupaUrl}
+                  onChange={(e) => setRuntimeSupaUrl(e.target.value)}
+                  placeholder="https://your-project.supabase.co"
+                  className="rounded-xl border border-white/10 bg-black/50 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-white/30 focus:outline-none"
+                />
+                <input
+                  type={showSecrets ? 'text' : 'password'}
+                  value={runtimeSupaKey}
+                  onChange={(e) => setRuntimeSupaKey(e.target.value)}
+                  placeholder="Supabase anon public key..."
+                  className="rounded-xl border border-white/10 bg-black/50 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-white/30 focus:outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    const ok = configureRuntimeSupabase(runtimeSupaUrl, runtimeSupaKey);
+                    setSupaConfigMsg(
+                      ok
+                        ? 'Cloud Sync saved! Open Profiles to sign in.'
+                        : 'Enter a valid https:// Supabase URL and non-empty anon key.',
+                    );
+                  }}
+                  className="rounded-xl accent-bg px-3.5 py-1.5 text-xs font-semibold"
+                >
+                  Save Cloud Sync
+                </button>
+                {supaConfigInfo.source === 'runtime' && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => {
+                      clearRuntimeSupabase();
+                      setSupaConfigMsg('Cleared runtime Cloud Sync override.');
+                    }}
+                    className="rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/10"
+                  >
+                    Reset Override
+                  </button>
+                )}
+                {supaConfigMsg && <span className="text-xs text-zinc-300">{supaConfigMsg}</span>}
+              </div>
+            </div>
+
             {/* Bring Your Own Worker */}
             <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -4982,6 +5127,55 @@ export const SettingsPage: React.FC = () => {
               )}
             </div>
 
+            {/* Install on Android & Android TV */}
+            <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="min-w-[220px] flex-1 space-y-2">
+                  <div className="text-sm font-semibold text-white">
+                    Install on Android &amp; Android TV
+                  </div>
+                  <p className="text-zinc-400">
+                    One-time install with permanent release signing — all future updates arrive
+                    directly inside the app.
+                  </p>
+                  <div className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-[11px] text-zinc-300">
+                    TV Downloader short link:{' '}
+                    <code className="font-semibold text-emerald-300">
+                      {typeof window !== 'undefined' && /^https?:/i.test(window.location.origin) && !window.location.origin.includes('localhost')
+                        ? `${window.location.origin}/apk`
+                        : 'https://github.com/WhiteBison1111/citadel-tv/releases/tag/latest'}
+                    </code>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <a
+                      href={LATEST_APK_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 font-bold text-black hover:bg-zinc-200"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download Android APK</span>
+                    </a>
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => setPairModalMode('show')}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-4 py-1.5 font-semibold text-white hover:bg-white/20"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      <span>Show Pairing QR</span>
+                    </button>
+                  </div>
+                </div>
+                {apkQrDataUrl && (
+                  <div className="flex flex-col items-center gap-1.5 rounded-2xl bg-white p-2.5 text-center shadow-lg">
+                    <img src={apkQrDataUrl} alt="Download Android APK QR Code" className="h-28 w-28" />
+                    <span className="text-[10px] font-bold text-zinc-900">Scan to get APK</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div className="rounded-2xl border border-sky-500/25 bg-sky-500/10 p-4 space-y-2 text-xs text-sky-100">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold">Install on iPhone / iPad (Safari Web App)</span>
@@ -5013,6 +5207,15 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
       </main>
+
+      <DevicePairModal
+        open={pairModalMode !== null}
+        initialMode={pairModalMode ?? 'show'}
+        onClose={() => setPairModalMode(null)}
+        onPaired={() => {
+          setSupaConfigMsg('Paired! Cloud Sync & Worker backend updated.');
+        }}
+      />
     </div>
   );
 };

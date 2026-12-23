@@ -24,19 +24,135 @@ import type {
   WeTubePlaylistRef,
 } from '@normandy/shared';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+const RUNTIME_SUPABASE_KEY = 'citadel:runtime-supabase-v1';
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+const envSupabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+const envSupabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
 
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl!, supabaseAnonKey!, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-      },
-    })
-  : null;
+export interface ActiveSupabaseConfig {
+  url: string;
+  anonKey: string;
+  source: 'runtime' | 'env' | 'none';
+}
+
+function isValidSupabaseUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === 'https:' ||
+      (parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getActiveSupabaseConfig(): ActiveSupabaseConfig {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(RUNTIME_SUPABASE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { url?: string; anonKey?: string };
+        const url = (parsed.url ?? '').trim().replace(/\/+$/, '');
+        const anonKey = (parsed.anonKey ?? '').trim();
+        if (url && anonKey && isValidSupabaseUrl(url)) {
+          return { url, anonKey, source: 'runtime' };
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed storage entry
+  }
+
+  if (envSupabaseUrl && envSupabaseAnonKey && isValidSupabaseUrl(envSupabaseUrl)) {
+    return {
+      url: envSupabaseUrl.replace(/\/+$/, ''),
+      anonKey: envSupabaseAnonKey,
+      source: 'env',
+    };
+  }
+  return { url: '', anonKey: '', source: 'none' };
+}
+
+function createClientFromConfig(cfg: ActiveSupabaseConfig): SupabaseClient | null {
+  if (!cfg.url || !cfg.anonKey) return null;
+  return createClient(cfg.url, cfg.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+    },
+  });
+}
+
+let activeSupabase: SupabaseClient | null = createClientFromConfig(getActiveSupabaseConfig());
+
+export let isSupabaseConfigured: boolean = Boolean(activeSupabase);
+export let supabase: SupabaseClient | null = activeSupabase;
+
+const configListeners = new Set<() => void>();
+
+function notifyConfigListeners(): void {
+  for (const listener of configListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener error
+    }
+  }
+}
+
+export function onSupabaseConfigChange(listener: () => void): () => void {
+  configListeners.add(listener);
+  return () => {
+    configListeners.delete(listener);
+  };
+}
+
+export function getSupabaseClient(): SupabaseClient | null {
+  return activeSupabase;
+}
+
+export function isSupabaseReady(): boolean {
+  return Boolean(activeSupabase);
+}
+
+export function configureRuntimeSupabase(url: string, anonKey: string): boolean {
+  const cleanUrl = url.trim().replace(/\/+$/, '');
+  const cleanKey = anonKey.trim();
+  if (!cleanUrl || !cleanKey || !isValidSupabaseUrl(cleanUrl)) {
+    return false;
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        RUNTIME_SUPABASE_KEY,
+        JSON.stringify({ url: cleanUrl, anonKey: cleanKey }),
+      );
+    }
+  } catch {
+    // Ignore storage error
+  }
+  activeSupabase = createClientFromConfig({ url: cleanUrl, anonKey: cleanKey, source: 'runtime' });
+  supabase = activeSupabase;
+  isSupabaseConfigured = Boolean(activeSupabase);
+  notifyConfigListeners();
+  return true;
+}
+
+export function clearRuntimeSupabase(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(RUNTIME_SUPABASE_KEY);
+    }
+  } catch {
+    // Ignore storage error
+  }
+  activeSupabase = createClientFromConfig(getActiveSupabaseConfig());
+  supabase = activeSupabase;
+  isSupabaseConfigured = Boolean(activeSupabase);
+  notifyConfigListeners();
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 

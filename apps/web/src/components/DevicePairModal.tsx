@@ -1,0 +1,484 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
+import jsQR from 'jsqr';
+import {
+  Camera,
+  Check,
+  Copy,
+  ImageUp,
+  Loader2,
+  QrCode,
+  ShieldCheck,
+  Smartphone,
+  X,
+} from 'lucide-react';
+import {
+  decodeDevicePairingCode,
+  encodeDevicePairingCode,
+  type DevicePairingPayload,
+} from '@normandy/shared';
+import { DEFAULT_WORKER_BASE } from '../lib/api';
+import { configureRuntimeSupabase, getActiveSupabaseConfig } from '../lib/supabase';
+import { useAppStore } from '../store/useAppStore';
+
+interface DevicePairModalProps {
+  open: boolean;
+  initialMode?: 'show' | 'scan';
+  onClose: () => void;
+  onPaired?: (payload: DevicePairingPayload) => void;
+}
+
+function isLocalhostUrl(url: string): boolean {
+  try {
+    const h = new URL(url).hostname.toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1';
+  } catch {
+    return true;
+  }
+}
+
+export const DevicePairModal: React.FC<DevicePairModalProps> = ({
+  open,
+  initialMode = 'scan',
+  onClose,
+  onPaired,
+}) => {
+  const { byok, setByok } = useAppStore();
+  const [mode, setMode] = useState<'show' | 'scan'>(initialMode);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [copied, setCopied] = useState(false);
+
+  const [manualCode, setManualCode] = useState('');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraBusy, setCameraBusy] = useState(false);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const supaCfg = useMemo(() => (open ? getActiveSupabaseConfig() : { url: '', anonKey: '', source: 'none' as const }), [open]);
+
+  const activeWorkerUrl = useMemo(() => {
+    const custom = byok.customWorkerUrl?.trim();
+    if (custom && /^https?:\/\//i.test(custom) && !isLocalhostUrl(custom)) {
+      return custom.replace(/\/+$/, '');
+    }
+    if (DEFAULT_WORKER_BASE && !isLocalhostUrl(DEFAULT_WORKER_BASE)) {
+      return DEFAULT_WORKER_BASE.replace(/\/+$/, '');
+    }
+    return '';
+  }, [byok.customWorkerUrl]);
+
+  const pairCode = useMemo(() => {
+    if (!activeWorkerUrl && !(supaCfg.url && supaCfg.anonKey)) return '';
+    return encodeDevicePairingCode({
+      v: 1,
+      workerUrl: activeWorkerUrl || undefined,
+      supabaseUrl: supaCfg.url || undefined,
+      supabaseAnonKey: supaCfg.anonKey || undefined,
+    });
+  }, [activeWorkerUrl, supaCfg.url, supaCfg.anonKey]);
+
+  const stopCamera = () => {
+    if (scanTimerRef.current !== null) {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+    setCameraBusy(false);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      stopCamera();
+      setStatusMsg(null);
+      setStatusError(null);
+      setManualCode('');
+      setCopied(false);
+      return;
+    }
+    setMode(initialMode);
+  }, [open, initialMode]);
+
+  useEffect(() => {
+    if (!open || mode !== 'show' || !pairCode) {
+      setQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(pairCode, {
+      width: 280,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#09090b', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, pairCode]);
+
+  const applyPairingRaw = (rawText: string): boolean => {
+    const decoded = decodeDevicePairingCode(rawText);
+    if (!decoded) {
+      setStatusError('Invalid pairing QR code or text. Copy the code from Citadel TV → Profiles → Pair Another Device (QR).');
+      setStatusMsg(null);
+      return false;
+    }
+
+    stopCamera();
+    if (decoded.workerUrl) {
+      setByok({ ...useAppStore.getState().byok, customWorkerUrl: decoded.workerUrl });
+    }
+    if (decoded.supabaseUrl && decoded.supabaseAnonKey) {
+      configureRuntimeSupabase(decoded.supabaseUrl, decoded.supabaseAnonKey);
+    }
+
+    setStatusError(null);
+    setStatusMsg('Paired! Cloud Sync & Backend connected — sign in below to load your profiles.');
+    onPaired?.(decoded);
+    window.setTimeout(() => {
+      onClose();
+    }, 650);
+    return true;
+  };
+
+  const startCamera = async () => {
+    setStatusError(null);
+    setStatusMsg(null);
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      setStatusError('No camera detected on this device. Use "Scan from QR Image" or "Paste Pairing Code" below (best for Android TV).');
+      return;
+    }
+    setCameraBusy(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      const video = videoRef.current;
+      if (!video) {
+        stopCamera();
+        return;
+      }
+      video.srcObject = stream;
+      await video.play();
+      setCameraActive(true);
+      setCameraBusy(false);
+
+      const hasBarcodeDetector =
+        typeof (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector === 'function';
+      const detector = hasBarcodeDetector
+        ? new (window as unknown as {
+            BarcodeDetector: new (opts: { formats: string[] }) => {
+              detect: (source: HTMLVideoElement | HTMLCanvasElement) => Promise<Array<{ rawValue?: string }>>;
+            };
+          }).BarcodeDetector({ formats: ['qr_code'] })
+        : null;
+
+      scanTimerRef.current = window.setInterval(() => {
+        const v = videoRef.current;
+        const c = canvasRef.current;
+        if (!v || !c || v.readyState < 2 || v.videoWidth === 0) return;
+
+        if (detector) {
+          void detector
+            .detect(v)
+            .then((codes) => {
+              const hit = codes.find((item) => item.rawValue && decodeDevicePairingCode(item.rawValue));
+              if (hit?.rawValue) {
+                applyPairingRaw(hit.rawValue);
+              }
+            })
+            .catch(() => {
+              // Fallback to jsQR below on next tick
+            });
+        }
+
+        const w = Math.min(640, v.videoWidth);
+        const h = Math.round((v.videoHeight / v.videoWidth) * w);
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.drawImage(v, 0, 0, w, h);
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const found = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+        if (found?.data && decodeDevicePairingCode(found.data)) {
+          applyPairingRaw(found.data);
+        }
+      }, 180);
+    } catch (err) {
+      stopCamera();
+      const msg = err instanceof Error ? err.message : 'Camera permission denied';
+      setStatusError(
+        `Could not open camera (${msg}). You can upload a QR screenshot or paste the pairing code below.`,
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (!open || mode !== 'scan') {
+      stopCamera();
+      return;
+    }
+    if (initialMode === 'scan' && typeof navigator.mediaDevices?.getUserMedia === 'function') {
+      void startCamera();
+    }
+    return () => {
+      stopCamera();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode]);
+
+  const handleImageFile = async (file: File) => {
+    setStatusError(null);
+    setStatusMsg(null);
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const found = jsQR(imgData.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' });
+      if (!found?.data) {
+        setStatusError('No QR code found in that image. Try a clearer screenshot.');
+        return;
+      }
+      applyPairingRaw(found.data);
+    } catch {
+      setStatusError('Could not read that image file.');
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="tv-panel flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0e0e11] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <QrCode className="h-5 w-5 accent-text" />
+            <h2 className="text-base font-bold text-white">Pair Device</h2>
+          </div>
+          <button
+            type="button"
+            aria-label="Close pairing dialog"
+            onClick={onClose}
+            className="rounded-full border border-white/10 bg-white/5 p-1.5 text-zinc-300 hover:bg-white/15 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Mode Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 border-b border-white/10 bg-black/30 p-2 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusError(null);
+              setStatusMsg(null);
+              setMode('scan');
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 font-semibold transition ${
+              mode === 'scan' ? 'accent-bg' : 'text-zinc-300 hover:bg-white/10'
+            }`}
+          >
+            <Camera className="h-3.5 w-3.5" />
+            <span>Scan / Enter Code</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusError(null);
+              setStatusMsg(null);
+              setMode('show');
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 font-semibold transition ${
+              mode === 'show' ? 'accent-bg' : 'text-zinc-300 hover:bg-white/10'
+            }`}
+          >
+            <Smartphone className="h-3.5 w-3.5" />
+            <span>Show QR Code</span>
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5 text-xs">
+          {mode === 'show' ? (
+            !pairCode ? (
+              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-100">
+                Cloud Sync and Worker URL are not configured on this device yet. Open{' '}
+                <strong>Profiles → Pair Device</strong> on your already-connected PC or Web app to
+                generate the QR code.
+              </div>
+            ) : (
+              <div className="space-y-4 text-center">
+                <p className="text-zinc-300">
+                  Scan this QR code from Citadel TV on your Android phone, tablet, or secondary device
+                  to connect Cloud Sync &amp; your Worker backend automatically.
+                </p>
+
+                <div className="mx-auto inline-flex items-center justify-center rounded-2xl bg-white p-3 shadow-xl">
+                  {qrDataUrl ? (
+                    <img src={qrDataUrl} alt="Citadel TV Device Pairing QR Code" className="h-60 w-60" />
+                  ) : (
+                    <div className="flex h-60 w-60 items-center justify-center text-zinc-500">
+                      <Loader2 className="h-6 w-6 animate-spin" />
+                    </div>
+                  )}
+                </div>
+
+                <div className="mx-auto max-w-sm rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-left text-[11px] text-zinc-300">
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>Included in QR (no passwords or private API keys):</span>
+                  </div>
+                  <ul className="mt-1 space-y-0.5 pl-5 list-disc text-zinc-400">
+                    {supaCfg.url && supaCfg.anonKey && <li>Cloud Sync (Supabase endpoint)</li>}
+                    {activeWorkerUrl && <li>Worker Backend ({activeWorkerUrl})</li>}
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(pairCode).then(() => {
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1800);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 font-semibold text-white hover:bg-white/20"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copied ? 'Copied Pairing Code' : 'Copy Pairing Code (for Android TV)'}</span>
+                </button>
+              </div>
+            )
+          ) : (
+            <div className="space-y-4">
+              {/* Camera Scanner */}
+              <div className="overflow-hidden rounded-2xl border border-white/10 bg-black/70">
+                <div className="relative flex aspect-video items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`}
+                  />
+                  <canvas ref={canvasRef} className="hidden" />
+                  {cameraActive && (
+                    <div className="pointer-events-none absolute inset-6 rounded-2xl border-2 border-emerald-400/70 shadow-[0_0_0_999px_rgba(0,0,0,0.35)]" />
+                  )}
+                  {!cameraActive && (
+                    <div className="flex flex-col items-center gap-2.5 px-4 text-center">
+                      {cameraBusy ? (
+                        <Loader2 className="h-6 w-6 animate-spin text-zinc-300" />
+                      ) : (
+                        <Camera className="h-8 w-8 text-zinc-500" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void startCamera()}
+                        disabled={cameraBusy}
+                        className="rounded-full accent-bg px-4 py-2 font-bold disabled:opacity-60"
+                      >
+                        {cameraBusy ? 'Opening Camera...' : 'Start Camera Scanner'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* QR Image Upload Fallback */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
+                <span className="text-zinc-300">Have a screenshot of the QR code?</span>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleImageFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20"
+                >
+                  <ImageUp className="h-3.5 w-3.5" />
+                  <span>Scan from Image</span>
+                </button>
+              </div>
+
+              {/* Manual Paste Fallback (Android TV / Remote App) */}
+              <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                <label className="block font-semibold text-zinc-200">
+                  Paste Pairing Code (ideal for Android TV)
+                </label>
+                <textarea
+                  rows={3}
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value)}
+                  placeholder="citadel-pair:eyJ2IjoxLC..."
+                  className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-white placeholder:text-zinc-600 focus:border-white/30 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!manualCode.trim()}
+                  onClick={() => applyPairingRaw(manualCode)}
+                  className="w-full rounded-xl bg-white py-2 font-bold text-black hover:bg-zinc-200 disabled:opacity-40"
+                >
+                  Apply Pairing Code
+                </button>
+              </div>
+            </div>
+          )}
+
+          {statusError && (
+            <div className="rounded-xl border border-rose-400/30 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-200">
+              {statusError}
+            </div>
+          )}
+          {statusMsg && (
+            <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-2 text-[11px] text-emerald-200">
+              {statusMsg}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -17,3 +17,4 @@ export * from './streamFilters.js';
 export * from './espnSummary.js';
 export * from './kidsCatalog.js';
 export * from './keyVault.js';
+export * from './devicePairing.js';

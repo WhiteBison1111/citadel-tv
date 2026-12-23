@@ -9,6 +9,7 @@ import {
   GripVertical,
   Lock,
   Plus,
+  QrCode,
   RefreshCw,
   Shield,
   Trash2,
@@ -16,7 +17,13 @@ import {
 } from 'lucide-react';
 import type { ProfileType, UserProfile } from '@normandy/shared';
 import { useAppStore } from '../store/useAppStore';
-import { isSupabaseConfigured, sha256Pin, supabase } from '../lib/supabase';
+import {
+  getSupabaseClient,
+  isSupabaseReady,
+  onSupabaseConfigChange,
+  sha256Pin,
+} from '../lib/supabase';
+import { DevicePairModal } from '../components/DevicePairModal';
 import {
   AVATAR_CATALOG,
   ProfileAvatar,
@@ -68,6 +75,15 @@ export const ProfilesPage: React.FC = () => {
     setCloudSession,
     setActiveTab,
   } = useAppStore();
+
+  const [supabaseReady, setSupabaseReady] = useState<boolean>(() => isSupabaseReady());
+  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | null>(null);
+
+  useEffect(() => {
+    return onSupabaseConfigChange(() => {
+      setSupabaseReady(isSupabaseReady());
+    });
+  }, []);
 
   const [name, setName] = useState('');
   const [avatarId, setAvatarId] = useState('popcorn');
@@ -164,15 +180,16 @@ export const ProfilesPage: React.FC = () => {
   };
 
   const handleSupabaseAuth = async (mode: 'signin' | 'signup') => {
-    if (!supabase) {
-      setAuthStatus('Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable cloud sync.');
+    const client = getSupabaseClient();
+    if (!client) {
+      setAuthStatus('Pair this device with a QR code or pairing code to enable cloud sync.');
       return;
     }
     setAuthStatus(mode === 'signin' ? 'Signing in & downloading your cloud profile...' : 'Creating account...');
     const res =
       mode === 'signin'
-        ? await supabase.auth.signInWithPassword({ email: authEmail.trim(), password: authPassword })
-        : await supabase.auth.signUp({ email: authEmail.trim(), password: authPassword });
+        ? await client.auth.signInWithPassword({ email: authEmail.trim(), password: authPassword })
+        : await client.auth.signUp({ email: authEmail.trim(), password: authPassword });
     if (res.error) {
       setAuthStatus(res.error.message);
       return;
@@ -210,14 +227,27 @@ export const ProfilesPage: React.FC = () => {
       {/* Prominent Top Cloud Account + Who's Watching Switcher */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="tv-panel rounded-3xl p-5 lg:col-span-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
               <Cloud className="h-4 w-4 text-sky-400" />
               <span>Supabase Cloud Account</span>
             </div>
-            <span className="text-[11px] text-zinc-400">
-              {cloudUserEmail ?? (isSupabaseConfigured ? 'Signed out' : 'Local Mode')}
-            </span>
+            <div className="flex items-center gap-2">
+              {supabaseReady && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalMode('show')}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-zinc-200 hover:bg-white/15 hover:text-white"
+                >
+                  <QrCode className="h-3 w-3" />
+                  <span>Pair Device</span>
+                </button>
+              )}
+              <span className="text-[11px] text-zinc-400">
+                {cloudUserEmail ?? (supabaseReady ? 'Signed out' : 'Not paired')}
+              </span>
+            </div>
           </div>
 
           {cloudUserEmail ? (
@@ -256,7 +286,7 @@ export const ProfilesPage: React.FC = () => {
                   <button
                     data-focusable="true"
                     onClick={async () => {
-                      await supabase?.auth.signOut();
+                      await getSupabaseClient()?.auth.signOut();
                       setCloudSession(null, null);
                     }}
                     className="rounded-lg border border-white/15 px-2.5 py-1 text-zinc-300 hover:bg-white/10"
@@ -274,6 +304,29 @@ export const ProfilesPage: React.FC = () => {
               {cloudSyncError && (
                 <div className="text-[11px] text-rose-300">{cloudSyncError}</div>
               )}
+            </div>
+          ) : !supabaseReady ? (
+            <div className="mt-3 space-y-3 rounded-2xl border border-sky-400/25 bg-sky-500/10 p-3.5 text-xs">
+              <div>
+                <div className="font-bold text-white">Connect Cloud Sync</div>
+                <p className="mt-1 text-[11px] leading-relaxed text-sky-100/85">
+                  This build isn&apos;t paired to your personal backend yet. On your PC or Web app,
+                  open <strong>Profiles → Pair Device</strong>, then scan the QR code or paste the
+                  pairing code here.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalMode('scan')}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl accent-bg px-3.5 py-2.5 text-xs font-bold"
+                >
+                  <QrCode className="h-4 w-4" />
+                  <span>Scan QR / Pair Device</span>
+                </button>
+              </div>
+              {authStatus && <div className="text-[11px] text-emerald-300">{authStatus}</div>}
             </div>
           ) : (
             <div className="mt-3 space-y-2.5">
@@ -710,6 +763,16 @@ export const ProfilesPage: React.FC = () => {
           </form>
         </div>
       )}
+
+      <DevicePairModal
+        open={pairModalMode !== null}
+        initialMode={pairModalMode ?? 'scan'}
+        onClose={() => setPairModalMode(null)}
+        onPaired={() => {
+          setSupabaseReady(isSupabaseReady());
+          setAuthStatus('Paired! Sign in below to load your profiles and synced settings.');
+        }}
+      />
     </div>
   );
 };

@@ -179,6 +179,66 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
   };
 }
 
+const DEFAULT_GITHUB_REPO = 'WhiteBison1111/citadel-tv';
+
+async function fetchDirectGitHubManifestFallback(
+  platform: AppPlatform,
+): Promise<{ latest: AppUpdatePlatformAsset | null; releaseUrl: string } | null> {
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${DEFAULT_GITHUB_REPO}/releases/tags/latest`,
+      {
+        headers: { Accept: 'application/vnd.github+json' },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      html_url?: string;
+      assets?: Array<{ name: string; browser_download_url: string; size?: number; updated_at?: string }>;
+    };
+    const assets = data.assets ?? [];
+    const targetFile =
+      platform === 'android'
+        ? 'CitadelTV-android-universal.apk'
+        : 'Citadel-TV-win-x64.exe';
+    const metaFile =
+      platform === 'android' ? 'android-release.json' : 'windows-release.json';
+
+    const metaAsset = assets.find((a) => a.name === metaFile);
+    if (metaAsset?.browser_download_url) {
+      const metaRes = await fetch(metaAsset.browser_download_url, {
+        signal: AbortSignal.timeout(6000),
+      }).catch(() => null);
+      if (metaRes?.ok) {
+        const raw = (await metaRes.json()) as AppUpdatePlatformAsset;
+        if (raw?.version && raw?.fileName) {
+          return {
+            latest: raw,
+            releaseUrl: data.html_url || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
+          };
+        }
+      }
+    }
+
+    const binAsset = assets.find((a) => a.name === targetFile);
+    if (!binAsset) return null;
+    return {
+      latest: {
+        version: 'latest',
+        buildNumber: 0,
+        fileName: binAsset.name,
+        url: binAsset.browser_download_url,
+        size: binAsset.size,
+        builtAt: binAsset.updated_at,
+      },
+      releaseUrl: data.html_url || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function checkForAppUpdate(fresh = false): Promise<AppUpdateCheckResult> {
   const installed = await getInstalledAppInfo();
   try {
@@ -199,12 +259,24 @@ export async function checkForAppUpdate(fresh = false): Promise<AppUpdateCheckRe
       checkedAt: manifest.checkedAt,
     };
   } catch (err) {
+    // Fallback for unpaired public builds where Worker URL defaults to localhost
+    const direct = await fetchDirectGitHubManifestFallback(installed.platform);
+    if (direct?.latest) {
+      return {
+        platform: installed.platform,
+        installed,
+        latest: direct.latest,
+        updateAvailable: isAssetNewer(installed, direct.latest),
+        releaseUrl: direct.releaseUrl,
+        checkedAt: new Date().toISOString(),
+      };
+    }
     return {
       platform: installed.platform,
       installed,
       latest: null,
       updateAvailable: false,
-      releaseUrl: 'https://github.com/WhiteBison1111/citadel-tv/releases/tag/latest',
+      releaseUrl: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
       checkedAt: new Date().toISOString(),
       error: err instanceof Error ? err.message : 'Unable to check for updates',
     };

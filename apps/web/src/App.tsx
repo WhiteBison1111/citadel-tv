@@ -15,7 +15,12 @@ import {
   type AppUpdateCheckResult,
   type UpdateProgressState,
 } from './lib/appUpdater';
-import { supabase } from './lib/supabase';
+import {
+  configureRuntimeSupabase,
+  getSupabaseClient,
+  onSupabaseConfigChange,
+} from './lib/supabase';
+import { decodeDevicePairingCode } from '@normandy/shared';
 import { Download, KeyRound, Loader2, ShieldCheck, X } from 'lucide-react';
 
 const LiveTvPage = lazy(() => import('./pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
@@ -61,6 +66,7 @@ export const App: React.FC = () => {
     byok,
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
+  const [supabaseRev, setSupabaseRev] = useState(0);
   const [startupUpdate, setStartupUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -190,8 +196,33 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Listen for runtime Supabase pairing updates & URL hash pairing links (#citadel-pair=...)
   useEffect(() => {
-    if (!supabase) return;
+    const unsub = onSupabaseConfigChange(() => setSupabaseRev((r) => r + 1));
+    try {
+      const hash = window.location.hash || '';
+      if (hash.includes('citadel-pair=')) {
+        const decoded = decodeDevicePairingCode(window.location.href);
+        if (decoded) {
+          if (decoded.workerUrl) {
+            const cur = useAppStore.getState().byok;
+            useAppStore.getState().setByok({ ...cur, customWorkerUrl: decoded.workerUrl });
+          }
+          if (decoded.supabaseUrl && decoded.supabaseAnonKey) {
+            configureRuntimeSupabase(decoded.supabaseUrl, decoded.supabaseAnonKey);
+          }
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+      }
+    } catch {
+      // Ignore malformed hash
+    }
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) return;
     let active = true;
 
     const handleSession = (userId: string | null, email: string | null) => {
@@ -206,11 +237,11 @@ export const App: React.FC = () => {
       }
     };
 
-    void supabase.auth.getSession().then(({ data }) => {
+    void client.auth.getSession().then(({ data }) => {
       handleSession(data.session?.user?.id ?? null, data.session?.user?.email ?? null);
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+    const { data: sub } = client.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         setCloudSession(null, null);
       } else if (session?.user) {
@@ -237,7 +268,7 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', refreshIfStale);
       window.removeEventListener('online', refreshIfStale);
     };
-  }, [hydrateFromCloud, setCloudSession]);
+  }, [hydrateFromCloud, setCloudSession, supabaseRev]);
 
   useEffect(() => {
     const cleanup = initSpatialNavigation(() => {
