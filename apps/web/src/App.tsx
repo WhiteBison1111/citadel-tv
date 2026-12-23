@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { useAppStore } from './store/useAppStore';
-import { initSpatialNavigation } from './lib/spatialNav';
+import { initSpatialNavigation, tryCloseActiveDialog } from './lib/spatialNav';
 import { TopNavPill } from './components/TopNavPill';
 import { HomePage } from './pages/HomePage';
 import { ProfilePickerModal } from './components/ProfilePickerModal';
@@ -41,6 +41,9 @@ const ActorProfilePage = lazy(() =>
 const VideoPlayerModal = lazy(() =>
   import('./components/VideoPlayerModal').then((m) => ({ default: m.VideoPlayerModal })),
 );
+const TvQrLoginModalLazy = lazy(() =>
+  import('./components/TvQrLoginModal').then((m) => ({ default: m.TvQrLoginModal })),
+);
 
 const LazyFallback: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
   <div className="flex min-h-[40vh] w-full items-center justify-center p-8">
@@ -75,6 +78,7 @@ export const App: React.FC = () => {
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState<'scan' | 'paste' | null>(null);
+  const [showBannerTvQr, setShowBannerTvQr] = useState(false);
   const [tvApproveReq, setTvApproveReq] = useState<{ code: string; key: string } | null>(null);
   const [supabaseRev, setSupabaseRev] = useState(0);
   const [startupUpdate, setStartupUpdate] = useState<AppUpdateCheckResult | null>(null);
@@ -291,6 +295,44 @@ export const App: React.FC = () => {
   }, [hydrateFromCloud, setCloudSession, supabaseRev]);
 
   useEffect(() => {
+    const win = window as Window & { __CITADEL_HANDLE_BACK__?: () => boolean };
+    win.__CITADEL_HANDLE_BACK__ = () => {
+      if (tryCloseActiveDialog()) {
+        return true;
+      }
+      const st = useAppStore.getState();
+      if (st.activePlayback) {
+        st.closePlayback();
+        return true;
+      }
+      if (st.selectedActorId) {
+        st.openActorProfile(null);
+        return true;
+      }
+      if (st.selectedTitle) {
+        st.openTitleDetail(null);
+        return true;
+      }
+      if (st.librarySearchOpen) {
+        st.setLibrarySearchOpen(false);
+        return true;
+      }
+      if (st.activeTab !== 'home') {
+        st.setActiveTab('home');
+        return true;
+      }
+      if (st.librarySection !== 'discover') {
+        st.setLibrarySection('discover');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__CITADEL_HANDLE_BACK__;
+    };
+  }, []);
+
+  useEffect(() => {
     const cleanup = initSpatialNavigation(() => {
       if (activePlayback) {
         closePlayback();
@@ -298,10 +340,14 @@ export const App: React.FC = () => {
         openActorProfile(null);
       } else if (selectedTitle) {
         openTitleDetail(null);
+      } else if (useAppStore.getState().librarySearchOpen) {
+        useAppStore.getState().setLibrarySearchOpen(false);
+      } else if (activeTab !== 'home') {
+        setActiveTab('home');
       }
     });
     return cleanup;
-  }, [activePlayback, selectedActorId, selectedTitle, closePlayback, openActorProfile, openTitleDetail]);
+  }, [activePlayback, selectedActorId, selectedTitle, activeTab, closePlayback, openActorProfile, openTitleDetail, setActiveTab]);
 
   const nativeVideoPlaying = Boolean(
     activePlayback && (isNativeAndroidTv() || isEmbeddedMpvShell()),
@@ -351,6 +397,15 @@ export const App: React.FC = () => {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setShowBannerTvQr(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-3.5 py-1.5 font-bold text-black hover:bg-emerald-300"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>Link TV with Phone (Show QR)</span>
+                </button>
                 <button
                   type="button"
                   data-focusable="true"
@@ -637,6 +692,20 @@ export const App: React.FC = () => {
         initialMode={pairModalOpen ?? 'scan'}
         onClose={() => setPairModalOpen(null)}
       />
+
+      {/* TV Phone QR Sign-In Modal (accessible from unpaired banner too) */}
+      {showBannerTvQr && (
+        <Suspense fallback={null}>
+          <TvQrLoginModalLazy
+            open={showBannerTvQr}
+            onClose={() => setShowBannerTvQr(false)}
+            onSwitchToPaste={() => {
+              setShowBannerTvQr(false);
+              setPairModalOpen('paste');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Phone Approval Modal for Android TV / Mobile QR Sign-In */}
       <TvLoginApproveModal

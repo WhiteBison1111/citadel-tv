@@ -5390,8 +5390,9 @@ export const SettingsPage: React.FC = () => {
                     <button
                       type="button"
                       data-focusable="true"
-                      disabled={checkingUpdates || installingUpdate}
+                      aria-disabled={checkingUpdates || installingUpdate}
                       onClick={() => {
+                        if (checkingUpdates || installingUpdate) return;
                         setCheckingUpdates(true);
                         setUpdateStatusMsg(null);
                         setUpdateNeedsPerm(false);
@@ -5413,7 +5414,9 @@ export const SettingsPage: React.FC = () => {
                           })
                           .finally(() => setCheckingUpdates(false));
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 font-bold text-black hover:bg-zinc-200 disabled:opacity-50"
+                      className={`inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 font-bold text-black hover:bg-zinc-200 ${
+                        checkingUpdates || installingUpdate ? 'opacity-60' : ''
+                      }`}
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
                       <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>

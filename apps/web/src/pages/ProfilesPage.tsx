@@ -459,17 +459,15 @@ export const ProfilesPage: React.FC = () => {
                 </p>
               </div>
               <div className="space-y-2">
-                {!isWorkerUnconfigured() && (
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    onClick={() => setShowTvQrModal(true)}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3.5 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30"
-                  >
-                    <Smartphone className="h-4 w-4" />
-                    <span>Link This TV with Phone (Show QR)</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setShowTvQrModal(true)}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3.5 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30"
+                >
+                  <Smartphone className="h-4 w-4" />
+                  <span>Link This TV with Phone (Show QR)</span>
+                </button>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <button
                     type="button"
@@ -528,17 +526,15 @@ export const ProfilesPage: React.FC = () => {
                   Create Account
                 </button>
               </div>
-              {!isWorkerUnconfigured() && (
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={() => setShowTvQrModal(true)}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-500/25"
-                >
-                  <Smartphone className="h-3.5 w-3.5" />
-                  <span>Link This TV with Phone (Show QR)</span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => setShowTvQrModal(true)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-500/25"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Link This TV with Phone (Show QR)</span>
+              </button>
               {authStatus && <div className="text-[11px] text-zinc-300">{authStatus}</div>}
             </div>
           )}
@@ -1086,6 +1082,10 @@ export const ProfilesPage: React.FC = () => {
       <TvQrLoginModal
         open={showTvQrModal}
         onClose={() => setShowTvQrModal(false)}
+        onSwitchToPaste={() => {
+          setShowTvQrModal(false);
+          setPairModalMode('paste');
+        }}
         onSignedIn={(summary) => {
           setSupabaseReady(isSupabaseReady());
           const extra =

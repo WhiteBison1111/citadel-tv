@@ -14,7 +14,7 @@ function isElementVisible(el: HTMLElement): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
-function getTopmostActiveDialog(): HTMLElement | null {
+export function getTopmostActiveDialog(): HTMLElement | null {
   const dialogs = Array.from(document.querySelectorAll<HTMLElement>(MODAL_SELECTOR)).filter(
     (el) => {
       const style = window.getComputedStyle(el);
@@ -37,6 +37,20 @@ function getTopmostActiveDialog(): HTMLElement | null {
     return rect.width > 0 && rect.height > 0;
   });
   return overlays.length > 0 ? overlays[overlays.length - 1] : null;
+}
+
+export function tryCloseActiveDialog(): boolean {
+  const activeDialog = getTopmostActiveDialog();
+  if (!activeDialog) return false;
+  const closeBtn = activeDialog.querySelector<HTMLElement>(
+    'button[aria-label*="Close" i], button[data-modal-close="true"]',
+  );
+  if (closeBtn) {
+    closeBtn.click();
+    return true;
+  }
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  return true;
 }
 
 function getFocusableCandidates(scope: HTMLElement | null): HTMLElement[] {

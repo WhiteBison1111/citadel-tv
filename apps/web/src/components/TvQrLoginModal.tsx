@@ -14,11 +14,13 @@ import {
 } from '@normandy/shared';
 import { isWorkerUnconfigured, pollTvQrLogin, startTvQrLogin } from '../lib/api';
 import { applyQrAuthHandoff, getSavedAppWebUrl } from '../lib/qrAuthApply';
+import { useAppStore } from '../store/useAppStore';
 
 interface TvQrLoginModalProps {
   open: boolean;
   onClose: () => void;
   onSignedIn?: (summary: { signedInEmail?: string; syncedKeysCount: number }) => void;
+  onSwitchToPaste?: () => void;
 }
 
 function formatCode(code: string): string {
@@ -41,8 +43,13 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
   open,
   onClose,
   onSignedIn,
+  onSwitchToPaste,
 }) => {
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'success' | 'expired' | 'error'>('loading');
+  const byok = useAppStore((s) => s.byok);
+  const setByok = useAppStore((s) => s.setByok);
+  const [phase, setPhase] = useState<'loading' | 'needs_worker' | 'ready' | 'success' | 'expired' | 'error'>('loading');
+  const [workerDraft, setWorkerDraft] = useState(() => byok.customWorkerUrl ?? '');
+  const [workerDraftErr, setWorkerDraftErr] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [approveUrl, setApproveUrl] = useState('');
@@ -80,10 +87,9 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
     setCode('');
 
     if (isWorkerUnconfigured()) {
-      setPhase('error');
-      setErrorMsg(
-        'Pair your Worker URL first (Profiles → Scan QR / Pair Device or Settings → API Keys & Backend), then use Phone QR Sign-In.',
-      );
+      setWorkerDraft(useAppStore.getState().byok.customWorkerUrl ?? '');
+      setWorkerDraftErr(null);
+      setPhase('needs_worker');
       return;
     }
 
@@ -234,6 +240,61 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
             <div className="flex flex-col items-center gap-3 py-10 text-xs text-zinc-300">
               <Loader2 className="h-7 w-7 animate-spin accent-text" />
               <span>Creating secure one-time sign-in code...</span>
+            </div>
+          )}
+
+          {phase === 'needs_worker' && (
+            <div className="space-y-3.5 text-left text-xs">
+              <p className="text-zinc-300">
+                To show a live Phone Sign-In QR code, this TV needs to connect to your{' '}
+                <strong>Worker URL</strong> first (one-time setup):
+              </p>
+              <form
+                className="space-y-2.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = workerDraft.trim().replace(/\/+$/, '');
+                  if (!/^https?:\/\//i.test(clean)) {
+                    setWorkerDraftErr('Enter a full URL starting with https://');
+                    return;
+                  }
+                  setWorkerDraftErr(null);
+                  setByok({ ...useAppStore.getState().byok, customWorkerUrl: clean });
+                  setNonce((n) => n + 1);
+                }}
+              >
+                <input
+                  type="url"
+                  data-focusable="true"
+                  value={workerDraft}
+                  onChange={(e) => setWorkerDraft(e.target.value)}
+                  placeholder="https://your-worker.workers.dev"
+                  className="w-full rounded-xl border border-white/15 bg-zinc-950 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                />
+                {workerDraftErr && (
+                  <div className="text-[11px] text-rose-300">{workerDraftErr}</div>
+                )}
+                <button
+                  type="submit"
+                  data-focusable="true"
+                  className="w-full rounded-xl accent-bg py-2.5 text-xs font-bold"
+                >
+                  Save &amp; Show Sign-In QR
+                </button>
+              </form>
+              {onSwitchToPaste && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={onSwitchToPaste}
+                  className="w-full rounded-xl border border-white/15 bg-white/5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
+                >
+                  Or Paste Setup Code from Phone / PC
+                </button>
+              )}
+              <p className="text-[10px] text-zinc-500">
+                Tip: Copy the Setup Code from your already-connected PC/Phone (Profiles &rarr; Add New Device) to fill Worker URL, Cloud Sync &amp; sign in all at once.
+              </p>
             </div>
           )}
 

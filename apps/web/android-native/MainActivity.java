@@ -7,12 +7,16 @@ import android.os.Bundle;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.WebView;
+import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private long lastBackPressMs = 0L;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ExoPlayerPlugin.class);
@@ -45,6 +49,41 @@ public class MainActivity extends BridgeActivity {
             if (webView != null) {
                 webView.setBackgroundColor(bgColor);
             }
+        }
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView == null) {
+                    handleExitConfirmation();
+                    return;
+                }
+                webView.evaluateJavascript(
+                    "(function(){try{return typeof window.__CITADEL_HANDLE_BACK__==='function'?Boolean(window.__CITADEL_HANDLE_BACK__()):false;}catch(e){return false;}})()",
+                    result -> {
+                        if ("true".equals(result)) {
+                            lastBackPressMs = 0L;
+                            return;
+                        }
+                        handleExitConfirmation();
+                    }
+                );
+            }
+        });
+    }
+
+    private void handleExitConfirmation() {
+        long now = System.currentTimeMillis();
+        if (now - lastBackPressMs < 2000L) {
+            finish();
+        } else {
+            lastBackPressMs = now;
+            Toast.makeText(
+                this,
+                "Press Back again to exit Citadel TV",
+                Toast.LENGTH_SHORT
+            ).show();
         }
     }
 }
