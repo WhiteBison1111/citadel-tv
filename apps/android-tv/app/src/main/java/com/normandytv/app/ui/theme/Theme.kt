@@ -1,5 +1,6 @@
 package com.normandytv.app.ui.theme
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -42,6 +43,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,6 +111,7 @@ fun TvFocusableCard(
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var longPressConsumed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (focused) 1.045f else 1f,
         animationSpec = tween(durationMillis = 120),
@@ -114,6 +119,40 @@ fun TvFocusableCard(
     )
     val shape = RoundedCornerShape(cornerRadius)
     val interaction = remember { MutableInteractionSource() }
+
+    val keyModifier = if (onLongClick != null) {
+        Modifier.onPreviewKeyEvent { evt ->
+            val code = evt.nativeKeyEvent.keyCode
+            val isOk = code == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                code == AndroidKeyEvent.KEYCODE_ENTER ||
+                code == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+            when (evt.type) {
+                KeyEventType.KeyDown -> {
+                    if (code == AndroidKeyEvent.KEYCODE_MENU || code == AndroidKeyEvent.KEYCODE_INFO) {
+                        onLongClick()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isOk) {
+                        if (!longPressConsumed && (evt.nativeKeyEvent.isLongPress || evt.nativeKeyEvent.repeatCount >= 4)) {
+                            longPressConsumed = true
+                            onLongClick()
+                            return@onPreviewKeyEvent true
+                        }
+                        if (longPressConsumed) return@onPreviewKeyEvent true
+                    }
+                }
+                KeyEventType.KeyUp -> {
+                    if (longPressConsumed && isOk) {
+                        longPressConsumed = false
+                        return@onPreviewKeyEvent true
+                    }
+                }
+            }
+            false
+        }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
@@ -129,6 +168,7 @@ fun TvFocusableCard(
                 shape = shape,
             )
             .onFocusChanged { focused = it.isFocused }
+            .then(keyModifier)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,

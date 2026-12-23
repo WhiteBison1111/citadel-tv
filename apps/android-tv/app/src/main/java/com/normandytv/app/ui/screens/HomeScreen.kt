@@ -2,6 +2,7 @@ package com.normandytv.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -181,7 +184,7 @@ fun HomeScreen(
                         Box(Modifier.padding(end = 28.dp)) {
                             TvSectionHeader(
                                 title = "Continue Watching",
-                                badge = "Hold OK to clear",
+                                badge = "OK for Resume, Info & Clear",
                             )
                         }
                         LazyRow(
@@ -198,7 +201,7 @@ fun HomeScreen(
                                 TvFocusableCard(
                                     accentColor = accentColor,
                                     modifier = Modifier.width(cwWidth),
-                                    onClick = { onPlayHistory(entry) },
+                                    onClick = { onOpenCwMenu(entry) },
                                     onLongClick = { onOpenCwMenu(entry) },
                                 ) {
                                     Column {
@@ -374,8 +377,21 @@ fun HomeScreen(
             }
         }
 
-        // Long-press OK modal for Continue Watching
+        // Action modal for Continue Watching (focus-trapped for TV remote)
         state.cwMenuEntry?.let { entry ->
+            val cwResumeFocus = remember { FocusRequester() }
+            LaunchedEffect(entry.mediaId, entry.season, entry.episode) {
+                delay(50L)
+                runCatching { cwResumeFocus.requestFocus() }
+            }
+            val posMin = entry.positionSec / 60
+            val posRem = entry.positionSec % 60
+            val cwSubtitle = if (entry.season != null && entry.episode != null) {
+                "S${"%02d".format(entry.season)}E${"%02d".format(entry.episode)}${entry.episodeTitle?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}"
+            } else {
+                val typeLabel = if (entry.mediaType.equals("series", true) || entry.mediaType.equals("tv", true)) "TV Series" else "Movie"
+                if (entry.positionSec > 0) "$typeLabel · Resume at %d:%02d".format(posMin, posRem) else typeLabel
+            }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -385,26 +401,29 @@ fun HomeScreen(
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
-                        .width(380.dp)
+                        .width(400.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(Color(0xFF121218))
                         .border(1.dp, CitadelColors.Border, RoundedCornerShape(22.dp))
+                        .focusGroup()
                         .padding(22.dp),
                 ) {
                     Text(entry.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(cwSubtitle, color = CitadelColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
                     TvPillButton(
                         label = "Resume Playback",
                         icon = Icons.Rounded.PlayArrow,
                         selected = true,
                         accentColor = accentColor,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(cwResumeFocus),
                         onClick = {
                             onDismissCwMenu()
                             onPlayHistory(entry)
                         },
                     )
                     TvPillButton(
-                        label = "Title Details",
+                        label = "Show / Movie Info",
                         icon = Icons.Rounded.Info,
                         accentColor = accentColor,
                         modifier = Modifier.fillMaxWidth(),
