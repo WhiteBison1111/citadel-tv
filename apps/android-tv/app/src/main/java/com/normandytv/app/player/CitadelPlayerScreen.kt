@@ -2,12 +2,14 @@ package com.normandytv.app.player
 
 import android.net.Uri
 import android.view.KeyEvent as AndroidKeyEvent
+import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -122,6 +127,12 @@ fun CitadelPlayerScreen(
     var subChoices by remember { mutableStateOf<List<TrackChoice>>(emptyList()) }
     var skipToast by remember { mutableStateOf<String?>(null) }
     var skippedSponsorKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val rootFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    val tracksDrawerFocusRequester = remember { FocusRequester() }
+    val sourcesDrawerFocusRequester = remember { FocusRequester() }
+    val retryFocusRequester = remember { FocusRequester() }
 
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     val aspectLabels = remember { listOf("Fit", "Zoom", "Fill") }
@@ -263,9 +274,23 @@ fun CitadelPlayerScreen(
                 onProgressSave((posMs / 1000L).toInt(), (durMs / 1000L).toInt())
             }
             if (controlsVisible && isPlaying && !showTracksDrawer && !showSourcesDrawer && errorMsg == null) {
-                if (System.currentTimeMillis() - lastInteractionMs > 4500L) {
+                if (System.currentTimeMillis() - lastInteractionMs > 6500L) {
                     controlsVisible = false
                 }
+            }
+        }
+    }
+
+    // Explicitly move D-pad focus onto the active overlay surface whenever visibility changes.
+    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, errorMsg) {
+        delay(60L)
+        runCatching {
+            when {
+                showTracksDrawer -> tracksDrawerFocusRequester.requestFocus()
+                showSourcesDrawer -> sourcesDrawerFocusRequester.requestFocus()
+                errorMsg != null -> retryFocusRequester.requestFocus()
+                controlsVisible -> playPauseFocusRequester.requestFocus()
+                else -> rootFocusRequester.requestFocus()
             }
         }
     }
@@ -288,15 +313,19 @@ fun CitadelPlayerScreen(
         }
     }
 
+    val overlayActive = controlsVisible || showTracksDrawer || showSourcesDrawer || errorMsg != null
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusable()
+            .focusRequester(rootFocusRequester)
+            .focusable(enabled = !overlayActive)
             .onPreviewKeyEvent { evt ->
                 if (evt.type == KeyEventType.KeyDown) {
+                    lastInteractionMs = System.currentTimeMillis()
                     val code = evt.nativeKeyEvent.keyCode
-                    if (!controlsVisible && !showTracksDrawer && !showSourcesDrawer) {
+                    if (!overlayActive) {
                         when (code) {
                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
                                 if (!request.isLive) player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
@@ -316,19 +345,30 @@ fun CitadelPlayerScreen(
                                 wakeControls()
                                 return@onPreviewKeyEvent true
                             }
+                            AndroidKeyEvent.KEYCODE_DPAD_UP,
+                            AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+                            AndroidKeyEvent.KEYCODE_MENU,
+                            -> {
+                                wakeControls()
+                                return@onPreviewKeyEvent true
+                            }
                             else -> wakeControls()
                         }
                     } else {
-                        lastInteractionMs = System.currentTimeMillis()
-                    }
-                    if (code == AndroidKeyEvent.KEYCODE_BACK) {
-                        if (showTracksDrawer) {
-                            showTracksDrawer = false
+                        if (code == AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                            if (player.isPlaying) player.pause() else player.play()
+                            wakeControls()
                             return@onPreviewKeyEvent true
                         }
-                        if (showSourcesDrawer) {
-                            showSourcesDrawer = false
-                            return@onPreviewKeyEvent true
+                        if (code == AndroidKeyEvent.KEYCODE_BACK) {
+                            if (showTracksDrawer) {
+                                showTracksDrawer = false
+                                return@onPreviewKeyEvent true
+                            }
+                            if (showSourcesDrawer) {
+                                showSourcesDrawer = false
+                                return@onPreviewKeyEvent true
+                            }
                         }
                     }
                 }
@@ -340,6 +380,9 @@ fun CitadelPlayerScreen(
                 PlayerView(ctx).apply {
                     this.player = player
                     useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     setBackgroundColor(android.graphics.Color.BLACK)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     resizeMode = resizeModes[aspectModeIdx]
@@ -409,11 +452,12 @@ fun CitadelPlayerScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(errorMsg.orEmpty(), color = Color(0xFFFCA5A5), fontSize = 13.sp)
                 Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.focusGroup()) {
                     TvPillButton(
                         label = "Retry",
                         icon = Icons.Rounded.Refresh,
                         accentColor = accentColor,
+                        modifier = Modifier.focusRequester(retryFocusRequester),
                         onClick = {
                             errorMsg = null
                             player.prepare()
@@ -439,11 +483,11 @@ fun CitadelPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && errorMsg == null,
+            visible = controlsVisible && errorMsg == null && !showTracksDrawer && !showSourcesDrawer,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().focusGroup()) {
                 // Top Overlay
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -525,95 +569,113 @@ fun CitadelPlayerScreen(
                         Spacer(Modifier.height(14.dp))
                     }
 
-                    Row(
+                    LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().focusGroup(),
                     ) {
                         if (!request.isLive) {
+                            item(key = "rew") {
+                                TvPillButton(
+                                    label = "-10s",
+                                    icon = Icons.Rounded.FastRewind,
+                                    accentColor = accentColor,
+                                    onClick = {
+                                        player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                        wakeControls()
+                                    },
+                                )
+                            }
+                        }
+                        item(key = "playpause") {
                             TvPillButton(
-                                label = "-10s",
-                                icon = Icons.Rounded.FastRewind,
+                                label = if (isPlaying) "Pause" else "Play",
+                                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                selected = true,
                                 accentColor = accentColor,
+                                modifier = Modifier.focusRequester(playPauseFocusRequester),
                                 onClick = {
-                                    player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                    if (player.isPlaying) player.pause() else player.play()
                                     wakeControls()
                                 },
                             )
                         }
-                        TvPillButton(
-                            label = if (isPlaying) "Pause" else "Play",
-                            icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            selected = true,
-                            accentColor = accentColor,
-                            onClick = {
-                                if (player.isPlaying) player.pause() else player.play()
-                                wakeControls()
-                            },
-                        )
                         if (!request.isLive) {
-                            TvPillButton(
-                                label = "+10s",
-                                icon = Icons.Rounded.FastForward,
-                                accentColor = accentColor,
-                                onClick = {
-                                    player.seekTo(player.currentPosition + 10_000L)
-                                    wakeControls()
-                                },
-                            )
+                            item(key = "fwd") {
+                                TvPillButton(
+                                    label = "+10s",
+                                    icon = Icons.Rounded.FastForward,
+                                    accentColor = accentColor,
+                                    onClick = {
+                                        player.seekTo(player.currentPosition + 10_000L)
+                                        wakeControls()
+                                    },
+                                )
+                            }
                         } else {
+                            item(key = "synclive") {
+                                TvPillButton(
+                                    label = "Sync Live",
+                                    icon = Icons.Rounded.Refresh,
+                                    accentColor = accentColor,
+                                    onClick = {
+                                        player.seekToDefaultPosition()
+                                        player.play()
+                                        wakeControls()
+                                    },
+                                )
+                            }
+                        }
+                        item(key = "aspect") {
                             TvPillButton(
-                                label = "Sync Live",
-                                icon = Icons.Rounded.Refresh,
+                                label = aspectLabels[aspectModeIdx],
+                                icon = Icons.Rounded.AspectRatio,
                                 accentColor = accentColor,
                                 onClick = {
-                                    player.seekToDefaultPosition()
-                                    player.play()
+                                    aspectModeIdx = (aspectModeIdx + 1) % resizeModes.size
                                     wakeControls()
                                 },
                             )
                         }
-                        TvPillButton(
-                            label = aspectLabels[aspectModeIdx],
-                            icon = Icons.Rounded.AspectRatio,
-                            accentColor = accentColor,
-                            onClick = {
-                                aspectModeIdx = (aspectModeIdx + 1) % resizeModes.size
-                                wakeControls()
-                            },
-                        )
                         if (!request.isLive) {
+                            item(key = "speed") {
+                                TvPillButton(
+                                    label = "${speeds[speedIdx]}x",
+                                    icon = Icons.Rounded.Speed,
+                                    accentColor = accentColor,
+                                    onClick = {
+                                        speedIdx = (speedIdx + 1) % speeds.size
+                                        player.setPlaybackSpeed(speeds[speedIdx])
+                                        wakeControls()
+                                    },
+                                )
+                            }
+                        }
+                        item(key = "tracks") {
                             TvPillButton(
-                                label = "${speeds[speedIdx]}x",
-                                icon = Icons.Rounded.Speed,
+                                label = "Audio / Subs",
+                                icon = Icons.Rounded.ClosedCaption,
                                 accentColor = accentColor,
                                 onClick = {
-                                    speedIdx = (speedIdx + 1) % speeds.size
-                                    player.setPlaybackSpeed(speeds[speedIdx])
+                                    showTracksDrawer = true
+                                    showSourcesDrawer = false
                                     wakeControls()
                                 },
                             )
                         }
-                        TvPillButton(
-                            label = "Audio / Subs",
-                            icon = Icons.Rounded.ClosedCaption,
-                            accentColor = accentColor,
-                            onClick = {
-                                showTracksDrawer = true
-                                showSourcesDrawer = false
-                                wakeControls()
-                            },
-                        )
                         if (request.streams.size > 1) {
-                            TvPillButton(
-                                label = "Sources (${request.streams.size})",
-                                icon = Icons.Rounded.Layers,
-                                accentColor = accentColor,
-                                onClick = {
-                                    showSourcesDrawer = true
-                                    showTracksDrawer = false
-                                    wakeControls()
-                                },
-                            )
+                            item(key = "sources") {
+                                TvPillButton(
+                                    label = "Sources (${request.streams.size})",
+                                    icon = Icons.Rounded.Layers,
+                                    accentColor = accentColor,
+                                    onClick = {
+                                        showSourcesDrawer = true
+                                        showTracksDrawer = false
+                                        wakeControls()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -629,6 +691,7 @@ fun CitadelPlayerScreen(
                     .width(340.dp)
                     .background(Color(0xF5101016))
                     .border(1.dp, CitadelColors.Border)
+                    .focusGroup()
                     .padding(20.dp),
             ) {
                 Column {
@@ -638,7 +701,12 @@ fun CitadelPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Audio & Subtitles", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        TvPillButton(label = "Done", accentColor = accentColor, onClick = { showTracksDrawer = false })
+                        TvPillButton(
+                            label = "Done",
+                            accentColor = accentColor,
+                            modifier = Modifier.focusRequester(tracksDrawerFocusRequester),
+                            onClick = { showTracksDrawer = false },
+                        )
                     }
                     Spacer(Modifier.height(14.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -698,6 +766,7 @@ fun CitadelPlayerScreen(
                     .width(420.dp)
                     .background(Color(0xF5101016))
                     .border(1.dp, CitadelColors.Border)
+                    .focusGroup()
                     .padding(20.dp),
             ) {
                 Column {
@@ -707,7 +776,12 @@ fun CitadelPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Switch Source", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        TvPillButton(label = "Close", accentColor = accentColor, onClick = { showSourcesDrawer = false })
+                        TvPillButton(
+                            label = "Close",
+                            accentColor = accentColor,
+                            modifier = Modifier.focusRequester(sourcesDrawerFocusRequester),
+                            onClick = { showSourcesDrawer = false },
+                        )
                     }
                     Spacer(Modifier.height(14.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
