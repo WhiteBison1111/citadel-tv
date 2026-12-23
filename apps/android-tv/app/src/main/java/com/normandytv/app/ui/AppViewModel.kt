@@ -64,6 +64,7 @@ data class AppUiState(
     val watchHistory: List<WatchHistoryEntry> = emptyList(),
     val heroItems: List<MediaItem> = emptyList(),
     val homeShelves: List<MediaShelf> = emptyList(),
+    val openBoxKeys: Set<String> = emptySet(),
     val homeError: String? = null,
     val activeGenre: String = "all",
     val discoverItems: List<MediaItem> = emptyList(),
@@ -246,6 +247,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun toggleShelfBoxOpen(shelfKey: String) {
+        _state.update {
+            val next = if (shelfKey in it.openBoxKeys) it.openBoxKeys - shelfKey else it.openBoxKeys + shelfKey
+            it.copy(openBoxKeys = next)
+        }
+    }
+
     fun clearLocalCache() {
         store.clearCache()
         _state.update { it.copy(statusBanner = "Cache cleared — refreshing catalogs...") }
@@ -425,7 +433,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadCachedHome() {
-        val cached = store.readCache("home_shelves") ?: return
+        val cached = store.readCache("home_shelves_v2") ?: return
         runCatching {
             val shelves = AppJson.decodeFromString<List<MediaShelf>>(cached.first)
             if (shelves.isNotEmpty()) {
@@ -444,7 +452,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshHome(force: Boolean = false) {
         if (!_state.value.workerConfigured) return
-        val cached = store.readCache("home_shelves")
+        val cached = store.readCache("home_shelves_v2")
         if (!force && cached != null && cached.second && _state.value.homeShelves.isNotEmpty()) return
 
         viewModelScope.launch {
@@ -545,13 +553,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (items.isNotEmpty()) shelves.add(MediaShelf("pop-tv", "Popular TV Shows", badge = "TMDB", items = items, hasMore = more))
                     }
                     shelves.addAll(addonJobs.await())
-                    shelves.addAll(streamDef.await().take(6))
-                    shelves.addAll(studioDef.await().take(4))
+                    shelves.addAll(streamDef.await())
+                    shelves.addAll(studioDef.await())
                 }
             }
 
             if (shelves.isNotEmpty()) {
-                store.writeCache("home_shelves", AppJson.encodeToString(shelves))
+                store.writeCache("home_shelves_v2", AppJson.encodeToString(shelves))
                 val hero = pickHeroItems(shelves)
                 _state.update { it.copy(homeShelves = shelves, heroItems = hero, homeLoading = false, homeError = null) }
             } else {

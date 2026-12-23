@@ -150,6 +150,8 @@ data class MediaShelf(
     val catalogId: String? = null,
     val catalogType: String = "movie",
     val hasMore: Boolean = false,
+    val accentHex: String? = null,
+    val categoryKind: String = "catalog",
 )
 
 @Serializable

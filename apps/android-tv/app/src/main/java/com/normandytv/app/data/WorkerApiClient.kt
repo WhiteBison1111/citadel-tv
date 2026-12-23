@@ -190,7 +190,15 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             val name = s["name"].str() ?: id
             val items = parseMediaItems(s["items"].arrOrNull())
             if (items.isEmpty()) null
-            else MediaShelf(key = "stream-$id", title = name, badge = "Streaming", items = items, hasMore = s["hasMore"].boolVal() ?: false)
+            else MediaShelf(
+                key = "stream-$id",
+                title = name,
+                badge = "Streaming",
+                items = items,
+                hasMore = s["hasMore"].boolVal() ?: false,
+                accentHex = s["color"].str(),
+                categoryKind = "streaming",
+            )
         } ?: emptyList()
     }
 
@@ -202,7 +210,15 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             val name = s["name"].str() ?: id
             val items = parseMediaItems(s["items"].arrOrNull())
             if (items.isEmpty()) null
-            else MediaShelf(key = "studio-$id", title = name, badge = "Studio", items = items, hasMore = s["hasMore"].boolVal() ?: false)
+            else MediaShelf(
+                key = "studio-$id",
+                title = name,
+                badge = "Studio",
+                items = items,
+                hasMore = s["hasMore"].boolVal() ?: false,
+                accentHex = s["color"].str(),
+                categoryKind = "studio",
+            )
         } ?: emptyList()
     }
 
@@ -214,7 +230,14 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             val title = s["title"].str() ?: id
             val items = parseMediaItems(s["items"].arrOrNull())
             if (items.isEmpty()) null
-            else MediaShelf(key = "kids-$id", title = title, badge = "Kids", items = items, hasMore = s["hasMore"].boolVal() ?: false)
+            else MediaShelf(
+                key = "kids-$id",
+                title = title,
+                badge = "Kids",
+                items = items,
+                hasMore = s["hasMore"].boolVal() ?: false,
+                categoryKind = "kids",
+            )
         } ?: emptyList()
     }
 

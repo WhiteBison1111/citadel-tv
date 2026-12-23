@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.normandytv.app.data.MediaItem
+import com.normandytv.app.data.MediaShelf
 import com.normandytv.app.data.WatchHistoryEntry
 import com.normandytv.app.ui.AppUiState
 import com.normandytv.app.ui.theme.CitadelColors
@@ -93,6 +94,7 @@ fun HomeScreen(
     onSelectGenre: (String) -> Unit,
     onOpenQrSetup: () -> Unit,
     onRetryHome: () -> Unit,
+    onToggleBoxOpen: (String) -> Unit,
 ) {
     val posterWidth = remember(state.appearance.cardScale) {
         when (state.appearance.cardScale) {
@@ -116,6 +118,18 @@ fun HomeScreen(
     val visibleShelves = remember(state.homeShelves, state.appearance.hiddenCatalogKeys) {
         val hidden = state.appearance.hiddenCatalogKeys.toSet()
         state.homeShelves.filterNot { it.key in hidden }
+    }
+    val coreShelves = remember(visibleShelves) {
+        visibleShelves.filter {
+            it.categoryKind != "streaming" && !it.key.startsWith("stream-") &&
+                it.categoryKind != "studio" && !it.key.startsWith("studio-")
+        }
+    }
+    val streamingShelves = remember(visibleShelves) {
+        visibleShelves.filter { it.categoryKind == "streaming" || it.key.startsWith("stream-") }
+    }
+    val studioShelves = remember(visibleShelves) {
+        visibleShelves.filter { it.categoryKind == "studio" || it.key.startsWith("studio-") }
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -350,7 +364,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                items(visibleShelves, key = { it.key }) { shelf ->
+                items(coreShelves, key = { it.key }) { shelf ->
                     Column(Modifier.padding(start = 24.dp)) {
                         Box(Modifier.padding(end = 28.dp)) {
                             TvSectionHeader(
@@ -371,6 +385,76 @@ fun HomeScreen(
                                     onClick = { onOpenDetail(item) },
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Streaming Services — clickable brand boxes (matches Web & Mobile)
+                if (streamingShelves.isNotEmpty()) {
+                    item(key = "streaming_hub_header") {
+                        Box(Modifier.padding(start = 24.dp, end = 28.dp)) {
+                            TvSectionHeader(
+                                title = "Streaming Services",
+                                badge = "${streamingShelves.size} services",
+                                trailing = "Select a box to browse",
+                            )
+                        }
+                    }
+                    items(streamingShelves.chunked(5), key = { row -> "stream-row-${row.first().key}" }) { row ->
+                        BrandHubBoxRow(
+                            shelves = row,
+                            columns = 5,
+                            openBoxKeys = state.openBoxKeys,
+                            kindLabel = "STREAMING",
+                            fallbackAccent = accentColor,
+                            onToggleBoxOpen = onToggleBoxOpen,
+                        )
+                    }
+                    streamingShelves.filter { it.key in state.openBoxKeys }.forEach { shelf ->
+                        item(key = "stream-open-${shelf.key}") {
+                            ExpandedHubShelf(
+                                shelf = shelf,
+                                kindBadge = "Streaming Catalog",
+                                posterWidth = posterWidth,
+                                fallbackAccent = accentColor,
+                                onCollapse = { onToggleBoxOpen(shelf.key) },
+                                onOpenDetail = onOpenDetail,
+                            )
+                        }
+                    }
+                }
+
+                // Studios — clickable brand boxes (matches Web & Mobile)
+                if (studioShelves.isNotEmpty()) {
+                    item(key = "studio_hub_header") {
+                        Box(Modifier.padding(start = 24.dp, end = 28.dp)) {
+                            TvSectionHeader(
+                                title = "Studios",
+                                badge = "${studioShelves.size} studios",
+                                trailing = "Select a box to browse",
+                            )
+                        }
+                    }
+                    items(studioShelves.chunked(5), key = { row -> "studio-row-${row.first().key}" }) { row ->
+                        BrandHubBoxRow(
+                            shelves = row,
+                            columns = 5,
+                            openBoxKeys = state.openBoxKeys,
+                            kindLabel = "STUDIO",
+                            fallbackAccent = accentColor,
+                            onToggleBoxOpen = onToggleBoxOpen,
+                        )
+                    }
+                    studioShelves.filter { it.key in state.openBoxKeys }.forEach { shelf ->
+                        item(key = "studio-open-${shelf.key}") {
+                            ExpandedHubShelf(
+                                shelf = shelf,
+                                kindBadge = "Studio Catalog",
+                                posterWidth = posterWidth,
+                                fallbackAccent = accentColor,
+                                onCollapse = { onToggleBoxOpen(shelf.key) },
+                                onOpenDetail = onOpenDetail,
+                            )
                         }
                     }
                 }
@@ -453,6 +537,167 @@ fun HomeScreen(
                         onClick = onDismissCwMenu,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Parses a #RRGGBB hex string from the Worker into a Compose Color. */
+private fun parseBrandColor(hex: String?, fallback: Color): Color {
+    if (hex.isNullOrBlank()) return fallback
+    return runCatching { Color(android.graphics.Color.parseColor(hex.trim())) }.getOrDefault(fallback)
+}
+
+private fun catalogInitials(name: String): String {
+    val words = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return when {
+        words.isEmpty() -> "?"
+        words.size == 1 -> words[0].take(2).uppercase()
+        else -> (words[0].first().toString() + words[1].first().toString()).uppercase()
+    }
+}
+
+@Composable
+private fun BrandHubBoxRow(
+    shelves: List<MediaShelf>,
+    columns: Int,
+    openBoxKeys: Set<String>,
+    kindLabel: String,
+    fallbackAccent: Color,
+    onToggleBoxOpen: (String) -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 24.dp, end = 28.dp),
+    ) {
+        shelves.forEach { shelf ->
+            val brandColor = parseBrandColor(shelf.accentHex, fallbackAccent)
+            val isOpen = shelf.key in openBoxKeys
+            TvFocusableCard(
+                accentColor = brandColor,
+                cornerRadius = 16.dp,
+                modifier = Modifier.weight(1f).height(98.dp),
+                onClick = { onToggleBoxOpen(shelf.key) },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(if (isOpen) Color(0xFF1F1F2B) else Color(0xFF121218))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = catalogInitials(shelf.title),
+                        color = brandColor.copy(alpha = 0.13f),
+                        fontSize = 46.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(brandColor),
+                            )
+                            Text(
+                                text = if (isOpen) "OPEN" else kindLabel,
+                                color = if (isOpen) brandColor else CitadelColors.TextSecondary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = shelf.title,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 16.sp,
+                        )
+                        Text(
+                            text = "${shelf.items.size} titles · ${if (isOpen) "Hide" else "Browse"}",
+                            color = CitadelColors.TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        repeat((columns - shelves.size).coerceAtLeast(0)) {
+            Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun ExpandedHubShelf(
+    shelf: MediaShelf,
+    kindBadge: String,
+    posterWidth: androidx.compose.ui.unit.Dp,
+    fallbackAccent: Color,
+    onCollapse: () -> Unit,
+    onOpenDetail: (MediaItem) -> Unit,
+) {
+    val brandColor = parseBrandColor(shelf.accentHex, fallbackAccent)
+    Column(Modifier.padding(start = 24.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 28.dp, bottom = 8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(brandColor),
+                )
+                Text(shelf.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(kindBadge, color = CitadelColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("${shelf.items.size} titles", color = CitadelColors.TextMuted, fontSize = 11.sp)
+                TvPillButton(label = "Collapse", accentColor = brandColor, onClick = onCollapse)
+            }
+        }
+        LazyRow(
+            contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(shelf.items, key = { "${shelf.key}-${it.id}" }) { item ->
+                TvPosterCard(
+                    item = item,
+                    width = posterWidth,
+                    accentColor = brandColor,
+                    onClick = { onOpenDetail(item) },
+                )
             }
         }
     }

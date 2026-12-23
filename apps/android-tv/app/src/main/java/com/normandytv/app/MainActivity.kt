@@ -183,6 +183,7 @@ class MainActivity : ComponentActivity() {
                                             onSelectGenre = { vm.selectGenre(it) },
                                             onOpenQrSetup = { vm.openQrDialog(true) },
                                             onRetryHome = { vm.refreshHome(force = true) },
+                                            onToggleBoxOpen = { vm.toggleShelfBoxOpen(it) },
                                         )
                                         AppTab.SEARCH -> SearchScreen(
                                             state = state,
