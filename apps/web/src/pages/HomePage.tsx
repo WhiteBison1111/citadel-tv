@@ -1,8 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
-  ChevronLeft,
-  ChevronRight,
   Film,
   Info,
   Loader2,
@@ -51,6 +49,8 @@ import {
   isNativeAndroidTv,
 } from '../lib/playerBridge';
 import { isTvPlatform } from '../lib/platform';
+import { readHomeCache, trimShelfItems, writeHomeCache } from '../lib/homeCache';
+import { HeroBanner } from '../components/HeroBanner';
 import {
   DEMO_CATALOG,
   DEMO_CAST_BY_TITLE,
@@ -192,7 +192,6 @@ export const HomePage: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [liveShelves, setLiveShelves] = useState<LiveCatalogShelf[]>([]);
   const [showQuickCustomize, setShowQuickCustomize] = useState(false);
-  const [failedLogoId, setFailedLogoId] = useState<string | null>(null);
   const [showTasteModal, setShowTasteModal] = useState(false);
   const [forYouShelves, setForYouShelves] = useState<PersonalizedShelf[]>([]);
   const [forYouLoading, setForYouLoading] = useState(false);
@@ -250,10 +249,6 @@ export const HomePage: React.FC = () => {
       return () => window.clearTimeout(id);
     }
   }, [librarySearchOpen]);
-
-  // Cycling Hero State
-  const [heroIndex, setHeroIndex] = useState(0);
-  const [heroPaused, setHeroPaused] = useState(false);
 
   // Genre & Content Category Filter State
   const [activeGenreId, setActiveGenreId] = useState<string>('all');
@@ -621,25 +616,41 @@ export const HomePage: React.FC = () => {
     }
   };
 
-  // Load TMDB watch-provider shelves for enabled streaming services
+  // Load TMDB watch-provider shelves for enabled streaming services (SWR cached)
   useEffect(() => {
     if (isKidsProfile || !streamingServiceIdsKey) {
       setStreamingShelves([]);
       setLoadingStreaming(false);
       return;
     }
+    const cacheKey = `streaming:${streamingServiceRegion}:${appearance.streamingExclusivesOnly !== false}:${streamingServiceIdsKey}`;
+    const cached = readHomeCache<StreamingServiceShelf[]>(cacheKey);
+    if (cached && cached.data.length > 0) {
+      setStreamingShelves(cached.data);
+      setLoadingStreaming(false);
+      if (cached.fresh) return;
+    } else {
+      setLoadingStreaming(true);
+    }
     let cancelled = false;
-    setLoadingStreaming(true);
     void fetchStreamingServiceShelves({
       serviceIds: streamingServiceIdsKey.split(','),
       region: streamingServiceRegion,
       exclusive: appearance.streamingExclusivesOnly !== false,
     })
       .then((res) => {
-        if (!cancelled) setStreamingShelves(res.shelves ?? []);
+        if (cancelled) return;
+        const shelves = res.shelves ?? [];
+        setStreamingShelves(shelves);
+        if (shelves.length > 0) {
+          writeHomeCache(
+            cacheKey,
+            shelves.map((s) => ({ ...s, items: trimShelfItems(s.items, 20) })),
+          );
+        }
       })
       .catch(() => {
-        if (!cancelled) setStreamingShelves([]);
+        if (!cancelled && !cached) setStreamingShelves([]);
       })
       .finally(() => {
         if (!cancelled) setLoadingStreaming(false);
@@ -654,24 +665,40 @@ export const HomePage: React.FC = () => {
     appearance.streamingExclusivesOnly,
   ]);
 
-  // Load TMDB studio/company shelves for enabled studios
+  // Load TMDB studio/company shelves for enabled studios (SWR cached)
   useEffect(() => {
     if (!studioIdsKey) {
       setStudioShelves([]);
       setLoadingStudios(false);
       return;
     }
+    const cacheKey = `studios:${isKidsProfile ? 'kids' : 'std'}:${studioIdsKey}`;
+    const cached = readHomeCache<StudioCatalogShelf[]>(cacheKey);
+    if (cached && cached.data.length > 0) {
+      setStudioShelves(cached.data);
+      setLoadingStudios(false);
+      if (cached.fresh) return;
+    } else {
+      setLoadingStudios(true);
+    }
     let cancelled = false;
-    setLoadingStudios(true);
     void fetchStudioShelves({
       studioIds: studioIdsKey.split(','),
       kids: isKidsProfile,
     })
       .then((res) => {
-        if (!cancelled) setStudioShelves(res.shelves ?? []);
+        if (cancelled) return;
+        const shelves = res.shelves ?? [];
+        setStudioShelves(shelves);
+        if (shelves.length > 0) {
+          writeHomeCache(
+            cacheKey,
+            shelves.map((s) => ({ ...s, items: trimShelfItems(s.items, 20) })),
+          );
+        }
       })
       .catch(() => {
-        if (!cancelled) setStudioShelves([]);
+        if (!cancelled && !cached) setStudioShelves([]);
       })
       .finally(() => {
         if (!cancelled) setLoadingStudios(false);
@@ -707,13 +734,27 @@ export const HomePage: React.FC = () => {
     isKidsProfile,
   ]);
 
-  // Load curated Simple Kids Profile TMDB shelves whenever Kids Mode is active
+  // Load curated Simple Kids Profile TMDB shelves whenever Kids Mode is active (SWR cached)
   useEffect(() => {
     if (!isKidsProfile) {
       setKidsShelves([]);
       setKidsShelfPages({});
       setKidsShelfHasMore({});
       return;
+    }
+    const cacheKey = 'kids:default';
+    const cached = readHomeCache<KidsCatalogShelf[]>(cacheKey);
+    if (cached && cached.data.length > 0) {
+      setKidsShelves(cached.data);
+      const pages: Record<string, number> = {};
+      const more: Record<string, boolean> = {};
+      for (const sh of cached.data) {
+        pages[sh.id] = 1;
+        more[sh.id] = sh.hasMore ?? sh.items.length > 0;
+      }
+      setKidsShelfPages(pages);
+      setKidsShelfHasMore(more);
+      if (cached.fresh) return;
     }
     let cancelled = false;
     void fetchKidsCatalogs().then((res) => {
@@ -727,6 +768,12 @@ export const HomePage: React.FC = () => {
       }
       setKidsShelfPages(pages);
       setKidsShelfHasMore(more);
+      if (res.shelves.length > 0) {
+        writeHomeCache(
+          cacheKey,
+          res.shelves.map((s) => ({ ...s, items: trimShelfItems(s.items, 20) })),
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -772,9 +819,23 @@ export const HomePage: React.FC = () => {
     }
   };
 
-  // TMDB Popular Movies / TV Shows shelves (extra catalog source beyond addons).
+  // TMDB Popular Movies / TV Shows shelves (extra catalog source beyond addons, SWR cached).
   useEffect(() => {
     if (kidsModeOverride) return;
+    const cacheKey = `popular:${isKidsProfile ? 'kids' : 'std'}`;
+    const cached = readHomeCache<{
+      movies: StremioMetaPreview[];
+      moviesHasMore: boolean;
+      series: StremioMetaPreview[];
+      seriesHasMore: boolean;
+    }>(cacheKey);
+    if (cached && (cached.data.movies.length > 0 || cached.data.series.length > 0)) {
+      setPopularMovies(cached.data.movies);
+      setPopularMoviesHasMore(cached.data.moviesHasMore);
+      setPopularSeries(cached.data.series);
+      setPopularSeriesHasMore(cached.data.seriesHasMore);
+      if (cached.fresh) return;
+    }
     let cancelled = false;
     setPopularMoviesPage(1);
     setPopularSeriesPage(1);
@@ -783,10 +844,20 @@ export const HomePage: React.FC = () => {
       fetchPopularCatalog('series', isKidsProfile, 1),
     ]).then(([movies, series]) => {
       if (cancelled) return;
+      const moviesHasMore = movies.hasMore && movies.items.length > 0;
+      const seriesHasMore = series.hasMore && series.items.length > 0;
       setPopularMovies(movies.items);
-      setPopularMoviesHasMore(movies.hasMore && movies.items.length > 0);
+      setPopularMoviesHasMore(moviesHasMore);
       setPopularSeries(series.items);
-      setPopularSeriesHasMore(series.hasMore && series.items.length > 0);
+      setPopularSeriesHasMore(seriesHasMore);
+      if (movies.items.length > 0 || series.items.length > 0) {
+        writeHomeCache(cacheKey, {
+          movies: trimShelfItems(movies.items, 20),
+          moviesHasMore,
+          series: trimShelfItems(series.items, 20),
+          seriesHasMore,
+        });
+      }
     });
     return () => {
       cancelled = true;
@@ -893,6 +964,14 @@ export const HomePage: React.FC = () => {
 
     const load = async () => {
       const trimmedQuery = debouncedSearchQuery.trim();
+      const addonCacheKey = `addons:${enabledAddons.map((a) => `${a.id}:${a.manifestUrl}`).join('|')}`;
+      if (!trimmedQuery) {
+        const cached = readHomeCache<LiveCatalogShelf[]>(addonCacheKey);
+        if (cached && cached.data.length > 0) {
+          setLiveShelves(cached.data);
+          if (cached.fresh) return;
+        }
+      }
       if (trimmedQuery && !cancelled) {
         setIsSearchingCatalogs(true);
       }
@@ -1005,6 +1084,12 @@ export const HomePage: React.FC = () => {
         .filter((s) => s.items.length > 0);
 
       setLiveShelves(shelves);
+      if (!trimmedQuery && shelves.length > 0) {
+        writeHomeCache(
+          addonCacheKey,
+          shelves.slice(0, 10).map((s) => ({ ...s, items: trimShelfItems(s.items, 18) })),
+        );
+      }
       if (trimmedQuery && !cancelled) {
         setIsSearchingCatalogs(false);
       }
@@ -1380,23 +1465,8 @@ export const HomePage: React.FC = () => {
     isKidsProfile,
   ]);
 
-  useEffect(() => {
-    if (heroIndex >= heroItems.length) {
-      setHeroIndex(0);
-    }
-  }, [heroItems.length, heroIndex]);
-
-  // Hero Auto-Cycle Timer
+  // Hero Auto-Cycle Timer lives inside isolated HeroBanner component so cycling never re-renders HomePage.
   const heroCycleSec = appearance.heroCycleSec ?? 8;
-  useEffect(() => {
-    if (selectedTitle || libraryTab !== 'discover' || heroPaused || heroCycleSec <= 0 || heroItems.length <= 1) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setHeroIndex((idx) => (idx + 1) % heroItems.length);
-    }, heroCycleSec * 1000);
-    return () => window.clearInterval(timer);
-  }, [selectedTitle, libraryTab, heroPaused, heroCycleSec, heroItems.length]);
 
   // Unified Autoplay Handler (never uses stale streams across titles)
   const handlePlayTitle = async (
@@ -1838,6 +1908,8 @@ export const HomePage: React.FC = () => {
               <img
                 src={thumbUrl}
                 alt={clean}
+                loading="lazy"
+                decoding="async"
                 className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
               />
             ) : (
@@ -1919,178 +1991,33 @@ export const HomePage: React.FC = () => {
     );
   };
 
-  const featured = heroItems[heroIndex % Math.max(1, heroItems.length)] ?? DEMO_CATALOG[0];
-  const featuredSaved = featured ? watchlist.some((w) => w.id === featured.id) : false;
-  const featuredCleanTitle = featured ? optimizeTitle(featured.name, titleOptimizer).cleanTitle : '';
-  const featuredMetaParts = featured
-    ? [
-        formatMediaTypeLabel(featured.type),
-        ...(featured.genres?.slice(0, 1) ?? []),
-        featured.runtime,
-        featured.releaseInfo,
-      ].filter((p): p is string => Boolean(p && p.trim()))
-    : [];
+  const watchlistIdSet = useMemo(() => new Set(watchlist.map((w) => w.id)), [watchlist]);
+  const handleHeroPlay = useCallback(
+    (item: StremioMeta) => {
+      void handlePlayTitle(item);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [playback.autoPlayBestStream, titleOptimizer, addons, activeProfileId],
+  );
 
   const heroSectionEl =
-    showHero && featured ? (
-      <section
-        key="hero"
-        onMouseEnter={() => setHeroPaused(true)}
-        onMouseLeave={() => setHeroPaused(false)}
-        className={`relative w-full overflow-hidden bg-[#09090b] ${heroMinHeightClass}`}
-      >
-        {(featured.background || featured.poster) && (
-          <img
-            src={featured.background || featured.poster}
-            alt={featuredCleanTitle}
-            className="absolute inset-0 h-full w-full object-cover object-center sm:object-[65%_20%] opacity-100 brightness-[1.12] contrast-[1.03] saturate-[1.06] transition-all duration-700"
-          />
-        )}
-        {/* Brighter directional contrast scrims keeping artwork vivid while text stays crisp */}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#09090b]/80 via-[#09090b]/32 via-40% to-transparent" />
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#09090b] via-[#09090b]/8 to-transparent" />
-
-        <div
-          className={`relative z-10 flex ${heroMinHeightClass} flex-col justify-end ${
-            isTv
-              ? 'pb-7 pl-[80px] pr-8 pt-10'
-              : 'px-5 pb-12 pt-24 sm:px-10 md:pl-24 md:pr-14'
-          }`}
-        >
-          <div className="max-w-xl">
-            {featured.logo && failedLogoId !== featured.id ? (
-              <img
-                src={featured.logo}
-                alt={featuredCleanTitle}
-                onError={() => setFailedLogoId(featured.id)}
-                className="mb-3 max-h-20 w-auto max-w-[min(420px,78vw)] object-contain object-left drop-shadow-[0_6px_24px_rgba(0,0,0,0.85)] sm:max-h-24"
-              />
-            ) : (
-              <h1 className="text-4xl font-black tracking-tight text-white drop-shadow-[0_4px_20px_rgba(0,0,0,0.85)] sm:text-5xl lg:text-6xl">
-                {featuredCleanTitle}
-              </h1>
-            )}
-
-            {featuredMetaParts.length > 0 && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm font-semibold text-zinc-100">
-                {featuredMetaParts.map((part, i) => (
-                  <React.Fragment key={`${part}-${i}`}>
-                    {i > 0 && <span className="text-zinc-400">&bull;</span>}
-                    <span>{part}</span>
-                  </React.Fragment>
-                ))}
-              </div>
-            )}
-
-            <div className="mt-3 flex flex-wrap items-center gap-2.5">
-              <span className="rounded-md border border-white/25 bg-black/35 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-zinc-100 backdrop-blur-sm">
-                {featured.certification || formatMediaTypeLabel(featured.type).toUpperCase()}
-              </span>
-              {featured.imdbRating && (
-                <>
-                  <span className="text-zinc-400">&bull;</span>
-                  <div className="inline-flex items-center gap-1.5">
-                    <span className="rounded bg-[#f5c518] px-1.5 py-0.5 text-[10px] font-black tracking-tight text-black">
-                      IMDb
-                    </span>
-                    <span className="text-sm font-bold text-[#f5c518]">
-                      {featured.imdbRating}
-                    </span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            {featured.description && (
-              <p className="mt-3.5 line-clamp-3 max-w-lg text-sm leading-relaxed text-zinc-200/95 drop-shadow sm:text-[15px]">
-                {featured.description}
-              </p>
-            )}
-
-            <div data-tv-row="true" className="mt-6 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                data-focusable="true"
-                onClick={() => openTitleDetail(featured)}
-                className="inline-flex items-center justify-center rounded-full bg-white px-7 py-3 text-sm font-bold text-zinc-950 shadow-xl transition hover:bg-zinc-200"
-              >
-                View Details
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                onClick={() => void handlePlayTitle(featured)}
-                className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/12 px-5 py-3 text-sm font-bold text-white backdrop-blur-md transition hover:bg-white/20"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                <span>Play Now</span>
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                title={featuredSaved ? 'Remove from Watchlist' : 'Add to Watchlist'}
-                aria-label={featuredSaved ? 'Remove from Watchlist' : 'Add to Watchlist'}
-                onClick={() => toggleWatchlist(featured)}
-                className={`flex h-11 w-11 items-center justify-center rounded-full border backdrop-blur-md transition ${
-                  featuredSaved
-                    ? 'accent-bg border-transparent shadow-lg'
-                    : 'border-white/20 bg-black/40 text-white hover:bg-white/20'
-                }`}
-              >
-                <Bookmark className={`h-4 w-4 ${featuredSaved ? 'fill-current' : ''}`} />
-              </button>
-            </div>
-          </div>
-
-          {/* Bottom-Right Nuvio Carousel Pagination Dots */}
-          {heroItems.length > 1 && (
-            <div className="mt-6 flex items-center justify-end gap-2 sm:absolute sm:bottom-9 sm:right-10 sm:mt-0">
-              <div className="flex items-center gap-1.5">
-                {heroItems.map((hItem, idx) => (
-                  <button
-                    key={hItem.id}
-                    type="button"
-                    data-tv-skip={isTv ? 'true' : undefined}
-                    aria-label={`Show featured slide ${idx + 1}`}
-                    onClick={() => setHeroIndex(idx)}
-                    className={`h-2 rounded-full transition-all ${
-                      idx === heroIndex
-                        ? 'w-7 bg-white shadow'
-                        : 'w-2 bg-white/40 hover:bg-white/75'
-                    }`}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                data-focusable="true"
-                data-tv-skip={isTv ? 'true' : undefined}
-                aria-label="Previous featured title"
-                onClick={() =>
-                  setHeroIndex((idx) => (idx - 1 + heroItems.length) % heroItems.length)
-                }
-                className="ml-1 hidden rounded-full border border-white/15 bg-black/45 p-1.5 text-zinc-200 backdrop-blur-sm hover:bg-white/20 sm:inline-flex"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                data-focusable="true"
-                data-tv-skip={isTv ? 'true' : undefined}
-                aria-label="Next featured title"
-                onClick={() => setHeroIndex((idx) => (idx + 1) % heroItems.length)}
-                className="hidden rounded-full border border-white/15 bg-black/45 p-1.5 text-zinc-200 backdrop-blur-sm hover:bg-white/20 sm:inline-flex"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-      </section>
+    showHero && heroItems.length > 0 ? (
+      <HeroBanner
+        items={heroItems}
+        isTv={isTv}
+        heroMinHeightClass={heroMinHeightClass}
+        heroCycleSec={heroCycleSec}
+        paused={Boolean(selectedTitle) || libraryTab !== 'discover'}
+        titleOptimizer={titleOptimizer}
+        watchlistIds={watchlistIdSet}
+        onOpenDetail={openTitleDetail}
+        onPlay={handleHeroPlay}
+        onToggleWatchlist={toggleWatchlist}
+      />
     ) : null;
 
   const continueSectionEl = showCw ? (
-    <section key="continue_watching">
+    <section key="continue_watching" className="tv-shelf">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-semibold text-white">Continue Watching</h2>
@@ -2238,6 +2165,8 @@ export const HomePage: React.FC = () => {
                     <img
                       src={thumb}
                       alt={item.title}
+                      loading="lazy"
+                      decoding="async"
                       draggable={false}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                     />
@@ -2882,7 +2811,7 @@ export const HomePage: React.FC = () => {
                     .filter((item) => !dislikedKeySet.has(normalizeTasteKey(item.id)));
                   if (shelfItems.length === 0) return null;
                   return (
-                    <section key={`fy-${shelf.id}`} className="space-y-2.5">
+                    <section key={`fy-${shelf.id}`} className="tv-shelf space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
@@ -2947,7 +2876,7 @@ export const HomePage: React.FC = () => {
                 const isLoadingMore = loadingMoreCatalogId === `popular-${row.kind}`;
                 const filteredItems = row.items.filter(filterItem);
                 return (
-                  <section key={row.id} className="space-y-2.5">
+                  <section key={row.id} className="tv-shelf space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <h2 className="text-base font-semibold text-white">{row.title}</h2>
@@ -3002,7 +2931,7 @@ export const HomePage: React.FC = () => {
 
           {/* Optional Watchlist Shelf in Discover */}
           {showWatchlistRow && watchlist.length > 0 && activeGenreId === 'all' && (
-            <section>
+            <section className="tv-shelf">
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <h2 className="text-base font-semibold text-white">Watchlist</h2>
@@ -3100,7 +3029,7 @@ export const HomePage: React.FC = () => {
                   .map((shelf) => {
                     const pinned = alwaysOpenStreamingIds.has(shelf.serviceId);
                     return (
-                      <section key={`streaming-open-${shelf.serviceId}`} className="space-y-2">
+                      <section key={`streaming-open-${shelf.serviceId}`} className="tv-shelf space-y-2">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2.5">
                             <span
@@ -3235,7 +3164,7 @@ export const HomePage: React.FC = () => {
                   .map((shelf) => {
                     const pinned = alwaysOpenStudioIds.has(shelf.studioId);
                     return (
-                      <section key={`studio-open-${shelf.studioId}`} className="space-y-2">
+                      <section key={`studio-open-${shelf.studioId}`} className="tv-shelf space-y-2">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2.5">
                             <span
@@ -3314,7 +3243,7 @@ export const HomePage: React.FC = () => {
                 else void loadMoreAddonShelf(shelf.key);
               };
               return (
-                <section key={shelf.key} className="space-y-2.5">
+                <section key={shelf.key} className="tv-shelf space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <h2 className="text-base font-semibold text-white">{shelf.title}</h2>

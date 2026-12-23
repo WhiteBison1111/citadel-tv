@@ -837,6 +837,8 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                   <img
                     src={member.profilePath}
                     alt={member.name}
+                    loading="lazy"
+                    decoding="async"
                     className="h-16 w-16 rounded-full object-cover ring-1 ring-white/15"
                   />
                 ) : (
@@ -1034,6 +1036,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                             src={video.thumbnail}
                             alt={video.title}
                             loading="lazy"
+                            decoding="async"
                             className={`h-full w-full object-cover transition duration-300 ${
                               blurThumb
                                 ? 'scale-110 blur-xl brightness-75'
@@ -1273,6 +1276,8 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                         <img
                           src={rec.poster}
                           alt={rec.name}
+                          loading="lazy"
+                          decoding="async"
                           className={`h-full w-full object-cover transition duration-300 ${
                             isCurrent ? '' : 'group-hover:scale-105'
                           }`}

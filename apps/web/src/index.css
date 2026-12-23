@@ -501,8 +501,30 @@ html[data-platform='tv'] .tv-card-shell [data-tv-card='true']:focus {
   transform: none !important;
 }
 
+.tv-shelf {
+  contain: layout style;
+}
+
 html[data-platform='tv'] {
   scrollbar-width: none;
+}
+
+html[data-platform='tv'] body {
+  background-attachment: scroll;
+}
+
+/* Disable expensive GPU backdrop blur readbacks on Android TV WebViews. */
+html[data-platform='tv'] * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-platform='tv'] .tv-glass {
+  background: rgba(16, 16, 22, 0.96);
+}
+
+html[data-platform='tv'] .tv-panel {
+  background: rgba(20, 20, 26, 0.94);
 }
 
 html[data-platform='tv'] ::-webkit-scrollbar {

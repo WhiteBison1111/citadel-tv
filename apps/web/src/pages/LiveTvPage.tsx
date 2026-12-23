@@ -51,7 +51,8 @@ const TIMELINE_HOURS = 5;
 const TIMELINE_MS = TIMELINE_HOURS * 3_600_000;
 const PIXELS_PER_HOUR = 260;
 const TIMELINE_WIDTH_PX = TIMELINE_HOURS * PIXELS_PER_HOUR;
-const PAGE_SIZE_CHANNELS = 80;
+const PAGE_SIZE_CHANNELS_DEFAULT = 60;
+const PAGE_SIZE_CHANNELS_TV = 40;
 const PAGE_SIZE_VOD = 40;
 
 const SPECIAL_FAV = '__favorites__';
@@ -137,6 +138,7 @@ export const LiveTvPage: React.FC = () => {
   } = useAppStore();
 
   const isTv = isTvPlatform();
+  const channelPageSize = isTv ? PAGE_SIZE_CHANNELS_TV : PAGE_SIZE_CHANNELS_DEFAULT;
   const use24h = appearance.clockFormat === '24h';
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const isKidsMode = activeProfile?.type === 'kids' || kidsModeOverride;
@@ -159,7 +161,9 @@ export const LiveTvPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>(SPECIAL_ALL);
   const [showHiddenGroups, setShowHiddenGroups] = useState(false);
-  const [visibleChannelCount, setVisibleChannelCount] = useState(PAGE_SIZE_CHANNELS);
+  const [visibleChannelCount, setVisibleChannelCount] = useState(
+    () => (isTvPlatform() ? PAGE_SIZE_CHANNELS_TV : PAGE_SIZE_CHANNELS_DEFAULT),
+  );
   const [selectedProgram, setSelectedProgram] = useState<{
     channel: M3UChannel;
     program: EpgProgram | null;
@@ -677,8 +681,8 @@ export const LiveTvPage: React.FC = () => {
   ]);
 
   useEffect(() => {
-    setVisibleChannelCount(PAGE_SIZE_CHANNELS);
-  }, [selectedGroup, search, view]);
+    setVisibleChannelCount(channelPageSize);
+  }, [selectedGroup, search, view, channelPageSize]);
 
   const playChannel = useCallback(
     (ch: M3UChannel) => {
@@ -1288,6 +1292,7 @@ export const LiveTvPage: React.FC = () => {
                       src={ch.logo}
                       alt=""
                       loading="lazy"
+                      decoding="async"
                       className="h-7 w-7 shrink-0 rounded-lg bg-zinc-950 object-contain p-0.5"
                     />
                   ) : (
@@ -1378,6 +1383,7 @@ export const LiveTvPage: React.FC = () => {
                                 src={ch.logo}
                                 alt=""
                                 loading="lazy"
+                      decoding="async"
                                 className="h-8 w-8 shrink-0 rounded-lg bg-zinc-900 object-contain p-0.5"
                               />
                             ) : (
@@ -1484,7 +1490,7 @@ export const LiveTvPage: React.FC = () => {
                 <button
                   type="button"
                   data-focusable="true"
-                  onClick={() => setVisibleChannelCount((c) => c + PAGE_SIZE_CHANNELS)}
+                  onClick={() => setVisibleChannelCount((c) => c + channelPageSize)}
                   className="rounded-full border border-white/15 bg-white/10 px-5 py-2 text-xs font-semibold text-white hover:bg-white/20"
                 >
                   Show more channels ({filteredChannels.length - visibleChannelCount} remaining)
@@ -1549,6 +1555,7 @@ export const LiveTvPage: React.FC = () => {
                             src={ch.logo}
                             alt=""
                             loading="lazy"
+                      decoding="async"
                             className="h-11 w-11 shrink-0 rounded-xl bg-zinc-950 object-contain p-1"
                           />
                         ) : (
@@ -1634,7 +1641,7 @@ export const LiveTvPage: React.FC = () => {
                 <button
                   type="button"
                   data-focusable="true"
-                  onClick={() => setVisibleChannelCount((c) => c + PAGE_SIZE_CHANNELS)}
+                  onClick={() => setVisibleChannelCount((c) => c + channelPageSize)}
                   className="rounded-full border border-white/15 bg-white/10 px-5 py-2 text-xs font-semibold text-white hover:bg-white/20"
                 >
                   Load more ({filteredChannels.length - visibleChannelCount} remaining)
@@ -1775,6 +1782,7 @@ export const LiveTvPage: React.FC = () => {
                           src={item.poster}
                           alt={item.cleanName}
                           loading="lazy"
+                      decoding="async"
                           className="h-full w-full object-cover"
                         />
                       ) : (
@@ -1902,6 +1910,7 @@ export const LiveTvPage: React.FC = () => {
                           src={ep.thumbnail}
                           alt=""
                           loading="lazy"
+                      decoding="async"
                           className="h-14 w-24 shrink-0 rounded-xl object-cover"
                         />
                       ) : (

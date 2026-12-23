@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { useAppStore } from '../store/useAppStore';
+import { isTvPlatform } from '../lib/platform';
 
 interface Floater {
   emoji: string;
@@ -33,9 +34,10 @@ export const SeasonalBackdrop: React.FC = () => {
   const theme = appearance.seasonalTheme ?? 'none';
   const effectsEnabled = appearance.seasonalEffects !== false;
 
+  const isTv = isTvPlatform();
   const floaters = useMemo<Floater[]>(() => {
     const emojis = THEME_FLOATERS[theme];
-    if (!emojis || !effectsEnabled) return [];
+    if (!emojis || !effectsEnabled || isTv) return [];
     return Array.from({ length: 22 }, (_, i) => {
       const r1 = seeded(i + 1);
       const r2 = seeded(i + 41);
@@ -51,7 +53,7 @@ export const SeasonalBackdrop: React.FC = () => {
         drift: Math.round((r2 - 0.5) * 80),
       };
     });
-  }, [theme, effectsEnabled]);
+  }, [theme, effectsEnabled, isTv]);
 
   if (theme === 'none') return null;
 
@@ -63,7 +65,7 @@ export const SeasonalBackdrop: React.FC = () => {
     >
       {/* Layered ambient tint unique to each season */}
       <div className="season-ambient absolute inset-0" />
-      {effectsEnabled && (
+      {effectsEnabled && !isTv && (
         <div className="absolute inset-0">
           {floaters.map((f, i) => (
             <span

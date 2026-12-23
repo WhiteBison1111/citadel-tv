@@ -1344,6 +1344,7 @@ export const WeTubePage: React.FC = () => {
                     src={v.thumbnail}
                     alt={v.title}
                     loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                   />
                   {v.durationText && (
@@ -1430,6 +1431,7 @@ export const WeTubePage: React.FC = () => {
                     src={v.thumbnail}
                     alt={v.title}
                     loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                   />
                   {v.durationText && (

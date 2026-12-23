@@ -19,20 +19,28 @@ const FOCUSABLE_SELECTOR = [
 
 let lastFocusedEl: HTMLElement | null = null;
 let lastMainFocusedEl: HTMLElement | null = null;
+let lastKeyNavAt = 0;
 
 function isElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   if (el.hasAttribute('disabled') || el.dataset.tvSkip === 'true') return false;
   if (el.closest('[data-tv-ignore="true"], [aria-hidden="true"]')) return false;
-  const style = window.getComputedStyle(el);
-  if (
-    style.display === 'none' ||
-    style.visibility === 'hidden' ||
-    style.opacity === '0' ||
-    style.pointerEvents === 'none'
-  ) {
-    return false;
+
+  // Fast path: skip getComputedStyle for normal in-flow visible elements.
+  // Only fall back to getComputedStyle when offsetParent is null (hidden OR position:fixed).
+  if (el.offsetParent === null && el.tagName !== 'BODY') {
+    const style = window.getComputedStyle(el);
+    if (
+      style.position !== 'fixed' ||
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.opacity === '0' ||
+      style.pointerEvents === 'none'
+    ) {
+      return false;
+    }
   }
+
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
 }
@@ -40,8 +48,6 @@ function isElementVisible(el: HTMLElement): boolean {
 export function getTopmostActiveDialog(): HTMLElement | null {
   const dialogs = Array.from(document.querySelectorAll<HTMLElement>(MODAL_SELECTOR)).filter(
     (el) => {
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
       const rect = el.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
     },
@@ -53,8 +59,6 @@ export function getTopmostActiveDialog(): HTMLElement | null {
     document.querySelectorAll<HTMLElement>('.fixed.inset-0.z-50'),
   ).filter((el) => {
     if (el.classList.contains('normandy-player')) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   });
@@ -92,7 +96,9 @@ function getSidebarButtons(): HTMLElement[] {
 function getActiveSidebarButton(): HTMLElement | null {
   const buttons = getSidebarButtons();
   if (buttons.length === 0) return null;
-  const active = buttons.find((b) => b.classList.contains('accent-bg') || b.getAttribute('aria-current') === 'page');
+  const active = buttons.find(
+    (b) => b.classList.contains('accent-bg') || b.getAttribute('aria-current') === 'page',
+  );
   return active ?? buttons[0];
 }
 
@@ -118,7 +124,7 @@ function clearDpadFocusClass(): void {
   }
 }
 
-function scrollHorizontalContainerFor(el: HTMLElement): void {
+function scrollHorizontalContainerFor(el: HTMLElement, behavior: ScrollBehavior): void {
   const row = el.closest<HTMLElement>(`${TV_ROW_SELECTOR}, .overflow-x-auto`);
   if (!row) return;
   if (row.scrollWidth <= row.clientWidth + 2) return;
@@ -126,15 +132,13 @@ function scrollHorizontalContainerFor(el: HTMLElement): void {
   const elRect = el.getBoundingClientRect();
   const pad = 48;
   if (elRect.left < rowRect.left + pad) {
-    const delta = elRect.left - (rowRect.left + pad);
-    row.scrollBy({ left: delta, behavior: 'smooth' });
+    row.scrollBy({ left: elRect.left - (rowRect.left + pad), behavior });
   } else if (elRect.right > rowRect.right - pad) {
-    const delta = elRect.right - (rowRect.right - pad);
-    row.scrollBy({ left: delta, behavior: 'smooth' });
+    row.scrollBy({ left: elRect.right - (rowRect.right - pad), behavior });
   }
 }
 
-export function applyDpadFocus(el: HTMLElement | null, scroll = true): void {
+export function applyDpadFocus(el: HTMLElement | null, scroll = true, rapid = false): void {
   if (!el || !isElementVisible(el)) return;
   clearDpadFocusClass();
   el.classList.add('dpad-focused');
@@ -145,7 +149,8 @@ export function applyDpadFocus(el: HTMLElement | null, scroll = true): void {
   el.focus({ preventScroll: true });
 
   if (!scroll) return;
-  scrollHorizontalContainerFor(el);
+  const behavior: ScrollBehavior = rapid ? 'auto' : 'smooth';
+  scrollHorizontalContainerFor(el, behavior);
 
   const r = el.getBoundingClientRect();
   const vh = window.innerHeight || document.documentElement.clientHeight;
@@ -154,7 +159,7 @@ export function applyDpadFocus(el: HTMLElement | null, scroll = true): void {
   el.scrollIntoView({
     block: onTv && nearEdge ? 'center' : 'nearest',
     inline: 'nearest',
-    behavior: 'smooth',
+    behavior,
   });
 }
 
@@ -165,8 +170,10 @@ function getMainFocusableCandidates(): HTMLElement[] {
 
 export function focusFirstInMain(): boolean {
   if (getTopmostActiveDialog()) return false;
-  const mainItems = getMainFocusableCandidates();
-  if (mainItems.length === 0) {
+  const mainRoot = document.querySelector('main');
+  const scoped = mainRoot ? getFocusableCandidates(mainRoot) : [];
+  const list = scoped.length > 0 ? scoped : getMainFocusableCandidates();
+  if (list.length === 0) {
     const side = getActiveSidebarButton();
     if (side) {
       applyDpadFocus(side, false);
@@ -174,23 +181,18 @@ export function focusFirstInMain(): boolean {
     }
     return false;
   }
-  // Prefer a card/button inside <main> or lower-left content area over top-right clock/utility controls.
-  const mainRoot = document.querySelector('main');
-  const scoped = mainRoot ? getFocusableCandidates(mainRoot) : mainItems;
-  const list = scoped.length > 0 ? scoped : mainItems;
-  const first = list.find((el) => {
-    const r = el.getBoundingClientRect();
-    return r.top >= 0 && r.bottom <= window.innerHeight && r.left < window.innerWidth * 0.85;
-  }) ?? list[0];
+  const vh = window.innerHeight;
+  const vw = window.innerWidth;
+  const first =
+    list.find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= vh && r.left < vw * 0.85;
+    }) ?? list[0];
   applyDpadFocus(first, true);
   return true;
 }
 
-function scoreCandidate(
-  curRect: DOMRect,
-  targetRect: DOMRect,
-  dir: NavDirection,
-): number {
+function scoreCandidate(curRect: DOMRect, targetRect: DOMRect, dir: NavDirection): number {
   const cx = curRect.left + curRect.width / 2;
   const cy = curRect.top + curRect.height / 2;
   const tx = targetRect.left + targetRect.width / 2;
@@ -205,28 +207,32 @@ function scoreCandidate(
   if (dir === 'right') {
     if (dx <= 6) return Number.POSITIVE_INFINITY;
     const edgeGap = Math.max(0, targetRect.left - curRect.right);
-    const vOverlap = Math.min(curRect.bottom, targetRect.bottom) - Math.max(curRect.top, targetRect.top);
+    const vOverlap =
+      Math.min(curRect.bottom, targetRect.bottom) - Math.max(curRect.top, targetRect.top);
     primary = edgeGap + dx * 0.25;
     ortho = Math.abs(dy);
     if (vOverlap > 4) overlapBonus = -Math.min(180, vOverlap * 2);
   } else if (dir === 'left') {
     if (dx >= -6) return Number.POSITIVE_INFINITY;
     const edgeGap = Math.max(0, curRect.left - targetRect.right);
-    const vOverlap = Math.min(curRect.bottom, targetRect.bottom) - Math.max(curRect.top, targetRect.top);
+    const vOverlap =
+      Math.min(curRect.bottom, targetRect.bottom) - Math.max(curRect.top, targetRect.top);
     primary = edgeGap + -dx * 0.25;
     ortho = Math.abs(dy);
     if (vOverlap > 4) overlapBonus = -Math.min(180, vOverlap * 2);
   } else if (dir === 'down') {
     if (dy <= 6) return Number.POSITIVE_INFINITY;
     const edgeGap = Math.max(0, targetRect.top - curRect.bottom);
-    const hOverlap = Math.min(curRect.right, targetRect.right) - Math.max(curRect.left, targetRect.left);
+    const hOverlap =
+      Math.min(curRect.right, targetRect.right) - Math.max(curRect.left, targetRect.left);
     primary = edgeGap + dy * 0.25;
     ortho = Math.abs(dx);
     if (hOverlap > 4) overlapBonus = -Math.min(180, hOverlap * 2);
   } else {
     if (dy >= -6) return Number.POSITIVE_INFINITY;
     const edgeGap = Math.max(0, curRect.top - targetRect.bottom);
-    const hOverlap = Math.min(curRect.right, targetRect.right) - Math.max(curRect.left, targetRect.left);
+    const hOverlap =
+      Math.min(curRect.right, targetRect.right) - Math.max(curRect.left, targetRect.left);
     primary = edgeGap + -dy * 0.25;
     ortho = Math.abs(dx);
     if (hOverlap > 4) overlapBonus = -Math.min(180, hOverlap * 2);
@@ -256,78 +262,78 @@ function findBestInList(
 
 function findNextFocusable(current: HTMLElement | null, dir: NavDirection): HTMLElement | null {
   const activeDialog = getTopmostActiveDialog();
-  const candidates = getFocusableCandidates(activeDialog);
 
-  if (candidates.length === 0) return null;
-  if (!current || !candidates.includes(current)) {
-    if (activeDialog) return candidates[0];
-    if (lastMainFocusedEl && candidates.includes(lastMainFocusedEl)) {
-      return lastMainFocusedEl;
-    }
-    return getMainFocusableCandidates()[0] ?? candidates[0];
-  }
-
-  // 1. Inside Left Primary Navigation Sidebar (outside dialogs)
-  if (!activeDialog && isInSidebar(current)) {
-    const sideBtns = getSidebarButtons();
-    const idx = sideBtns.indexOf(current);
-    if (dir === 'up') {
-      return idx > 0 ? sideBtns[idx - 1] : sideBtns[0];
-    }
-    if (dir === 'down') {
-      return idx >= 0 && idx < sideBtns.length - 1 ? sideBtns[idx + 1] : sideBtns[sideBtns.length - 1];
-    }
-    if (dir === 'left') {
-      return current;
-    }
-    if (dir === 'right') {
-      if (lastMainFocusedEl && isElementVisible(lastMainFocusedEl) && !isInSidebar(lastMainFocusedEl)) {
-        return lastMainFocusedEl;
+  // Fast paths: handle same-row, same-column, and sidebar moves without scanning the whole DOM.
+  if (current && current.isConnected && (!activeDialog || activeDialog.contains(current))) {
+    if (!activeDialog && isInSidebar(current)) {
+      const sideBtns = getSidebarButtons();
+      const idx = sideBtns.indexOf(current);
+      if (dir === 'up') return idx > 0 ? sideBtns[idx - 1] : sideBtns[0];
+      if (dir === 'down') {
+        return idx >= 0 && idx < sideBtns.length - 1
+          ? sideBtns[idx + 1]
+          : sideBtns[sideBtns.length - 1];
       }
-      const mainItems = getMainFocusableCandidates();
-      return findBestInList(current, mainItems, 'right') ?? mainItems[0] ?? null;
-    }
-  }
-
-  // 2. Inside a Horizontal Row ([data-tv-row="true"])
-  const row = current.closest<HTMLElement>(TV_ROW_SELECTOR);
-  if (row && (dir === 'left' || dir === 'right')) {
-    const rowItems = getFocusableCandidates(row).sort(
-      (a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left,
-    );
-    const idx = rowItems.indexOf(current);
-    if (idx >= 0) {
+      if (dir === 'left') return current;
       if (dir === 'right') {
-        return idx < rowItems.length - 1 ? rowItems[idx + 1] : current;
+        if (lastMainFocusedEl && isElementVisible(lastMainFocusedEl) && !isInSidebar(lastMainFocusedEl)) {
+          return lastMainFocusedEl;
+        }
+        const mainItems = getMainFocusableCandidates();
+        return findBestInList(current, mainItems, 'right') ?? mainItems[0] ?? null;
       }
-      if (idx > 0) {
-        return rowItems[idx - 1];
-      }
-      // At first item of row outside modal -> jump cleanly to active left sidebar item
-      if (!activeDialog) {
-        const col = current.closest<HTMLElement>(TV_COL_SELECTOR);
-        if (!col) {
+    }
+
+    const row = current.closest<HTMLElement>(TV_ROW_SELECTOR);
+    if (row && (dir === 'left' || dir === 'right')) {
+      const rowItems = getFocusableCandidates(row)
+        .map((el) => ({ el, left: el.getBoundingClientRect().left }))
+        .sort((a, b) => a.left - b.left)
+        .map((x) => x.el);
+      const idx = rowItems.indexOf(current);
+      if (idx >= 0) {
+        if (dir === 'right') {
+          return idx < rowItems.length - 1 ? rowItems[idx + 1] : current;
+        }
+        if (idx > 0) {
+          return rowItems[idx - 1];
+        }
+        if (!activeDialog && !current.closest<HTMLElement>(TV_COL_SELECTOR)) {
           return getActiveSidebarButton() ?? current;
         }
+        return current;
       }
-      return current;
     }
-  }
 
-  // 3. Inside a Vertical Rail / Column ([data-tv-col="true"], e.g., Live TV Categories, Settings Nav)
-  const col = current.closest<HTMLElement>(TV_COL_SELECTOR);
-  if (col && !isInSidebar(current)) {
-    const colItems = getFocusableCandidates(col).sort(
-      (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
-    );
-    if (dir === 'up' || dir === 'down') {
+    const col = current.closest<HTMLElement>(TV_COL_SELECTOR);
+    if (col && !isInSidebar(current) && (dir === 'up' || dir === 'down')) {
+      const colItems = getFocusableCandidates(col)
+        .map((el) => ({ el, top: el.getBoundingClientRect().top }))
+        .sort((a, b) => a.top - b.top)
+        .map((x) => x.el);
       const idx = colItems.indexOf(current);
       if (idx >= 0) {
         if (dir === 'up' && idx > 0) return colItems[idx - 1];
         if (dir === 'down' && idx < colItems.length - 1) return colItems[idx + 1];
       }
     }
+  }
+
+  // Full candidate scan only for cross-row jumps, leaving a column, modals, or initial focus.
+  const candidates = getFocusableCandidates(activeDialog);
+  if (candidates.length === 0) return null;
+  if (!current || !candidates.includes(current)) {
+    if (activeDialog) return candidates[0];
+    if (lastMainFocusedEl && candidates.includes(lastMainFocusedEl)) {
+      return lastMainFocusedEl;
+    }
+    return candidates.find((el) => !isInSidebar(el)) ?? candidates[0];
+  }
+
+  const col = current.closest<HTMLElement>(TV_COL_SELECTOR);
+  if (col && !isInSidebar(current)) {
     if (dir === 'left' && !activeDialog) {
+      const colItems = getFocusableCandidates(col);
       const leftInCol = findBestInList(current, colItems, 'left');
       if (leftInCol) return leftInCol;
       return getActiveSidebarButton() ?? current;
@@ -339,14 +345,12 @@ function findNextFocusable(current: HTMLElement | null, dir: NavDirection): HTML
     }
   }
 
-  // 4. General 2D spatial movement (grids, cross-row Up/Down, dialogs)
   const scopedCandidates = activeDialog
     ? candidates
     : candidates.filter((el) => !isInSidebar(el));
   const hit = findBestInList(current, scopedCandidates, dir);
   if (hit) return hit;
 
-  // Moving left with no main item to the left jumps smoothly to the primary sidebar rail
   if (!activeDialog && dir === 'left') {
     return getActiveSidebarButton() ?? current;
   }
@@ -369,20 +373,21 @@ export function initSpatialNavigation(onBack: () => void): () => void {
 
     if (isTyping && e.key !== 'Escape') {
       const inDialog = Boolean(getTopmostActiveDialog());
-      const allowArrowOut =
-        e.key === 'ArrowUp' || e.key === 'ArrowDown' || (inDialog && (e.key === 'ArrowUp' || e.key === 'ArrowDown'));
+      const allowArrowOut = e.key === 'ArrowUp' || e.key === 'ArrowDown';
       if (!allowArrowOut) return;
       if (tag === 'textarea') {
         const ta = active as HTMLTextAreaElement;
         if (e.key === 'ArrowUp' && ta.selectionStart > 0) return;
         if (e.key === 'ArrowDown' && ta.selectionEnd < ta.value.length) return;
       }
-      // On non-TV devices, only escape text inputs when inside a modal
       if (!inDialog && !isTvPlatform()) return;
     }
 
     if (dir) {
       e.preventDefault();
+      const now = performance.now();
+      const rapid = e.repeat || now - lastKeyNavAt < 140;
+      lastKeyNavAt = now;
       const current =
         active && active !== document.body && active !== document.documentElement
           ? active
@@ -391,12 +396,11 @@ export function initSpatialNavigation(onBack: () => void): () => void {
             : null;
       const next = findNextFocusable(current, dir);
       if (next) {
-        applyDpadFocus(next, true);
+        applyDpadFocus(next, true, rapid);
       }
       return;
     }
 
-    // Never fire .click() on native <button> elements here so hold-OK timers (e.g., Continue Watching) work cleanly.
     if (
       (e.key === 'Enter' || e.key === 'Select' || e.keyCode === 23) &&
       active &&
@@ -446,7 +450,6 @@ export function initSpatialNavigation(onBack: () => void): () => void {
     }
   };
 
-  // Auto-focus first item inside newly opened modals on TV so remote works immediately
   let lastDialog: HTMLElement | null = getTopmostActiveDialog();
   const observer = new MutationObserver(() => {
     if (!isTvPlatform()) return;
