@@ -40,6 +40,45 @@ export function normalizeManifestUrl(url: string): string {
   return trimmed.replace(/\/+$/, '');
 }
 
+/**
+ * Computes the Stremio/Nuvio-style `/configure` URL for an installed addon,
+ * preserving any existing config segment before `/manifest.json`.
+ * Returns `null` for non-configurable addons (e.g. bare Cinemeta or `configurable: false`).
+ */
+export function getAddonConfigureUrl(
+  addon: Pick<InstalledAddon, 'manifestUrl' | 'manifest'>,
+): string | null {
+  const normalized = normalizeManifestUrl(addon.manifestUrl ?? '');
+  if (!/^https?:\/\//i.test(normalized)) return null;
+  if (!/\/manifest\.json(\?.*)?$/i.test(normalized)) return null;
+  if (addon.manifest?.behaviorHints?.configurable === false) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const hasConfigSegment = parsed.pathname.toLowerCase() !== '/manifest.json';
+  const explicitConfigurable = addon.manifest?.behaviorHints?.configurable === true;
+
+  if (
+    !explicitConfigurable &&
+    !hasConfigSegment &&
+    host === 'v3-cinemeta.strem.io'
+  ) {
+    return null;
+  }
+
+  if (explicitConfigurable || hasConfigSegment || !addon.manifest) {
+    return normalized.replace(/\/manifest\.json(\?.*)?$/i, '/configure');
+  }
+
+  return null;
+}
+
 function inferKind(name: string, url: string, explicitKind?: string): TransferImportCandidate['kind'] {
   if (explicitKind === 'sports' || explicitKind === 'nuvio' || explicitKind === 'stremio') {
     return explicitKind;

@@ -14,6 +14,7 @@ import {
   euclideanDistance,
   extractM3uHeaderEpgUrls,
   formatMediaTypeLabel,
+  getAddonConfigureUrl,
   getGenreCategoryById,
   isBlockedDrmOrDashStream,
   isBrowserAudioSafe,
@@ -987,5 +988,73 @@ describe('Content Genre Categories', () => {
     expect(comedyMatches.some((g) => g.id === 'standup')).toBe(true);
 
     expect(matchGenreCategories('   ')).toEqual([]);
+  });
+});
+
+describe('getAddonConfigureUrl', () => {
+  it('builds /configure URLs preserving existing addon config path segments', () => {
+    expect(
+      getAddonConfigureUrl({
+        manifestUrl: 'https://torrentio.strem.fun/qualityfilter=480p/manifest.json',
+      }),
+    ).toBe('https://torrentio.strem.fun/qualityfilter=480p/configure');
+
+    expect(
+      getAddonConfigureUrl({
+        manifestUrl: 'https://aiostreams.example.com/stremio/abc123/xyz/manifest.json?foo=bar',
+      }),
+    ).toBe('https://aiostreams.example.com/stremio/abc123/xyz/configure');
+
+    expect(
+      getAddonConfigureUrl({
+        manifestUrl: 'https://nuviosports.xyz/eyJhbc/manifest.json',
+      }),
+    ).toBe('https://nuviosports.xyz/eyJhbc/configure');
+  });
+
+  it('normalizes stremio:// scheme to https://', () => {
+    expect(
+      getAddonConfigureUrl({
+        manifestUrl: 'stremio://subsense.example.com/token123/manifest.json',
+      }),
+    ).toBe('https://subsense.example.com/token123/configure');
+  });
+
+  it('honors behaviorHints.configurable and skips bare Cinemeta', () => {
+    expect(
+      getAddonConfigureUrl({
+        manifestUrl: 'https://v3-cinemeta.strem.io/manifest.json',
+      }),
+    ).toBeNull();
+
+    expect(
+      getAddonConfigureUrl({
+        manifestUrl: 'https://my-addon.example.com/manifest.json',
+        manifest: {
+          id: 'my-addon',
+          version: '1.0.0',
+          name: 'My Addon',
+          resources: ['stream'],
+          types: ['movie'],
+          catalogs: [],
+          behaviorHints: { configurable: true },
+        },
+      }),
+    ).toBe('https://my-addon.example.com/configure');
+
+    expect(
+      getAddonConfigureUrl({
+        manifestUrl: 'https://static-addon.example.com/cfg/manifest.json',
+        manifest: {
+          id: 'static-addon',
+          version: '1.0.0',
+          name: 'Static Addon',
+          resources: ['stream'],
+          types: ['movie'],
+          catalogs: [],
+          behaviorHints: { configurable: false },
+        },
+      }),
+    ).toBeNull();
   });
 });

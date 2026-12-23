@@ -9,8 +9,10 @@ import {
   Cloud,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  GripVertical,
   Info,
   KeyRound,
   LayoutGrid,
@@ -46,6 +48,7 @@ import {
   SUPPORTED_AUDIO_LANGUAGES,
   buildNormandyBackupJson,
   formatMediaTypeLabel,
+  getAddonConfigureUrl,
   getSeasonalThemeForDate,
   optimizeTitle,
   parseNuvioLiveTvBackupJson,
@@ -273,7 +276,26 @@ export const SettingsPage: React.FC = () => {
   const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | 'paste' | null>(null);
   const [approveTvOpen, setApproveTvOpen] = useState(false);
   const [showCopyAddonsModal, setShowCopyAddonsModal] = useState(false);
+  const [addonDragIdx, setAddonDragIdx] = useState<number | null>(null);
+  const [addonDragOverIdx, setAddonDragOverIdx] = useState<number | null>(null);
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
+
+  const moveAddon = (fromIdx: number, toIdx: number) => {
+    if (
+      fromIdx === toIdx ||
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= addons.length ||
+      toIdx >= addons.length
+    ) {
+      return;
+    }
+    const next = [...addons];
+    const [moved] = next.splice(fromIdx, 1);
+    if (!moved) return;
+    next.splice(toIdx, 0, moved);
+    setAddons(next);
+  };
   const [apkQrDataUrl, setApkQrDataUrl] = useState<string>('');
 
   const LATEST_APK_URL =
@@ -3662,58 +3684,139 @@ export const SettingsPage: React.FC = () => {
               )}
 
               <div className="space-y-2 pt-1">
-                {addons.map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/60 px-3.5 py-2.5 text-xs"
-                  >
-                    <div className="min-w-0 flex-1 basis-[220px]">
-                      <div className="truncate font-semibold text-white">{a.name}</div>
-                      <div className="truncate text-[11px] text-zinc-500" title={a.manifestUrl}>
-                        {a.manifestUrl}
+                {addons.map((a, idx) => {
+                  const configureUrl = getAddonConfigureUrl(a);
+                  const isDropTarget = addonDragOverIdx === idx && addonDragIdx !== idx;
+                  return (
+                    <div
+                      key={a.id}
+                      draggable={addons.length > 1}
+                      onDragStart={(e) => {
+                        setAddonDragIdx(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(idx));
+                      }}
+                      onDragOver={(e) => {
+                        if (addons.length <= 1) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (addonDragOverIdx !== idx) setAddonDragOverIdx(idx);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (addonDragIdx !== null && addonDragIdx !== idx) {
+                          moveAddon(addonDragIdx, idx);
+                        }
+                        setAddonDragIdx(null);
+                        setAddonDragOverIdx(null);
+                      }}
+                      onDragEnd={() => {
+                        setAddonDragIdx(null);
+                        setAddonDragOverIdx(null);
+                      }}
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-zinc-950/60 px-3.5 py-2.5 text-xs transition ${
+                        isDropTarget
+                          ? 'border-white/50 bg-white/10 ring-2 ring-white/40'
+                          : 'border-white/10'
+                      } ${addonDragIdx === idx ? 'opacity-60' : ''}`}
+                    >
+                      <div className="flex min-w-0 flex-1 basis-[220px] items-center gap-2.5">
+                        {addons.length > 1 && (
+                          <div
+                            className="shrink-0 cursor-grab text-zinc-500 hover:text-zinc-300 active:cursor-grabbing"
+                            title="Drag to reorder"
+                          >
+                            <GripVertical className="h-4 w-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-semibold text-white">{a.name}</div>
+                          <div className="truncate text-[11px] text-zinc-500" title={a.manifestUrl}>
+                            {a.manifestUrl}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {addons.length > 1 && (
+                          <div className="flex items-center gap-0.5 pr-1">
+                            <button
+                              type="button"
+                              data-focusable="true"
+                              disabled={idx === 0}
+                              onClick={() => moveAddon(idx, idx - 1)}
+                              title="Move up"
+                              aria-label={`Move ${a.name} up`}
+                              className="rounded-lg bg-white/10 p-1.5 text-zinc-200 hover:bg-white/20 disabled:opacity-30"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-focusable="true"
+                              disabled={idx === addons.length - 1}
+                              onClick={() => moveAddon(idx, idx + 1)}
+                              title="Move down"
+                              aria-label={`Move ${a.name} down`}
+                              className="rounded-lg bg-white/10 p-1.5 text-zinc-200 hover:bg-white/20 disabled:opacity-30"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                        {configureUrl && (
+                          <a
+                            href={configureUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-focusable="true"
+                            title={`Configure ${a.name}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/20 hover:text-white"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>Configure</span>
+                          </a>
+                        )}
+                        <select
+                          value={a.kind}
+                          onChange={(e) =>
+                            setAddons(
+                              addons.map((x) =>
+                                x.id === a.id
+                                  ? { ...x, kind: e.target.value as InstalledAddon['kind'] }
+                                  : x,
+                              ),
+                            )
+                          }
+                          className="rounded-xl border border-white/15 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200"
+                        >
+                          <option value="stremio">Stremio</option>
+                          <option value="nuvio">Nuvio / Plavio</option>
+                          <option value="sports">Sports Addon</option>
+                        </select>
+                        <button
+                          data-focusable="true"
+                          onClick={() =>
+                            setAddons(
+                              addons.map((x) => (x.id === a.id ? { ...x, enabled: !x.enabled } : x)),
+                            )
+                          }
+                          className={`rounded-full px-3 py-1 font-semibold ${
+                            a.enabled ? 'bg-white text-black' : 'bg-white/10 text-zinc-400'
+                          }`}
+                        >
+                          {a.enabled ? 'Enabled' : 'Disabled'}
+                        </button>
+                        <button
+                          data-focusable="true"
+                          onClick={() => setAddons(addons.filter((x) => x.id !== a.id))}
+                          className="rounded-lg p-1 text-zinc-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <select
-                        value={a.kind}
-                        onChange={(e) =>
-                          setAddons(
-                            addons.map((x) =>
-                              x.id === a.id
-                                ? { ...x, kind: e.target.value as InstalledAddon['kind'] }
-                                : x,
-                            ),
-                          )
-                        }
-                        className="rounded-xl border border-white/15 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200"
-                      >
-                        <option value="stremio">Stremio</option>
-                        <option value="nuvio">Nuvio / Plavio</option>
-                        <option value="sports">Sports Addon</option>
-                      </select>
-                      <button
-                        data-focusable="true"
-                        onClick={() =>
-                          setAddons(
-                            addons.map((x) => (x.id === a.id ? { ...x, enabled: !x.enabled } : x)),
-                          )
-                        }
-                        className={`rounded-full px-3 py-1 font-semibold ${
-                          a.enabled ? 'bg-white text-black' : 'bg-white/10 text-zinc-400'
-                        }`}
-                      >
-                        {a.enabled ? 'Enabled' : 'Disabled'}
-                      </button>
-                      <button
-                        data-focusable="true"
-                        onClick={() => setAddons(addons.filter((x) => x.id !== a.id))}
-                        className="rounded-lg p-1 text-zinc-500 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
