@@ -199,8 +199,8 @@ export const TopNavPill: React.FC = () => {
       <aside
         aria-label="Primary Navigation"
         data-tv-col="true"
-        className={`fixed inset-y-0 left-0 z-30 w-[72px] flex-col items-center justify-between bg-gradient-to-r from-[#09090b]/90 via-[#09090b]/50 to-transparent py-5 ${
-          isTv ? 'flex' : 'hidden md:flex'
+        className={`fixed inset-y-0 left-0 z-30 flex-col items-center justify-between overflow-visible bg-gradient-to-r from-[#09090b]/90 via-[#09090b]/50 to-transparent ${
+          isTv ? 'flex w-[68px] py-3' : 'hidden w-[72px] py-5 md:flex'
         }`}
       >
         {/* Top-left Profile Avatar */}
@@ -210,7 +210,9 @@ export const TopNavPill: React.FC = () => {
             data-focusable="true"
             onClick={() => navigateTab('profiles')}
             title={`${currentProfile?.name ?? 'Profiles'}`}
-            className={`relative flex h-10 w-10 items-center justify-center rounded-full p-0.5 transition ${
+            className={`relative flex items-center justify-center rounded-full p-0.5 transition ${
+              isTv ? 'h-9 w-9' : 'h-10 w-10'
+            } ${
               isProfilesActive
                 ? 'ring-2 ring-[var(--accent)] shadow-lg'
                 : 'ring-1 ring-white/25 hover:ring-white/60'
@@ -233,7 +235,7 @@ export const TopNavPill: React.FC = () => {
         </div>
 
         {/* Vertically Centered Navigation Icons */}
-        <nav className="flex flex-col items-center gap-3.5">
+        <nav className={`flex flex-col items-center ${isTv ? 'gap-2' : 'gap-3.5'}`}>
           {visibleRailItems.map((item) => (
             <div key={item.id} className="group relative">
               <button
@@ -241,7 +243,9 @@ export const TopNavPill: React.FC = () => {
                 data-focusable="true"
                 onClick={item.onClick}
                 aria-label={item.label}
-                className={`flex h-11 w-11 items-center justify-center rounded-2xl transition ${
+                className={`flex items-center justify-center transition ${
+                  isTv ? 'h-9 w-9 rounded-xl' : 'h-11 w-11 rounded-2xl'
+                } ${
                   item.active
                     ? 'accent-bg shadow-[0_6px_22px_rgba(0,0,0,0.45)]'
                     : 'text-zinc-300 hover:bg-white/12 hover:text-white'
@@ -257,7 +261,7 @@ export const TopNavPill: React.FC = () => {
         </nav>
 
         {/* Bottom Spacer to match Nuvio vertical symmetry */}
-        <div className="h-10" aria-hidden="true" />
+        <div className={isTv ? 'h-3' : 'h-10'} aria-hidden="true" />
       </aside>
 
       {/* Subtle Top-Right Floating Utility Cluster */}

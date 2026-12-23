@@ -405,7 +405,7 @@ export const App: React.FC = () => {
         <TopNavPill />
 
         {workerUnconfigured && (
-          <div className={isTv ? 'mx-auto max-w-4xl pl-[84px] pr-6 pt-14' : 'mx-auto max-w-4xl px-4 pt-16 md:pl-[92px] md:pt-14'}>
+          <div className={isTv ? 'mx-auto max-w-4xl pl-[80px] pr-8 pt-14' : 'mx-auto max-w-4xl px-4 pt-16 md:pl-[92px] md:pt-14'}>
             <div className="tv-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 shadow-lg">
               <div className="min-w-[200px] flex-1">
                 <div className="font-bold text-white">Connect This Device</div>
@@ -464,13 +464,13 @@ export const App: React.FC = () => {
           className={
             workerUnconfigured
               ? activeTab === 'home' && !selectedTitle
-                ? isTv ? 'pl-[76px] pt-3' : 'pt-3'
-                : isTv ? 'pl-[76px] pt-4' : 'pt-4 md:pl-[76px]'
+                ? 'pt-3'
+                : isTv ? 'pl-[72px] pt-4' : 'pt-4 md:pl-[76px]'
               : activeTab === 'home' && !selectedTitle
-                ? isTv ? 'pl-[76px]' : ''
+                ? ''
                 : activeTab === 'home' && selectedTitle
-                  ? isTv ? 'pl-[76px] pt-2' : 'pt-2 md:pl-[76px] md:pt-3'
-                  : isTv ? 'pl-[76px] pt-14' : 'pt-14 md:pl-[76px] md:pt-14'
+                  ? isTv ? 'pl-[72px] pt-2' : 'pt-2 md:pl-[76px] md:pt-3'
+                  : isTv ? 'pl-[72px] pt-14' : 'pt-14 md:pl-[76px] md:pt-14'
           }
         >
           <Suspense fallback={<LazyFallback />}>

@@ -1417,7 +1417,7 @@ export const WeTubePage: React.FC = () => {
             return (
               <div
                 key={v.videoId}
-                className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/70 transition hover:border-white/30 hover:bg-zinc-900"
+                className="tv-card-shell group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/70 transition hover:border-white/30 hover:bg-zinc-900"
               >
                 <button
                   type="button"
@@ -1457,7 +1457,8 @@ export const WeTubePage: React.FC = () => {
                 <div className="flex flex-1 flex-col justify-between gap-2 p-3">
                   <button
                     type="button"
-                    data-focusable="true"
+                    data-focusable={isTv ? undefined : 'true'}
+                    data-tv-skip={isTv ? 'true' : undefined}
                     onClick={() => void playVideo(v)}
                     className="line-clamp-2 text-left text-sm font-semibold leading-snug text-white hover:underline"
                   >

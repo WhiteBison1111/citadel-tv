@@ -1818,7 +1818,7 @@ export const HomePage: React.FC = () => {
     return (
       <div
         key={`${keyPrefix}-${item.id}`}
-        className={`tv-panel group relative flex shrink-0 flex-col overflow-hidden rounded-2xl transition duration-200 hover:-translate-y-0.5 hover:border-white/40 ${
+        className={`tv-panel tv-card-shell group relative flex shrink-0 flex-col overflow-hidden rounded-2xl transition duration-200 hover:-translate-y-0.5 hover:border-white/40 ${
           layoutMode === 'row' ? rowCardWidthClass : ''
         }`}
       >
@@ -1951,7 +1951,11 @@ export const HomePage: React.FC = () => {
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#09090b] via-[#09090b]/8 to-transparent" />
 
         <div
-          className={`relative z-10 flex ${heroMinHeightClass} flex-col justify-end px-5 pb-12 pt-24 sm:px-10 md:pl-24 md:pr-14`}
+          className={`relative z-10 flex ${heroMinHeightClass} flex-col justify-end ${
+            isTv
+              ? 'pb-7 pl-[80px] pr-8 pt-10'
+              : 'px-5 pb-12 pt-24 sm:px-10 md:pl-24 md:pr-14'
+          }`}
         >
           <div className="max-w-xl">
             {featured.logo && failedLogoId !== featured.id ? (
@@ -2003,7 +2007,7 @@ export const HomePage: React.FC = () => {
               </p>
             )}
 
-            <div className="mt-6 flex flex-wrap items-center gap-3">
+            <div data-tv-row="true" className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 data-focusable="true"
@@ -2046,6 +2050,7 @@ export const HomePage: React.FC = () => {
                   <button
                     key={hItem.id}
                     type="button"
+                    data-tv-skip={isTv ? 'true' : undefined}
                     aria-label={`Show featured slide ${idx + 1}`}
                     onClick={() => setHeroIndex(idx)}
                     className={`h-2 rounded-full transition-all ${
@@ -2154,7 +2159,7 @@ export const HomePage: React.FC = () => {
           return (
             <div
               key={`${item.mediaId}-${item.season ?? 0}-${item.episode ?? 0}`}
-              className={`tv-panel group relative shrink-0 overflow-hidden rounded-2xl transition hover:-translate-y-0.5 hover:border-white/40 ${cwCardWidthClass}`}
+              className={`tv-panel tv-card-shell group relative shrink-0 overflow-hidden rounded-2xl transition hover:-translate-y-0.5 hover:border-white/40 ${cwCardWidthClass}`}
             >
               <button
                 type="button"
@@ -2336,7 +2341,13 @@ export const HomePage: React.FC = () => {
     <div className="pb-16">
       {/* Floating Glass Search Overlay (opened via Left Rail Search icon or active query) */}
       {searchActive && (
-        <div className="sticky top-14 z-20 mx-auto max-w-2xl px-4 pt-14 sm:px-6 md:top-4 md:pl-[92px] md:pt-4">
+        <div
+          className={
+            isTv
+              ? 'sticky top-4 z-20 mx-auto max-w-2xl pl-[80px] pr-8 pt-4'
+              : 'sticky top-14 z-20 mx-auto max-w-2xl px-4 pt-14 sm:px-6 md:top-4 md:pl-[92px] md:pt-4'
+          }
+        >
           <div className="tv-glass flex items-center gap-2 rounded-full border border-white/20 px-4 py-2.5 shadow-2xl">
             <Search className="h-4 w-4 shrink-0 text-zinc-300" />
             <input
@@ -2370,9 +2381,15 @@ export const HomePage: React.FC = () => {
       {showFullBleedTopHero && heroSectionEl}
 
       <div
-        className={`mx-auto max-w-[1600px] space-y-6 px-4 sm:px-8 md:pl-[92px] md:pr-10 ${
-          showFullBleedTopHero ? 'pt-6' : searchActive ? 'pt-4' : 'pt-16'
-        }`}
+        className={
+          isTv
+            ? `mx-auto max-w-[1600px] space-y-4 pl-[80px] pr-8 ${
+                showFullBleedTopHero ? 'pt-3' : searchActive ? 'pt-3' : 'pt-12'
+              }`
+            : `mx-auto max-w-[1600px] space-y-6 px-4 sm:px-8 md:pl-[92px] md:pr-10 ${
+                showFullBleedTopHero ? 'pt-6' : searchActive ? 'pt-4' : 'pt-16'
+              }`
+        }
       >
         {/* Subtle Library Utility Bar (Search Pill / Genre Quick Action / Customize View) */}
         <div className="flex flex-wrap items-center justify-between gap-3">

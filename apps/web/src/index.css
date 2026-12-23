@@ -470,6 +470,37 @@ html[data-platform='tv'] button.dpad-focused {
   border-color: var(--accent) !important;
 }
 
+/* Give horizontal scroll rows and sidebar rails room so scaled/glowing focus rings never clip. */
+html[data-platform='tv'] [data-tv-row='true'] {
+  padding: 10px 16px 14px 14px !important;
+  margin: -10px -16px -10px -14px;
+}
+
+html[data-platform='tv'] [data-tv-col='true'] {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* Render focus ring on the outer card shell so overflow-hidden artwork never slices it off. */
+html[data-platform='tv'] .tv-card-shell {
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease, border-color 150ms ease;
+}
+
+html[data-platform='tv'] .tv-card-shell:has([data-tv-card='true'].dpad-focused),
+html[data-platform='tv'] .tv-card-shell:has([data-tv-card='true']:focus) {
+  box-shadow: 0 0 0 3px var(--accent), 0 0 22px var(--accent-soft), 0 12px 32px rgba(0, 0, 0, 0.72) !important;
+  border-color: var(--accent) !important;
+  transform: scale(1.03);
+  position: relative;
+  z-index: 20;
+}
+
+html[data-platform='tv'] .tv-card-shell [data-tv-card='true'].dpad-focused,
+html[data-platform='tv'] .tv-card-shell [data-tv-card='true']:focus {
+  box-shadow: none !important;
+  transform: none !important;
+}
+
 html[data-platform='tv'] {
   scrollbar-width: none;
 }
