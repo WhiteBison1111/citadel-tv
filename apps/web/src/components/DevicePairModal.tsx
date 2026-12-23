@@ -133,11 +133,19 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
       setCopied(false);
       return;
     }
-    setMode(initialMode === 'show' ? 'show' : 'scan');
+    const nextMode = initialMode === 'show' ? 'show' : 'scan';
+    setMode(nextMode);
     setIncludeAuthAndKeys(Boolean(cloudUserId));
-    if (initialMode === 'paste') {
-      window.setTimeout(() => pasteInputRef.current?.focus(), 60);
-    }
+    window.setTimeout(() => {
+      if (initialMode === 'paste') {
+        pasteInputRef.current?.focus();
+      } else {
+        const targetBtn = document.querySelector<HTMLElement>(
+          `[data-pair-tab="${nextMode}"]`,
+        );
+        targetBtn?.focus();
+      }
+    }, 60);
   }, [open, initialMode, cloudUserId]);
 
   useEffect(() => {
@@ -414,6 +422,9 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={mode === 'show' ? 'Add a New Phone, Tablet, or TV' : 'Connect This Device'}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
@@ -430,6 +441,8 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
           </div>
           <button
             type="button"
+            data-focusable="true"
+            data-modal-close="true"
             aria-label="Close pairing dialog"
             onClick={onClose}
             className="rounded-full border border-white/10 bg-white/5 p-1.5 text-zinc-300 hover:bg-white/15 hover:text-white"
@@ -442,6 +455,8 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
         <div className="grid grid-cols-2 gap-1.5 border-b border-white/10 bg-black/30 p-2 text-xs">
           <button
             type="button"
+            data-focusable="true"
+            data-pair-tab="scan"
             onClick={() => {
               setStatusError(null);
               setStatusMsg(null);
@@ -456,6 +471,8 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
           </button>
           <button
             type="button"
+            data-focusable="true"
+            data-pair-tab="show"
             onClick={() => {
               setStatusError(null);
               setStatusMsg(null);
@@ -541,6 +558,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
+                    data-focusable="true"
                     disabled={!pairCode || qrBusy}
                     onClick={() => {
                       void navigator.clipboard?.writeText(pairCode).then(() => {
@@ -556,6 +574,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                   {includeAuthAndKeys && canIncludeAuth && (
                     <button
                       type="button"
+                      data-focusable="true"
                       disabled={qrBusy}
                       onClick={() => setQrNonce((n) => n + 1)}
                       className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 font-semibold text-zinc-200 hover:bg-white/15 disabled:opacity-50"
@@ -604,6 +623,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                         )}
                         <button
                           type="button"
+                          data-focusable="true"
                           onClick={() => void startCamera()}
                           disabled={cameraBusy}
                           className="rounded-full accent-bg px-4 py-2 font-bold disabled:opacity-60"
@@ -632,6 +652,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                 />
                 <button
                   type="button"
+                  data-focusable="true"
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20"
                 >
@@ -647,6 +668,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                 </label>
                 <textarea
                   ref={pasteInputRef}
+                  data-focusable="true"
                   rows={3}
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
@@ -655,6 +677,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                 />
                 <button
                   type="button"
+                  data-focusable="true"
                   disabled={!manualCode.trim()}
                   onClick={() => applyPairingRaw(manualCode)}
                   className="w-full rounded-xl bg-white py-2 font-bold text-black hover:bg-zinc-200 disabled:opacity-40"

@@ -50,7 +50,12 @@ export const ProfilePickerModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6 backdrop-blur-xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Who's Watching"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6 backdrop-blur-xl"
+    >
       <div className="tv-glass w-full max-w-3xl rounded-3xl p-8 text-center shadow-2xl">
         <div className="text-xs font-semibold uppercase tracking-widest accent-text">
           Citadel TV · {cloudUserEmail ?? 'Cloud Account'}

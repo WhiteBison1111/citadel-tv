@@ -1,5 +1,9 @@
 export type NavDirection = 'up' | 'down' | 'left' | 'right';
 
+const MODAL_SELECTOR = '[role="dialog"], [aria-modal="true"]';
+const MODAL_FOCUSABLE_SELECTOR =
+  '[data-focusable="true"], button:not([disabled]), a[href], input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])';
+
 function isElementVisible(el: HTMLElement): boolean {
   if (el.hasAttribute('disabled')) return false;
   const style = window.getComputedStyle(el);
@@ -10,10 +14,41 @@ function isElementVisible(el: HTMLElement): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
+function getTopmostActiveDialog(): HTMLElement | null {
+  const dialogs = Array.from(document.querySelectorAll<HTMLElement>(MODAL_SELECTOR)).filter(
+    (el) => {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    },
+  );
+  if (dialogs.length > 0) {
+    return dialogs[dialogs.length - 1];
+  }
+  // Fallback: detect full-screen z-50 overlays that haven't added role="dialog" yet.
+  const overlays = Array.from(
+    document.querySelectorAll<HTMLElement>('.fixed.inset-0.z-50'),
+  ).filter((el) => {
+    if (el.classList.contains('normandy-player')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  return overlays.length > 0 ? overlays[overlays.length - 1] : null;
+}
+
+function getFocusableCandidates(scope: HTMLElement | null): HTMLElement[] {
+  const root: ParentNode = scope ?? document;
+  const selector = scope ? MODAL_FOCUSABLE_SELECTOR : '[data-focusable="true"]';
+  const raw = Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(isElementVisible);
+  return Array.from(new Set(raw));
+}
+
 function findNextFocusable(current: HTMLElement | null, dir: NavDirection): HTMLElement | null {
-  const candidates = Array.from(
-    document.querySelectorAll<HTMLElement>('[data-focusable="true"]'),
-  ).filter(isElementVisible);
+  const activeDialog = getTopmostActiveDialog();
+  const candidates = getFocusableCandidates(activeDialog);
 
   if (candidates.length === 0) return null;
   if (!current || !candidates.includes(current)) {
@@ -72,15 +107,23 @@ export function initSpatialNavigation(onBack: () => void): () => void {
     const isTyping =
       tag === 'input' || tag === 'textarea' || active?.isContentEditable === true;
 
-    if (isTyping && e.key !== 'Escape') {
-      return;
-    }
-
     let dir: NavDirection | null = null;
     if (e.key === 'ArrowUp') dir = 'up';
     else if (e.key === 'ArrowDown') dir = 'down';
     else if (e.key === 'ArrowLeft') dir = 'left';
     else if (e.key === 'ArrowRight') dir = 'right';
+
+    // Inside a modal, allow Up/Down arrows to escape a textarea so TV remotes never get stuck
+    if (isTyping && e.key !== 'Escape') {
+      const inDialog = Boolean(getTopmostActiveDialog());
+      const allowArrowOut = inDialog && (e.key === 'ArrowUp' || e.key === 'ArrowDown');
+      if (!allowArrowOut) return;
+      if (tag === 'textarea') {
+        const ta = active as HTMLTextAreaElement;
+        if (e.key === 'ArrowUp' && ta.selectionStart > 0) return;
+        if (e.key === 'ArrowDown' && ta.selectionEnd < ta.value.length) return;
+      }
+    }
 
     if (dir) {
       e.preventDefault();
@@ -92,13 +135,33 @@ export function initSpatialNavigation(onBack: () => void): () => void {
       return;
     }
 
-    if (e.key === 'Enter' && active && active.dataset.focusable === 'true' && tag !== 'button' && tag !== 'a') {
+    if (
+      (e.key === 'Enter' || e.key === 'Select' || e.keyCode === 23) &&
+      active &&
+      tag !== 'button' &&
+      tag !== 'a' &&
+      tag !== 'input' &&
+      tag !== 'textarea' &&
+      tag !== 'select' &&
+      active.dataset.focusable === 'true'
+    ) {
       e.preventDefault();
       active.click();
       return;
     }
 
     if (e.key === 'Escape' || (e.key === 'Backspace' && !isTyping)) {
+      const activeDialog = getTopmostActiveDialog();
+      if (activeDialog) {
+        const closeBtn = activeDialog.querySelector<HTMLElement>(
+          'button[aria-label*="Close" i], button[data-modal-close="true"]',
+        );
+        if (closeBtn) {
+          e.preventDefault();
+          closeBtn.click();
+          return;
+        }
+      }
       onBack();
     }
   };

@@ -362,6 +362,9 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isScanningMode ? 'Approve a TV (Scan TV QR)' : 'Confirm TV Code'}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
@@ -376,6 +379,8 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
           </div>
           <button
             type="button"
+            data-focusable="true"
+            data-modal-close="true"
             aria-label="Close TV approval dialog"
             onClick={onClose}
             className="rounded-full border border-white/10 bg-white/5 p-1.5 text-zinc-300 hover:bg-white/15 hover:text-white"

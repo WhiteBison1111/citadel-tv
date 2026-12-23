@@ -201,6 +201,9 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Link This TV with Your Phone"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
@@ -215,6 +218,9 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
           </div>
           <button
             type="button"
+            data-focusable="true"
+            data-modal-close="true"
+            autoFocus
             aria-label="Close QR sign-in"
             onClick={onClose}
             className="rounded-full border border-white/10 bg-white/5 p-1.5 text-zinc-300 hover:bg-white/15 hover:text-white"

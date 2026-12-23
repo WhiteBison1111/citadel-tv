@@ -143,6 +143,9 @@ export const TasteTunerModal: React.FC<TasteTunerModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Tune Taste for ${profileName || 'You'}`}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
@@ -170,6 +173,8 @@ export const TasteTunerModal: React.FC<TasteTunerModalProps> = ({
           </div>
           <button
             type="button"
+            data-focusable="true"
+            data-modal-close="true"
             aria-label="Close taste tuner"
             onClick={onClose}
             className="rounded-full border border-white/10 bg-white/5 p-2 text-zinc-300 hover:bg-white/15 hover:text-white"
