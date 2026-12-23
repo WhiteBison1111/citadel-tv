@@ -10,12 +10,17 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -116,11 +121,13 @@ class MainActivity : ComponentActivity() {
             CitadelTvTheme(state.appearance.accentTheme) {
                 Box(Modifier.fillMaxSize().background(CitadelColors.Background)) {
                     val activePlayback = state.activePlayback
+                    val actorOverlayOpen = state.selectedActor != null || state.actorLoading
                     if (activePlayback != null) {
                         CitadelPlayerScreen(
                             request = activePlayback,
                             appearance = state.appearance,
                             accentColor = accent,
+                            isOverlayActive = actorOverlayOpen,
                             onUpdateAppearance = { vm.updateAppearance(it) },
                             onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },
                             onAnalyzeXRay = { pos, b64 -> vm.runXRay(activePlayback, pos, b64) },
@@ -135,15 +142,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onClose = { vm.handleBack() },
-                        )
-                    } else if (state.selectedActor != null) {
-                        // Full-screen Actor Profile without NavRail so focus never jumps to the Account rail button.
-                        ActorDetailScreen(
-                            state = state,
-                            accentColor = accent,
-                            onBack = { vm.handleBack() },
-                            onOpenTitle = { vm.openTitleDetail(it) },
-                            onOpenActor = { vm.openActor(it) },
                         )
                     } else if (state.selectedTitle != null) {
                         // Full-screen Title Detail without NavRail so clicking any movie/show focuses Play cleanly.
@@ -267,6 +265,35 @@ class MainActivity : ComponentActivity() {
                                             onInstallUpdate = { vm.installLatestUpdate() },
                                         )
                                 }
+                            }
+                        }
+                    }
+
+                    // Full-screen Actor Profile overlay renders above paused player or any screen without destroying playback.
+                    if (state.selectedActor != null) {
+                        ActorDetailScreen(
+                            state = state,
+                            accentColor = accent,
+                            onBack = { vm.handleBack() },
+                            onOpenTitle = { vm.openTitleDetail(it) },
+                            onOpenActor = { vm.openActor(it) },
+                        )
+                    } else if (state.actorLoading) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize().background(Color(0xCC09090B)),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(color = accent)
+                                Text(
+                                    "Loading performer profile...",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }

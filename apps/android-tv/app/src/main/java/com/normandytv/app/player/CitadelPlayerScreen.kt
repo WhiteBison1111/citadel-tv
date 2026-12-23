@@ -118,6 +118,7 @@ import com.normandytv.app.data.PlaybackRequest
 import com.normandytv.app.data.ResolvedStream
 import com.normandytv.app.data.XRayResult
 import com.normandytv.app.ui.theme.CitadelColors
+import com.normandytv.app.ui.theme.TvFocusableCard
 import com.normandytv.app.ui.theme.TvPillButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -290,6 +291,7 @@ fun CitadelPlayerScreen(
     request: PlaybackRequest,
     appearance: AppearancePrefs,
     accentColor: Color,
+    isOverlayActive: Boolean = false,
     onUpdateAppearance: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
     onProgressSave: (positionSec: Int, durationSec: Int) -> Unit,
     onAnalyzeXRay: suspend (positionSec: Int, frameBase64: String?) -> XRayResult?,
@@ -690,7 +692,8 @@ fun CitadelPlayerScreen(
     }
 
     // Retry focus transfer across several frames so Play/Pause ALWAYS receives focus (never Back).
-    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg) {
+    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive) {
+        if (isOverlayActive) return@LaunchedEffect
         val target = when {
             showTracksDrawer -> tracksDrawerFocusRequester
             showSourcesDrawer -> sourcesDrawerFocusRequester
@@ -751,6 +754,7 @@ fun CitadelPlayerScreen(
             .focusRequester(rootFocusRequester)
             .focusable(enabled = !overlayActive)
             .onPreviewKeyEvent { evt ->
+                if (isOverlayActive) return@onPreviewKeyEvent false
                 if (evt.type == KeyEventType.KeyDown) {
                     lastInteractionMs = System.currentTimeMillis()
                     val code = evt.nativeKeyEvent.keyCode
@@ -1356,37 +1360,34 @@ fun CitadelPlayerScreen(
                                     item { Text("No cast info available for this title.", color = CitadelColors.TextSecondary, fontSize = 12.sp) }
                                 }
                                 items(actors, key = { "${it.id}-${it.name}" }) { act ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(CitadelColors.Surface)
-                                            .border(1.dp, CitadelColors.Border, RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                if (act.id > 0) {
-                                                    actorBioLoading = true
-                                                    scope.launch {
-                                                        selectedXRayActor = onLoadActor(act.id)
-                                                        actorBioLoading = false
-                                                    }
+                                    TvFocusableCard(
+                                        accentColor = accentColor,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            if (act.id > 0) {
+                                                onOpenFullActorProfile(act.id)
+                                            }
+                                        },
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                        ) {
+                                            if (!act.profilePath.isNullOrBlank()) {
+                                                AsyncImage(model = act.profilePath, contentDescription = act.name, contentScale = ContentScale.Crop, modifier = Modifier.size(46.dp).clip(CircleShape))
+                                            } else {
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF27272A))) {
+                                                    Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
                                                 }
                                             }
-                                            .focusable()
-                                            .padding(10.dp),
-                                    ) {
-                                        if (!act.profilePath.isNullOrBlank()) {
-                                            AsyncImage(model = act.profilePath, contentDescription = act.name, contentScale = ContentScale.Crop, modifier = Modifier.size(46.dp).clip(CircleShape))
-                                        } else {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF27272A))) {
-                                                Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
-                                            }
-                                        }
-                                        Column(Modifier.weight(1f)) {
-                                            Text(act.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (act.character.isNotBlank()) {
-                                                Text(act.character, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Column(Modifier.weight(1f)) {
+                                                Text(act.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (act.character.isNotBlank()) {
+                                                    Text(act.character, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
                                             }
                                         }
                                     }

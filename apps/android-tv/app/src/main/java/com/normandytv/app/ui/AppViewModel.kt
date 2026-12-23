@@ -202,8 +202,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             s.showTastePicker -> openTastePicker(false)
             s.cwMenuEntry != null -> _state.update { it.copy(cwMenuEntry = null) }
             s.showQrDialog -> _state.update { it.copy(showQrDialog = false) }
+            s.selectedActor != null || s.actorLoading -> _state.update {
+                it.copy(
+                    selectedActor = null,
+                    selectedActorCoStars = emptyList(),
+                    actorLoading = false,
+                    actorCoStarsLoading = false,
+                )
+            }
             s.activePlayback != null -> _state.update { it.copy(activePlayback = null) }
-            s.selectedActor != null -> _state.update { it.copy(selectedActor = null, selectedActorCoStars = emptyList(), actorCoStarsLoading = false) }
             s.selectedTitle != null -> _state.update { it.copy(selectedTitle = null, selectedDetails = null) }
             s.selectedMatch != null -> closeSportsMatch()
             s.activeTab != AppTab.HOME -> _state.update { it.copy(activeTab = AppTab.HOME) }
@@ -810,6 +817,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openTitleDetail(item: MediaItem) {
         _state.update {
             it.copy(
+                activePlayback = null,
+                selectedActor = null,
+                selectedActorCoStars = emptyList(),
+                actorLoading = false,
+                actorCoStarsLoading = false,
                 selectedTitle = item,
                 selectedDetails = null,
                 seasonEpisodes = emptyList(),
@@ -873,7 +885,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openActorFromPlayer(actorId: Int) {
-        _state.update { it.copy(activePlayback = null) }
+        // Keep activePlayback alive and paused underneath so Back returns immediately to the paused frame.
         openActor(actorId)
     }
 
