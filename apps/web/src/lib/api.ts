@@ -72,6 +72,32 @@ export function getWorkerBase(): string {
   return DEFAULT_WORKER_BASE;
 }
 
+export function isWorkerUnconfigured(): boolean {
+  if (typeof window === 'undefined') return false;
+  const base = getWorkerBase();
+  let isLocalTarget = false;
+  try {
+    const h = new URL(base).hostname.toLowerCase();
+    isLocalTarget = h === 'localhost' || h === '127.0.0.1';
+  } catch {
+    return true;
+  }
+  if (!isLocalTarget) return false;
+
+  const isCapNative = Boolean(
+    (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.(),
+  );
+  if (isCapNative) return true;
+
+  const pageHost = (window.location.hostname || '').toLowerCase();
+  return Boolean(
+    pageHost &&
+      pageHost !== 'localhost' &&
+      pageHost !== '127.0.0.1' &&
+      window.location.protocol === 'https:',
+  );
+}
+
 export const WORKER_BASE = DEFAULT_WORKER_BASE;
 
 function sanitizeKey(raw?: string): string {

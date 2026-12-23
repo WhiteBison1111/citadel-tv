@@ -6,7 +6,13 @@ import { HomePage } from './pages/HomePage';
 import { ProfilePickerModal } from './components/ProfilePickerModal';
 import { SeasonalBackdrop } from './components/SeasonalBackdrop';
 import { isNativeAndroidTv } from './lib/playerBridge';
-import { autoDetectTransmuxServer, fetchAddonManifest, isEmbeddedMpvShell } from './lib/api';
+import {
+  autoDetectTransmuxServer,
+  fetchAddonManifest,
+  isEmbeddedMpvShell,
+  isWorkerUnconfigured,
+} from './lib/api';
+import { DevicePairModal } from './components/DevicePairModal';
 import {
   canCheckNativeUpdatesOnStartup,
   checkForAppUpdate,
@@ -21,7 +27,7 @@ import {
   onSupabaseConfigChange,
 } from './lib/supabase';
 import { decodeDevicePairingCode } from '@normandy/shared';
-import { Download, KeyRound, Loader2, ShieldCheck, X } from 'lucide-react';
+import { Download, KeyRound, Loader2, QrCode, ShieldCheck, X } from 'lucide-react';
 
 const LiveTvPage = lazy(() => import('./pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
 const SportsHubPage = lazy(() => import('./pages/SportsHubPage').then((m) => ({ default: m.SportsHubPage })));
@@ -66,6 +72,7 @@ export const App: React.FC = () => {
     byok,
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
+  const [pairModalOpen, setPairModalOpen] = useState(false);
   const [supabaseRev, setSupabaseRev] = useState(0);
   const [startupUpdate, setStartupUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
@@ -286,6 +293,10 @@ export const App: React.FC = () => {
   const nativeVideoPlaying = Boolean(
     activePlayback && (isNativeAndroidTv() || isEmbeddedMpvShell()),
   );
+  const workerUnconfigured = React.useMemo(
+    () => isWorkerUnconfigured(),
+    [byok.customWorkerUrl],
+  );
 
   useEffect(() => {
     document.documentElement.classList.toggle('native-video-active', nativeVideoPlaying);
@@ -317,13 +328,56 @@ export const App: React.FC = () => {
       <div className={nativeVideoPlaying ? 'hidden' : 'relative z-10 pb-20 md:pb-8'}>
         <TopNavPill />
 
+        {workerUnconfigured && (
+          <div className="mx-auto max-w-4xl px-4 pt-16 md:pl-[92px] md:pt-14">
+            <div className="tv-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 shadow-lg">
+              <div className="min-w-[200px] flex-1">
+                <div className="font-bold text-white">Backend not paired yet</div>
+                <div className="mt-0.5 text-[11px] text-amber-100/85">
+                  Scan your Pairing QR from PC/Web to enable WeTube, Sports, Live TV, Cloud Sync &amp; Updates.
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 font-bold text-black hover:bg-zinc-200"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>Scan QR / Pair Device</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    try {
+                      window.sessionStorage.setItem('citadel:settings-tab', 'byok');
+                    } catch {
+                      // ignore storage errors
+                    }
+                    setActiveTab('settings');
+                  }}
+                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20"
+                >
+                  Settings
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <main
           className={
-            activeTab === 'home' && !selectedTitle
-              ? ''
-              : activeTab === 'home' && selectedTitle
-                ? 'pt-2 md:pl-[76px] md:pt-3'
-                : 'pt-14 md:pl-[76px] md:pt-14'
+            workerUnconfigured
+              ? activeTab === 'home' && !selectedTitle
+                ? 'pt-3'
+                : 'pt-4 md:pl-[76px]'
+              : activeTab === 'home' && !selectedTitle
+                ? ''
+                : activeTab === 'home' && selectedTitle
+                  ? 'pt-2 md:pl-[76px] md:pt-3'
+                  : 'pt-14 md:pl-[76px] md:pt-14'
           }
         >
           <Suspense fallback={<LazyFallback />}>
@@ -556,6 +610,12 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
+      {/* Device Pairing Modal (opened from unpaired backend banner) */}
+      <DevicePairModal
+        open={pairModalOpen}
+        initialMode="scan"
+        onClose={() => setPairModalOpen(false)}
+      />
     </div>
   );
 };

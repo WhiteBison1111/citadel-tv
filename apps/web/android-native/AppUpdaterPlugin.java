@@ -17,12 +17,14 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
 
@@ -79,6 +81,63 @@ public class AppUpdaterPlugin extends Plugin {
             ret.put("alreadyAllowed", true);
             call.resolve(ret);
         }
+    }
+
+    @PluginMethod
+    public void fetchJson(PluginCall call) {
+        String rawUrl = call.getString("url");
+        if (rawUrl == null || !rawUrl.trim().toLowerCase(Locale.US).startsWith("https://")) {
+            call.reject("URL must start with https://");
+            return;
+        }
+        final String targetUrl = rawUrl.trim();
+        try {
+            URL parsed = new URL(targetUrl);
+            String host = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.US) : "";
+            if (!host.equals("github.com")
+                && !host.endsWith(".github.com")
+                && !host.equals("githubusercontent.com")
+                && !host.endsWith(".githubusercontent.com")) {
+                call.reject("Host not allowed for native metadata fetch");
+                return;
+            }
+        } catch (Exception e) {
+            call.reject("Invalid URL: " + e.getMessage());
+            return;
+        }
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = openFollowingRedirects(targetUrl, MAX_REDIRECTS);
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    throw new IllegalStateException("HTTP " + status);
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8 * 1024];
+                int total = 0;
+                int maxBytes = 128 * 1024;
+                try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        total += n;
+                        if (total > maxBytes) {
+                            throw new IllegalStateException("Metadata response too large");
+                        }
+                        baos.write(buf, 0, n);
+                    }
+                }
+                String body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                call.resolve(new JSObject(body));
+            } catch (Exception e) {
+                call.reject("Native fetch failed: " + e.getMessage());
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }).start();
     }
 
     @PluginMethod

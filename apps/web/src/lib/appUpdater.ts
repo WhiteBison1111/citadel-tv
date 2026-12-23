@@ -1,5 +1,5 @@
 import type { AppUpdatePlatformAsset } from '@normandy/shared';
-import { fetchAppUpdateManifest, getDesktopBridgeInfo } from './api';
+import { fetchAppUpdateManifest, getDesktopBridgeInfo, isWorkerUnconfigured } from './api';
 
 export type AppPlatform = 'android' | 'windows' | 'web';
 
@@ -58,6 +58,7 @@ interface AndroidUpdaterPluginInterface {
       totalBytes?: number;
     }) => void,
   ) => Promise<{ remove: () => Promise<void> }>;
+  fetchJson?: (opts: { url: string }) => Promise<Record<string, unknown>>;
 }
 
 function getAndroidUpdaterPlugin(): AndroidUpdaterPluginInterface | null {
@@ -239,8 +240,85 @@ async function fetchDirectGitHubManifestFallback(
   }
 }
 
+function parseAssetRecord(raw: Record<string, unknown>): AppUpdatePlatformAsset | null {
+  const version = typeof raw.version === 'string' ? raw.version.trim() : '';
+  const fileName = typeof raw.fileName === 'string' ? raw.fileName.trim() : '';
+  const buildNumber = Number(raw.buildNumber);
+  if (!version || !fileName || !Number.isFinite(buildNumber) || buildNumber < 0) {
+    return null;
+  }
+  const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : '';
+  const url =
+    rawUrl && /^https:\/\//i.test(rawUrl)
+      ? rawUrl
+      : `https://github.com/${DEFAULT_GITHUB_REPO}/releases/download/latest/${encodeURIComponent(fileName)}`;
+  return {
+    version,
+    buildNumber: Math.round(buildNumber),
+    fileName,
+    url,
+    size: typeof raw.size === 'number' && Number.isFinite(raw.size) ? raw.size : undefined,
+    sha256: typeof raw.sha256 === 'string' ? raw.sha256.trim().toLowerCase() : undefined,
+    builtAt: typeof raw.builtAt === 'string' ? raw.builtAt.trim() : undefined,
+    commit: typeof raw.commit === 'string' ? raw.commit.trim() : undefined,
+    notes: typeof raw.notes === 'string' ? raw.notes.trim() : undefined,
+  };
+}
+
 export async function checkForAppUpdate(fresh = false): Promise<AppUpdateCheckResult> {
   const installed = await getInstalledAppInfo();
+  const androidPlugin = getAndroidUpdaterPlugin();
+  const tryDirectFallback = async (): Promise<AppUpdateCheckResult | null> => {
+    // 1. On Android native, prefer CORS-free native Java fetchJson for exact release metadata
+    if (installed.platform === 'android' && androidPlugin?.fetchJson) {
+      try {
+        const raw = await androidPlugin.fetchJson({
+          url: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/download/latest/android-release.json`,
+        });
+        const asset = parseAssetRecord(raw);
+        if (asset) {
+          return {
+            platform: installed.platform,
+            installed,
+            latest: asset,
+            updateAvailable: isAssetNewer(installed, asset),
+            releaseUrl: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
+            checkedAt: new Date().toISOString(),
+          };
+        }
+      } catch {
+        // Fall through to GitHub REST API fallback below
+      }
+    }
+    const direct = await fetchDirectGitHubManifestFallback(installed.platform);
+    if (direct?.latest) {
+      return {
+        platform: installed.platform,
+        installed,
+        latest: direct.latest,
+        updateAvailable: isAssetNewer(installed, direct.latest),
+        releaseUrl: direct.releaseUrl,
+        checkedAt: new Date().toISOString(),
+      };
+    }
+    return null;
+  };
+
+  // Skip waiting on a doomed http://127.0.0.1:8787 request on unpaired public builds
+  if (isWorkerUnconfigured()) {
+    const directRes = await tryDirectFallback();
+    if (directRes) return directRes;
+    return {
+      platform: installed.platform,
+      installed,
+      latest: null,
+      updateAvailable: false,
+      releaseUrl: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
+      checkedAt: new Date().toISOString(),
+      error: 'Pair this device with your Worker URL or check your internet connection.',
+    };
+  }
+
   try {
     const manifest = await fetchAppUpdateManifest(fresh);
     const latest =
@@ -259,18 +337,8 @@ export async function checkForAppUpdate(fresh = false): Promise<AppUpdateCheckRe
       checkedAt: manifest.checkedAt,
     };
   } catch (err) {
-    // Fallback for unpaired public builds where Worker URL defaults to localhost
-    const direct = await fetchDirectGitHubManifestFallback(installed.platform);
-    if (direct?.latest) {
-      return {
-        platform: installed.platform,
-        installed,
-        latest: direct.latest,
-        updateAvailable: isAssetNewer(installed, direct.latest),
-        releaseUrl: direct.releaseUrl,
-        checkedAt: new Date().toISOString(),
-      };
-    }
+    const directRes = await tryDirectFallback();
+    if (directRes) return directRes;
     return {
       platform: installed.platform,
       installed,
