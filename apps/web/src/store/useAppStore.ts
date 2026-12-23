@@ -55,6 +55,7 @@ import {
   DEFAULT_CONTROL_CENTER,
 } from '../lib/mockData';
 import {
+  clearAllWatchHistoryFromCloud,
   deleteProfileFromCloud,
   deleteWatchHistoryFromCloud,
   isValidUuid,
@@ -254,6 +255,7 @@ interface AppState {
 
   recordWatchProgress: (entry: WatchHistoryEntry) => void;
   removeWatchProgress: (mediaId: string, season?: number, episode?: number) => void;
+  clearWatchHistory: () => void;
   toggleFollowTeam: (teamId: string) => void;
   toggleFavoriteSport: (sport: SportKey) => void;
   toggleFavoriteLeague: (leagueKey: string) => void;
@@ -1656,6 +1658,17 @@ export const useAppStore = create<AppState>()(
           }
           return {
             watchHistory: { ...s.watchHistory, [pid]: nextList },
+          };
+        }),
+
+      clearWatchHistory: () =>
+        set((s) => {
+          const pid = s.activeProfileId;
+          if (s.cloudUserId && isValidUuid(pid)) {
+            void clearAllWatchHistoryFromCloud(pid).catch(() => {});
+          }
+          return {
+            watchHistory: { ...s.watchHistory, [pid]: [] },
           };
         }),
 

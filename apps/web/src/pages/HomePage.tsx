@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   ThumbsDown,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -150,6 +151,7 @@ export const HomePage: React.FC = () => {
     controlCenter,
     watchHistory,
     removeWatchProgress,
+    clearWatchHistory,
     catalogPrefs,
     customCatalogs,
     watchlist,
@@ -198,6 +200,46 @@ export const HomePage: React.FC = () => {
   const [forYouTasteSummary, setForYouTasteSummary] = useState<string | undefined>(undefined);
   const [forYouRefreshNonce, setForYouRefreshNonce] = useState(0);
   const forYouForceNextRef = useRef(false);
+
+  // Continue Watching hold/action menu & bulk clear state
+  const [cwMenuItem, setCwMenuItem] = useState<WatchHistoryEntry | null>(null);
+  const [confirmClearAllCw, setConfirmClearAllCw] = useState(false);
+  const cwHoldTimerRef = useRef<number | null>(null);
+  const cwHoldTriggeredRef = useRef(false);
+  const cwTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const cwMenuPrimaryRef = useRef<HTMLButtonElement | null>(null);
+
+  const clearCwHoldTimer = () => {
+    if (cwHoldTimerRef.current !== null) {
+      window.clearTimeout(cwHoldTimerRef.current);
+      cwHoldTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearCwHoldTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cwMenuItem) return;
+    const focusTimer = window.setTimeout(() => {
+      cwMenuPrimaryRef.current?.focus();
+    }, 30);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        setCwMenuItem(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [cwMenuItem]);
 
   useEffect(() => {
     if (librarySearchOpen) {
@@ -2023,7 +2065,49 @@ export const HomePage: React.FC = () => {
 
   const continueSectionEl = showCw ? (
     <section key="continue_watching">
-      <h2 className="mb-3 text-base font-semibold text-white">Continue Watching</h2>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-base font-semibold text-white">Continue Watching</h2>
+          <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[10px] font-medium text-zinc-400">
+            Hold OK or tap &times; to clear
+          </span>
+        </div>
+        {confirmClearAllCw ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => {
+                clearWatchHistory();
+                setConfirmClearAllCw(false);
+                setCwMenuItem(null);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-rose-400/50 bg-rose-600 px-3 py-1 text-[11px] font-bold text-white shadow transition hover:bg-rose-500"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Confirm Clear All</span>
+            </button>
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => setConfirmClearAllCw(false)}
+              className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-semibold text-zinc-200 hover:bg-white/20"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => setConfirmClearAllCw(true)}
+            className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>Clear All</span>
+          </button>
+        )}
+      </div>
       <div className="flex gap-4 overflow-x-auto pb-2 sm:grid sm:grid-cols-2 sm:overflow-visible lg:grid-cols-4">
         {profileHistory.map((item) => {
           const pct =
@@ -2032,27 +2116,102 @@ export const HomePage: React.FC = () => {
               : 15;
           const thumb = item.backdrop || item.poster;
           const target = resolveWatchTargetMeta(item);
+          const openEntry = () => {
+            if (playback.autoPlayBestStream !== false) {
+              void handlePlayTitle(target, undefined, 0, item);
+            } else {
+              openTitleDetail(target);
+            }
+          };
+          const isSelectKey = (e: React.KeyboardEvent<HTMLButtonElement>) =>
+            e.key === 'Enter' ||
+            e.key === ' ' ||
+            e.key === 'Select' ||
+            e.keyCode === 23 ||
+            e.keyCode === 66;
+
           return (
             <div
               key={`${item.mediaId}-${item.season ?? 0}-${item.episode ?? 0}`}
               className="tv-panel group relative w-64 shrink-0 overflow-hidden rounded-2xl transition hover:-translate-y-0.5 hover:border-white/40 sm:w-auto"
             >
               <button
+                type="button"
                 data-focusable="true"
                 onClick={() => {
-                  if (playback.autoPlayBestStream !== false) {
-                    void handlePlayTitle(target, undefined, 0, item);
-                  } else {
-                    openTitleDetail(target);
+                  if (cwHoldTriggeredRef.current) {
+                    cwHoldTriggeredRef.current = false;
+                    return;
+                  }
+                  openEntry();
+                }}
+                onKeyDown={(e) => {
+                  if (!isSelectKey(e)) return;
+                  e.preventDefault();
+                  if (!e.repeat) {
+                    cwHoldTriggeredRef.current = false;
+                    clearCwHoldTimer();
+                    cwHoldTimerRef.current = window.setTimeout(() => {
+                      cwHoldTriggeredRef.current = true;
+                      cwHoldTimerRef.current = null;
+                      setCwMenuItem(item);
+                    }, 500);
                   }
                 }}
-                className="w-full text-left"
+                onKeyUp={(e) => {
+                  if (!isSelectKey(e)) return;
+                  e.preventDefault();
+                  const hadPending = cwHoldTimerRef.current !== null;
+                  clearCwHoldTimer();
+                  if (!cwHoldTriggeredRef.current && hadPending) {
+                    openEntry();
+                  }
+                }}
+                onBlur={() => {
+                  clearCwHoldTimer();
+                }}
+                onTouchStart={(e) => {
+                  const t = e.touches[0];
+                  if (!t) return;
+                  cwTouchStartRef.current = { x: t.clientX, y: t.clientY };
+                  cwHoldTriggeredRef.current = false;
+                  clearCwHoldTimer();
+                  cwHoldTimerRef.current = window.setTimeout(() => {
+                    cwHoldTriggeredRef.current = true;
+                    cwHoldTimerRef.current = null;
+                    setCwMenuItem(item);
+                  }, 550);
+                }}
+                onTouchMove={(e) => {
+                  const start = cwTouchStartRef.current;
+                  const t = e.touches[0];
+                  if (!start || !t) return;
+                  if (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10) {
+                    clearCwHoldTimer();
+                    cwTouchStartRef.current = null;
+                  }
+                }}
+                onTouchEnd={() => {
+                  clearCwHoldTimer();
+                  cwTouchStartRef.current = null;
+                }}
+                onTouchCancel={() => {
+                  clearCwHoldTimer();
+                  cwTouchStartRef.current = null;
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  clearCwHoldTimer();
+                  setCwMenuItem(item);
+                }}
+                className="w-full select-none text-left"
               >
                 <div className="relative aspect-video w-full overflow-hidden bg-zinc-900">
                   {thumb ? (
                     <img
                       src={thumb}
                       alt={item.title}
+                      draggable={false}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                     />
                   ) : (
@@ -2085,26 +2244,30 @@ export const HomePage: React.FC = () => {
                   </div>
                 </div>
               </button>
-              <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
+              <div className="absolute right-2 top-2 z-10 flex gap-1.5 opacity-100 transition [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
                 <button
                   type="button"
+                  data-focusable="true"
                   title="Title Details & Episodes"
+                  aria-label={`Title details for ${item.title}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     openTitleDetail(target);
                   }}
-                  className="rounded-full bg-black/70 p-1 text-zinc-300 hover:bg-black hover:text-white"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/75 text-zinc-200 backdrop-blur-sm transition hover:bg-black hover:text-white"
                 >
                   <Info className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
-                  title="Remove from Continue Watching"
+                  data-focusable="true"
+                  title="Clear from Watch History"
+                  aria-label="Clear from Watch History"
                   onClick={(e) => {
                     e.stopPropagation();
                     removeWatchProgress(item.mediaId, item.season, item.episode);
                   }}
-                  className="rounded-full bg-black/70 p-1 text-zinc-300 hover:bg-black hover:text-white"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/75 text-zinc-200 backdrop-blur-sm transition hover:border-rose-400/50 hover:bg-rose-600/85 hover:text-white active:bg-rose-600"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -3293,6 +3456,103 @@ export const HomePage: React.FC = () => {
           setForYouRefreshNonce((n) => n + 1);
         }}
       />
+
+      {/* Continue Watching Hold / Action Modal (Android TV D-pad + Mobile Touch + Desktop) */}
+      {cwMenuItem && (() => {
+        const menuTarget = resolveWatchTargetMeta(cwMenuItem);
+        const menuPct =
+          cwMenuItem.durationSec > 0
+            ? Math.min(100, Math.round((cwMenuItem.positionSec / cwMenuItem.durationSec) * 100))
+            : 15;
+        const menuThumb = cwMenuItem.backdrop || cwMenuItem.poster;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Continue Watching options for ${cwMenuItem.title}`}
+            onClick={() => setCwMenuItem(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="tv-glass w-full max-w-md overflow-hidden rounded-3xl border border-white/15 shadow-2xl"
+            >
+              <div className="flex items-center gap-3.5 border-b border-white/10 p-4">
+                <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-xl bg-zinc-900">
+                  {menuThumb ? (
+                    <img
+                      src={menuThumb}
+                      alt={cwMenuItem.title}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-zinc-500">
+                      <Film className="h-6 w-6" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="truncate text-base font-bold text-white">{cwMenuItem.title}</h3>
+                  <p className="mt-0.5 truncate text-xs text-zinc-400">
+                    {cwMenuItem.season !== undefined && cwMenuItem.episode !== undefined
+                      ? `S${String(cwMenuItem.season).padStart(2, '0')}E${String(cwMenuItem.episode).padStart(2, '0')}${cwMenuItem.episodeTitle ? ` · ${cwMenuItem.episodeTitle}` : ''}`
+                      : `Resume · ${menuPct}%`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2 p-4">
+                <button
+                  ref={cwMenuPrimaryRef}
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    removeWatchProgress(cwMenuItem.mediaId, cwMenuItem.season, cwMenuItem.episode);
+                    setCwMenuItem(null);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl border border-rose-400/40 bg-rose-600/90 px-4 py-3 text-left text-sm font-bold text-white shadow transition hover:bg-rose-500"
+                >
+                  <Trash2 className="h-4 w-4 shrink-0" />
+                  <span>Clear from Watch History</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    const entry = cwMenuItem;
+                    setCwMenuItem(null);
+                    void handlePlayTitle(menuTarget, undefined, 0, entry);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white transition hover:bg-white/20"
+                >
+                  <Play className="h-4 w-4 shrink-0 fill-current" />
+                  <span>Resume Playback</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    setCwMenuItem(null);
+                    openTitleDetail(menuTarget);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-left text-sm font-semibold text-zinc-100 transition hover:bg-white/15"
+                >
+                  <Info className="h-4 w-4 shrink-0" />
+                  <span>Title Details &amp; Episodes</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setCwMenuItem(null)}
+                  className="flex w-full items-center justify-center rounded-2xl border border-white/10 bg-transparent px-4 py-2.5 text-sm font-semibold text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       </div>
     </div>
   );

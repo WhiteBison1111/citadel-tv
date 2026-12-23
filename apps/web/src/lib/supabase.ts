@@ -319,6 +319,15 @@ export async function deleteWatchHistoryFromCloud(
   if (error) throw new Error(error.message);
 }
 
+export async function clearAllWatchHistoryFromCloud(profileId: string): Promise<void> {
+  if (!supabase || !isValidUuid(profileId)) return;
+  const { error } = await supabase
+    .from('watch_history')
+    .delete()
+    .eq('profile_id', profileId);
+  if (error) throw new Error(error.message);
+}
+
 function toWatchHistoryRow(profileId: string, entry: WatchHistoryEntry) {
   return {
     profile_id: profileId,
