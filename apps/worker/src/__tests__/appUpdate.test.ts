@@ -7,7 +7,7 @@ describe('GET /api/config/app-update', () => {
     vi.restoreAllMocks();
   });
 
-  it('parses valid android and windows release metadata', async () => {
+  it('parses valid android, androidTv, and windows release metadata', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith('/android-release.json')) {
@@ -15,11 +15,25 @@ describe('GET /api/config/app-update', () => {
           JSON.stringify({
             version: '2.1.42',
             buildNumber: 142,
-            fileName: 'CitadelTV-android-universal.apk',
+            fileName: 'CitadelTV-android-mobile.apk',
             size: 24500000,
             sha256: 'ABCDEF1234567890',
             commit: '21eb7dd',
             notes: 'Added in-app updater',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/android-tv-release.json')) {
+        return new Response(
+          JSON.stringify({
+            version: '2.1.42',
+            buildNumber: 142,
+            fileName: 'CitadelTV-android-tv.apk',
+            size: 24200000,
+            sha256: '11223344AABBCCDD',
+            commit: '21eb7dd',
+            notes: 'Dedicated TV edition',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -47,6 +61,7 @@ describe('GET /api/config/app-update', () => {
       repo: string;
       releaseUrl: string;
       android: { version: string; buildNumber: number; url: string; sha256?: string } | null;
+      androidTv: { version: string; buildNumber: number; url: string; sha256?: string } | null;
       windows: { version: string; buildNumber: number; url: string; sha256?: string } | null;
     };
 
@@ -56,7 +71,13 @@ describe('GET /api/config/app-update', () => {
     expect(data.android?.buildNumber).toBe(142);
     expect(data.android?.sha256).toBe('abcdef1234567890');
     expect(data.android?.url).toBe(
-      'https://github.com/WhiteBison1111/citadel-tv/releases/download/latest/CitadelTV-android-universal.apk',
+      'https://github.com/WhiteBison1111/citadel-tv/releases/download/latest/CitadelTV-android-mobile.apk',
+    );
+    expect(data.androidTv?.version).toBe('2.1.42');
+    expect(data.androidTv?.buildNumber).toBe(142);
+    expect(data.androidTv?.sha256).toBe('11223344aabbccdd');
+    expect(data.androidTv?.url).toBe(
+      'https://github.com/WhiteBison1111/citadel-tv/releases/download/latest/CitadelTV-android-tv.apk',
     );
     expect(data.windows?.version).toBe('2.1.0');
     expect(data.windows?.buildNumber).toBe(7);
@@ -81,8 +102,13 @@ describe('GET /api/config/app-update', () => {
     const env: WorkerEnv = {};
     const res = await app.request('/api/config/app-update?fresh=1', {}, env);
     expect(res.status).toBe(200);
-    const data = (await res.json()) as { android: unknown; windows: { version: string } | null };
+    const data = (await res.json()) as {
+      android: unknown;
+      androidTv: unknown;
+      windows: { version: string } | null;
+    };
     expect(data.android).toBeNull();
+    expect(data.androidTv).toBeNull();
     expect(data.windows?.version).toBe('2.1.0');
   });
 

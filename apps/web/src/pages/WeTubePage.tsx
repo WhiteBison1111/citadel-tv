@@ -37,6 +37,7 @@ import type {
   WeTubeVideo,
 } from '@normandy/shared';
 import { useAppStore } from '../store/useAppStore';
+import { isTvPlatform } from '../lib/platform';
 import {
   fetchWeTubeChannel,
   fetchWeTubePlaylist,
@@ -230,6 +231,7 @@ export const WeTubePage: React.FC = () => {
   const activeCategories = effectiveKidsMode ? KIDS_CATEGORIES : CATEGORIES;
 
   const [subTab, setSubTab] = useState<WeTubeSubTab>('explore');
+  const isTv = isTvPlatform();
   const [category, setCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
@@ -1278,7 +1280,7 @@ export const WeTubePage: React.FC = () => {
               <Loader2 className="h-4 w-4 animate-spin" /> Loading channel videos...
             </div>
           ) : (
-            <div className="flex gap-3 overflow-x-auto pb-2">
+            <div data-tv-row="true" className="flex gap-3 overflow-x-auto pb-2">
               {activeChannel.videos.map((v) => (
                 <button
                   key={v.videoId}
@@ -1420,6 +1422,7 @@ export const WeTubePage: React.FC = () => {
                 <button
                   type="button"
                   data-focusable="true"
+                  data-tv-card="true"
                   onClick={() => void playVideo(v)}
                   className="relative aspect-video w-full overflow-hidden bg-black text-left"
                 >
@@ -1475,9 +1478,15 @@ export const WeTubePage: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      data-focusable={isTv ? undefined : 'true'}
+                      data-tv-skip={isTv ? 'true' : undefined}
                       title="Open in Theater / Embed"
                       onClick={() => void playVideo(v, true)}
-                      className="shrink-0 rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+                      className={
+                        isTv
+                          ? 'hidden'
+                          : 'shrink-0 rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-white'
+                      }
                     >
                       <Tv className="h-3.5 w-3.5" />
                     </button>
@@ -1501,6 +1510,9 @@ export const WeTubePage: React.FC = () => {
       {/* WeTube Pro Theater / True Fullscreen Modal */}
       {theaterStream && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={theaterStream.title}
           onMouseMove={handleTheaterMouseMove}
           className={`fixed inset-0 z-50 flex items-center justify-center bg-black ${
             isTheaterFullscreen ? 'p-0' : 'bg-black/85 p-3 backdrop-blur-md sm:p-6'

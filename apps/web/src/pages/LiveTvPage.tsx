@@ -42,6 +42,7 @@ import {
   parseM3uPlaylistWithMeta,
 } from '../lib/api';
 import { LiveChannelHoverPreview } from '../components/LiveChannelHoverPreview';
+import { isTvPlatform } from '../lib/platform';
 
 type LiveTvView = 'guide' | 'channels' | 'ondemand';
 type LiveSourceFilter = 'all' | 'byo' | 'public';
@@ -135,6 +136,7 @@ export const LiveTvPage: React.FC = () => {
     setActiveTab,
   } = useAppStore();
 
+  const isTv = isTvPlatform();
   const use24h = appearance.clockFormat === '24h';
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const isKidsMode = activeProfile?.type === 'kids' || kidsModeOverride;
@@ -867,7 +869,14 @@ export const LiveTvPage: React.FC = () => {
   const activeSeason = seriesSeasons.find((s) => s.season === selectedSeasonNum) ?? seriesSeasons[0];
 
   const renderGroupRail = () => (
-    <aside className="w-full shrink-0 space-y-1 rounded-2xl border border-white/10 bg-zinc-950/60 p-2.5 lg:w-56 lg:max-h-[72vh] lg:overflow-y-auto">
+    <aside
+      data-tv-col="true"
+      className={`shrink-0 space-y-1 rounded-2xl border border-white/10 bg-zinc-950/60 p-2.5 ${
+        isTv
+          ? 'w-52 max-h-[76vh] overflow-y-auto'
+          : 'w-full md:w-52 md:max-h-[72vh] md:overflow-y-auto lg:w-56'
+      }`}
+    >
       <button
         type="button"
         data-focusable="true"
@@ -913,7 +922,7 @@ export const LiveTvPage: React.FC = () => {
 
       {groupsSummary.length > 0 && <div className="my-2 border-t border-white/10" />}
 
-      <div className="flex max-h-40 gap-1 overflow-x-auto pb-1 lg:max-h-none lg:flex-col lg:overflow-x-visible">
+      <div className={isTv ? 'flex flex-col gap-1' : 'flex max-h-40 gap-1 overflow-x-auto pb-1 md:max-h-none md:flex-col md:overflow-x-visible'}>
         {groupsSummary
           .filter((g) => showHiddenGroups || !g.isHidden)
           .map((g) => (
@@ -936,32 +945,36 @@ export const LiveTvPage: React.FC = () => {
                 <span className="truncate">{g.name}</span>
                 <span className="text-[10px] opacity-70">{g.count}</span>
               </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleFavoriteLiveGroup(g.name);
-                }}
-                title={g.isFav ? 'Unstar group' : 'Pin favorite group'}
-                className={`hidden rounded p-0.5 lg:inline-flex ${
-                  g.isFav ? 'text-amber-300' : 'text-zinc-500 opacity-0 group-hover:opacity-100 hover:text-amber-200'
-                }`}
-              >
-                <Star className={`h-3 w-3 ${g.isFav ? 'fill-amber-300' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleHiddenLiveGroup(g.name);
-                }}
-                title={g.isHidden ? 'Unhide group' : 'Hide group'}
-                className={`hidden rounded p-0.5 lg:inline-flex ${
-                  g.isHidden ? 'text-rose-300' : 'text-zinc-500 opacity-0 group-hover:opacity-100 hover:text-white'
-                }`}
-              >
-                {g.isHidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-              </button>
+              {!isTv && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFavoriteLiveGroup(g.name);
+                    }}
+                    title={g.isFav ? 'Unstar group' : 'Pin favorite group'}
+                    className={`hidden rounded p-0.5 lg:inline-flex ${
+                      g.isFav ? 'text-amber-300' : 'text-zinc-500 opacity-0 group-hover:opacity-100 hover:text-amber-200'
+                    }`}
+                  >
+                    <Star className={`h-3 w-3 ${g.isFav ? 'fill-amber-300' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleHiddenLiveGroup(g.name);
+                    }}
+                    title={g.isHidden ? 'Unhide group' : 'Hide group'}
+                    className={`hidden rounded p-0.5 lg:inline-flex ${
+                      g.isHidden ? 'text-rose-300' : 'text-zinc-500 opacity-0 group-hover:opacity-100 hover:text-white'
+                    }`}
+                  >
+                    {g.isHidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  </button>
+                </>
+              )}
             </div>
           ))}
       </div>
@@ -999,7 +1012,7 @@ export const LiveTvPage: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           {/* View Mode Pills */}
-          <div className="flex items-center rounded-full border border-white/15 bg-zinc-950/70 p-1">
+          <div data-tv-row="true" className="flex items-center rounded-full border border-white/15 bg-zinc-950/70 p-1">
             {(
               [
                 { id: 'guide', label: 'TV Guide', icon: <CalendarClock className="h-3.5 w-3.5" /> },
@@ -1138,7 +1151,7 @@ export const LiveTvPage: React.FC = () => {
           </div>
 
           {includePublicLiveTv && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div data-tv-row="true" className="flex flex-wrap items-center gap-1.5">
               {publicPresets.map((preset) => {
                 const active = enabledPublicLivePresets.includes(preset.id);
                 return (
@@ -1259,12 +1272,13 @@ export const LiveTvPage: React.FC = () => {
             </h2>
             <span className="text-[10px] text-zinc-500">{nowOnFavorites.length} channels</span>
           </div>
-          <div className="flex gap-2 overflow-x-auto pb-1">
+          <div data-tv-row="true" className="flex gap-2 overflow-x-auto pb-1">
             {nowOnFavorites.map(({ ch, nowProg, nextProg }) => (
               <button
                 key={`fav-now-${ch.id}`}
                 type="button"
                 data-focusable="true"
+                data-tv-card="true"
                 onClick={() => playChannel(ch)}
                 className="flex w-60 shrink-0 flex-col gap-1 rounded-xl border border-white/10 bg-white/5 p-2.5 text-left transition hover:border-white/30 hover:bg-white/10"
               >
@@ -1302,7 +1316,7 @@ export const LiveTvPage: React.FC = () => {
 
       {/* VIEW 1: EPG TV GUIDE GRID */}
       {view === 'guide' && allChannels.length > 0 && (
-        <div className="flex flex-col gap-4 lg:flex-row">
+        <div className={isTv ? 'flex flex-row gap-4' : 'flex flex-col gap-4 md:flex-row'}>
           {renderGroupRail()}
 
           <div className="min-w-0 flex-1 space-y-3">
@@ -1483,7 +1497,7 @@ export const LiveTvPage: React.FC = () => {
 
       {/* VIEW 2: CHANNELS FAST GRID */}
       {view === 'channels' && allChannels.length > 0 && (
-        <div className="flex flex-col gap-4 lg:flex-row">
+        <div className={isTv ? 'flex flex-row gap-4' : 'flex flex-col gap-4 md:flex-row'}>
           {renderGroupRail()}
 
           <div className="min-w-0 flex-1 space-y-4">
@@ -1506,13 +1520,15 @@ export const LiveTvPage: React.FC = () => {
                 return (
                   <div
                     key={ch.id}
-                    onMouseEnter={() => setHoverPreviewChannelId(ch.id)}
-                    onMouseLeave={() =>
-                      setHoverPreviewChannelId((prev) => (prev === ch.id ? null : prev))
-                    }
+                    onMouseEnter={() => {
+                      if (!isTv) setHoverPreviewChannelId(ch.id);
+                    }}
+                    onMouseLeave={() => {
+                      if (!isTv) setHoverPreviewChannelId((prev) => (prev === ch.id ? null : prev));
+                    }}
                     className="group relative flex flex-col justify-between gap-2.5 rounded-2xl border border-white/10 bg-zinc-900/70 p-3.5 transition hover:border-white/30 hover:bg-zinc-900"
                   >
-                    {hoverPreviewChannelId === ch.id && (
+                    {!isTv && hoverPreviewChannelId === ch.id && (
                       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 rounded-t-2xl border border-white/15 bg-black/95 p-1.5 shadow-2xl">
                         <LiveChannelHoverPreview
                           channel={ch}
@@ -1524,6 +1540,7 @@ export const LiveTvPage: React.FC = () => {
                       <button
                         type="button"
                         data-focusable="true"
+                        data-tv-card="true"
                         onClick={() => playChannel(ch)}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
@@ -1706,7 +1723,7 @@ export const LiveTvPage: React.FC = () => {
 
               {/* Category Chips */}
               {vodCategories.length > 0 && (
-                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                <div data-tv-row="true" className="flex gap-1.5 overflow-x-auto pb-1">
                   <button
                     type="button"
                     data-focusable="true"

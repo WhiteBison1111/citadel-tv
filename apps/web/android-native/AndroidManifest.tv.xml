@@ -4,12 +4,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.CAMERA" />
 
-    <!-- Compatible with both Android TV (Leanback) and Android Phones/Tablets -->
-    <uses-feature
-        android:name="android.hardware.camera"
-        android:required="false" />
+    <!-- Android TV (Leanback) Edition: landscape, D-pad/remote-first, no camera required -->
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
@@ -33,7 +29,7 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="unspecified"
+            android:screenOrientation="sensorLandscape"
             android:theme="@style/AppTheme.NoActionBar">
 
             <!-- Mobile / Tablet Launcher -->

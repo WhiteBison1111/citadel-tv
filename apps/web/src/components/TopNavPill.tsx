@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAppStore, type ActiveTab } from '../store/useAppStore';
 import { getDesktopBridgeInfo } from '../lib/api';
+import { isTvPlatform } from '../lib/platform';
 import { ProfileAvatar } from './ProfileAvatar';
 
 export const TopNavPill: React.FC = () => {
@@ -60,6 +61,7 @@ export const TopNavPill: React.FC = () => {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  const isTv = isTvPlatform();
   const currentProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const showSports = appearance.showSportsTab !== false;
   const showWetube = appearance.showWetubeTab !== false;
@@ -196,7 +198,10 @@ export const TopNavPill: React.FC = () => {
       {/* Desktop / TV Left Floating Vertical Icon Rail (Nuvio Style) */}
       <aside
         aria-label="Primary Navigation"
-        className="fixed inset-y-0 left-0 z-30 hidden w-[72px] flex-col items-center justify-between bg-gradient-to-r from-[#09090b]/85 via-[#09090b]/40 to-transparent py-5 md:flex"
+        data-tv-col="true"
+        className={`fixed inset-y-0 left-0 z-30 w-[72px] flex-col items-center justify-between bg-gradient-to-r from-[#09090b]/90 via-[#09090b]/50 to-transparent py-5 ${
+          isTv ? 'flex' : 'hidden md:flex'
+        }`}
       >
         {/* Top-left Profile Avatar */}
         <div className="group relative">
@@ -222,7 +227,7 @@ export const TopNavPill: React.FC = () => {
               </span>
             )}
           </button>
-          <span className="pointer-events-none absolute left-14 top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/15 bg-zinc-950/95 px-2.5 py-1 text-xs font-semibold text-white opacity-0 shadow-glass transition group-hover:opacity-100">
+          <span className="pointer-events-none absolute left-14 top-1/2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/15 bg-zinc-950/95 px-2.5 py-1 text-xs font-semibold text-white opacity-0 shadow-glass transition group-hover:opacity-100 group-focus-within:opacity-100">
             {currentProfile?.name ?? 'Profiles'}
           </span>
         </div>
@@ -288,57 +293,63 @@ export const TopNavPill: React.FC = () => {
           )}
         </div>
 
-        <button
-          type="button"
-          data-focusable="true"
-          onClick={() => void handleToggleFullscreen()}
-          title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-          aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-          className="hidden h-9 w-9 items-center justify-center rounded-2xl border border-white/15 bg-black/45 text-zinc-200 backdrop-blur-md transition hover:bg-white/15 hover:text-white sm:flex"
-        >
-          {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
-        </button>
+        {!isTv && (
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => void handleToggleFullscreen()}
+            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+            className="hidden h-9 w-9 items-center justify-center rounded-2xl border border-white/15 bg-black/45 text-zinc-200 backdrop-blur-md transition hover:bg-white/15 hover:text-white sm:flex"
+          >
+            {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+          </button>
+        )}
       </div>
 
       {/* Mobile Top-Left Profile Pill (keeps mobile clean without stealing hero height) */}
-      <div className="fixed left-3.5 top-3.5 z-30 flex items-center gap-2 md:hidden">
-        <button
-          type="button"
-          data-focusable="true"
-          onClick={() => navigateTab('profiles')}
-          className={`flex items-center gap-1.5 rounded-full border bg-black/50 px-2 py-1 text-xs font-medium text-zinc-100 backdrop-blur-md ${
-            isProfilesActive ? 'border-[var(--accent)]' : 'border-white/15'
-          }`}
-        >
-          <ProfileAvatar
-            avatarId={currentProfile?.avatarId ?? 'popcorn'}
-            customAvatarUrl={currentProfile?.customAvatarUrl}
-            size="sm"
-          />
-          <span className="max-w-[80px] truncate">{currentProfile?.name ?? 'Profile'}</span>
-        </button>
-      </div>
-
-      {/* Mobile Compact Bottom Tab Bar */}
-      <nav
-        aria-label="Mobile Navigation"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-white/10 bg-[#09090b]/92 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl md:hidden"
-      >
-        {visibleRailItems.map((item) => (
+      {!isTv && (
+        <div className="fixed left-3.5 top-3.5 z-30 flex items-center gap-2 md:hidden">
           <button
-            key={item.id}
             type="button"
             data-focusable="true"
-            onClick={item.onClick}
-            className={`flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 text-[10px] font-semibold transition ${
-              item.active ? 'accent-bg' : 'text-zinc-400 hover:text-white'
+            onClick={() => navigateTab('profiles')}
+            className={`flex items-center gap-1.5 rounded-full border bg-black/50 px-2 py-1 text-xs font-medium text-zinc-100 backdrop-blur-md ${
+              isProfilesActive ? 'border-[var(--accent)]' : 'border-white/15'
             }`}
           >
-            {item.icon}
-            <span>{item.label}</span>
+            <ProfileAvatar
+              avatarId={currentProfile?.avatarId ?? 'popcorn'}
+              customAvatarUrl={currentProfile?.customAvatarUrl}
+              size="sm"
+            />
+            <span className="max-w-[80px] truncate">{currentProfile?.name ?? 'Profile'}</span>
           </button>
-        ))}
-      </nav>
+        </div>
+      )}
+
+      {/* Mobile Compact Bottom Tab Bar */}
+      {!isTv && (
+        <nav
+          aria-label="Mobile Navigation"
+          className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-white/10 bg-[#09090b]/92 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl md:hidden"
+        >
+          {visibleRailItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-focusable="true"
+              onClick={item.onClick}
+              className={`flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 text-[10px] font-semibold transition ${
+                item.active ? 'accent-bg' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
     </>
   );
 };

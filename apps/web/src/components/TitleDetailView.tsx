@@ -825,7 +825,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">
             Cast &amp; Performers
           </h2>
-          <div className="flex gap-3 overflow-x-auto pb-2">
+          <div data-tv-row="true" className="flex gap-3 overflow-x-auto pb-2">
             {detailCast.map((member) => (
               <button
                 key={member.id}
@@ -871,7 +871,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                 </span>
               )}
               {seasonTabs.length > 0 && (
-                <div className="flex max-w-full gap-1.5 overflow-x-auto pb-0.5">
+                <div data-tv-row="true" className="flex max-w-full gap-1.5 overflow-x-auto pb-0.5">
                   {seasonTabs.map((st) => (
                     <button
                       key={st.seasonNumber}
@@ -975,6 +975,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
           ) : (
             <div
               ref={episodesRailRef}
+              data-tv-row="true"
               className="flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3"
             >
               {filteredSeasonEpisodes.map(({ episodeNumber, video, tmdb }) => {
@@ -1245,7 +1246,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                 </button>
               </div>
             </div>
-            <div ref={railRef} className="flex gap-4 overflow-x-auto pb-2">
+            <div ref={railRef} data-tv-row="true" className="flex gap-4 overflow-x-auto pb-2">
               {items.map((rec) => {
                 const isCurrent = Boolean(
                   options?.highlightCurrent &&

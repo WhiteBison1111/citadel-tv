@@ -50,6 +50,7 @@ import {
   isIosDevice,
   isNativeAndroidTv,
 } from '../lib/playerBridge';
+import { isTvPlatform } from '../lib/platform';
 import {
   DEMO_CATALOG,
   DEMO_CAST_BY_TITLE,
@@ -283,6 +284,7 @@ export const HomePage: React.FC = () => {
   // Autoplay resolving status toast
   const [resolvingPlaybackMsg, setResolvingPlaybackMsg] = useState<string | null>(null);
 
+  const isTv = isTvPlatform();
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const isActualKidsProfile = activeProfile?.type === 'kids';
   const isKidsProfile = isActualKidsProfile || kidsModeOverride;
@@ -1678,8 +1680,22 @@ export const HomePage: React.FC = () => {
               ? 'w-52 sm:w-64'
               : 'w-36 sm:w-44';
 
-  const heroMinHeightClass =
-    appearance.heroStyle === 'compact' || appearance.heroHeight === 'compact'
+  const cwCardWidthClass =
+    cardScale === 'xs'
+      ? 'w-40 sm:w-44'
+      : cardScale === 'sm'
+        ? 'w-48 sm:w-52'
+        : cardScale === 'lg'
+          ? 'w-64 sm:w-72'
+          : cardScale === 'xl'
+            ? 'w-72 sm:w-80'
+            : 'w-56 sm:w-60';
+
+  const heroMinHeightClass = isTv
+    ? appearance.heroHeight === 'cinema'
+      ? 'min-h-[54vh]'
+      : 'min-h-[44vh]'
+    : appearance.heroStyle === 'compact' || appearance.heroHeight === 'compact'
       ? 'min-h-[54vh]'
       : appearance.heroHeight === 'cinema'
         ? 'min-h-[82vh]'
@@ -1741,7 +1757,7 @@ export const HomePage: React.FC = () => {
 
     if (movies.length === 0 || series.length === 0) {
       return (
-        <div className={gridClass}>
+        <div data-tv-row={layoutMode === 'row' ? 'true' : undefined} className={gridClass}>
           {items.map((item) => renderMediaCard(item, keyPrefix))}
           {showRowMore &&
             renderLoadMoreCard(Boolean(opts?.loadingMore), opts!.onLoadMore!, `${keyPrefix}-more`)}
@@ -1758,7 +1774,7 @@ export const HomePage: React.FC = () => {
               {movies.length}
             </span>
           </div>
-          <div className={gridClass}>
+          <div data-tv-row={layoutMode === 'row' ? 'true' : undefined} className={gridClass}>
             {movies.map((item) => renderMediaCard(item, `${keyPrefix}-movie`))}
             {showRowMore &&
               renderLoadMoreCard(
@@ -1775,7 +1791,7 @@ export const HomePage: React.FC = () => {
               {series.length}
             </span>
           </div>
-          <div className={gridClass}>
+          <div data-tv-row={layoutMode === 'row' ? 'true' : undefined} className={gridClass}>
             {series.map((item) => renderMediaCard(item, `${keyPrefix}-series`))}
             {showRowMore &&
               renderLoadMoreCard(
@@ -1809,6 +1825,7 @@ export const HomePage: React.FC = () => {
         <button
           type="button"
           data-focusable="true"
+          data-tv-card="true"
           onClick={() => openTitleDetail(item)}
           className="flex flex-1 flex-col text-left"
         >
@@ -1853,49 +1870,51 @@ export const HomePage: React.FC = () => {
           )}
         </button>
 
-        {/* Subtle Hover Quick Actions: Instant Autoplay + Watchlist Toggle + Optional Dismiss */}
-        <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-          {opts?.onDismiss && (
+        {/* Subtle Hover Quick Actions (Web/Desktop/Mobile only — kept off TV remote focus path) */}
+        {!isTv && (
+          <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+            {opts?.onDismiss && (
+              <button
+                type="button"
+                title={`Not interested in ${clean}`}
+                aria-label={`Not interested in ${clean}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  opts.onDismiss?.();
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/80 text-zinc-200 shadow-lg transition hover:border-rose-400/60 hover:bg-rose-600/80 hover:text-white"
+              >
+                <ThumbsDown className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              title={`Not interested in ${clean}`}
-              aria-label={`Not interested in ${clean}`}
+              title={`Play ${clean}`}
               onClick={(e) => {
                 e.stopPropagation();
-                opts.onDismiss?.();
+                void handlePlayTitle(item);
               }}
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/80 text-zinc-200 shadow-lg transition hover:border-rose-400/60 hover:bg-rose-600/80 hover:text-white"
+              className="flex h-8 w-8 items-center justify-center rounded-full accent-bg shadow-lg transition hover:scale-105"
             >
-              <ThumbsDown className="h-3.5 w-3.5" />
+              <Play className="h-3.5 w-3.5 fill-current" />
             </button>
-          )}
-          <button
-            type="button"
-            title={`Play ${clean}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              void handlePlayTitle(item);
-            }}
-            className="flex h-8 w-8 items-center justify-center rounded-full accent-bg shadow-lg transition hover:scale-105"
-          >
-            <Play className="h-3.5 w-3.5 fill-current" />
-          </button>
-          <button
-            type="button"
-            title={saved ? 'Remove from Watchlist' : 'Add to Watchlist'}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleWatchlist(item);
-            }}
-            className={`flex h-8 w-8 items-center justify-center rounded-full border shadow-lg transition ${
-              saved
-                ? 'border-white/50 bg-white text-black'
-                : 'border-white/20 bg-black/80 text-white hover:bg-black'
-            }`}
-          >
-            <Bookmark className={`h-3.5 w-3.5 ${saved ? 'fill-current' : ''}`} />
-          </button>
-        </div>
+            <button
+              type="button"
+              title={saved ? 'Remove from Watchlist' : 'Add to Watchlist'}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleWatchlist(item);
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full border shadow-lg transition ${
+                saved
+                  ? 'border-white/50 bg-white text-black'
+                  : 'border-white/20 bg-black/80 text-white hover:bg-black'
+              }`}
+            >
+              <Bookmark className={`h-3.5 w-3.5 ${saved ? 'fill-current' : ''}`} />
+            </button>
+          </div>
+        )}
       </div>
     );
   };
@@ -2040,6 +2059,7 @@ export const HomePage: React.FC = () => {
               <button
                 type="button"
                 data-focusable="true"
+                data-tv-skip={isTv ? 'true' : undefined}
                 aria-label="Previous featured title"
                 onClick={() =>
                   setHeroIndex((idx) => (idx - 1 + heroItems.length) % heroItems.length)
@@ -2051,6 +2071,7 @@ export const HomePage: React.FC = () => {
               <button
                 type="button"
                 data-focusable="true"
+                data-tv-skip={isTv ? 'true' : undefined}
                 aria-label="Next featured title"
                 onClick={() => setHeroIndex((idx) => (idx + 1) % heroItems.length)}
                 className="hidden rounded-full border border-white/15 bg-black/45 p-1.5 text-zinc-200 backdrop-blur-sm hover:bg-white/20 sm:inline-flex"
@@ -2069,7 +2090,7 @@ export const HomePage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-semibold text-white">Continue Watching</h2>
           <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[10px] font-medium text-zinc-400">
-            Hold OK or tap &times; to clear
+            {isTv ? 'Hold OK to manage or clear' : 'Hold OK or tap × to clear'}
           </span>
         </div>
         {confirmClearAllCw ? (
@@ -2108,7 +2129,7 @@ export const HomePage: React.FC = () => {
           </button>
         )}
       </div>
-      <div className="flex gap-4 overflow-x-auto pb-2 sm:grid sm:grid-cols-2 sm:overflow-visible lg:grid-cols-4">
+      <div data-tv-row="true" className={`flex ${gapClass} overflow-x-auto pb-2`}>
         {profileHistory.map((item) => {
           const pct =
             item.durationSec > 0
@@ -2133,11 +2154,12 @@ export const HomePage: React.FC = () => {
           return (
             <div
               key={`${item.mediaId}-${item.season ?? 0}-${item.episode ?? 0}`}
-              className="tv-panel group relative w-64 shrink-0 overflow-hidden rounded-2xl transition hover:-translate-y-0.5 hover:border-white/40 sm:w-auto"
+              className={`tv-panel group relative shrink-0 overflow-hidden rounded-2xl transition hover:-translate-y-0.5 hover:border-white/40 ${cwCardWidthClass}`}
             >
               <button
                 type="button"
                 data-focusable="true"
+                data-tv-card="true"
                 onClick={() => {
                   if (cwHoldTriggeredRef.current) {
                     cwHoldTriggeredRef.current = false;
@@ -2229,14 +2251,14 @@ export const HomePage: React.FC = () => {
                     <Play className="h-3.5 w-3.5 fill-current" />
                   </span>
                 </div>
-                <div className="p-3">
-                  <div className="truncate text-sm font-semibold text-white">{item.title}</div>
-                  <div className="mt-0.5 truncate text-xs text-zinc-400">
+                <div className={cardScale === 'xs' || cardScale === 'sm' || isTv ? 'p-2' : 'p-3'}>
+                  <div className={`truncate font-semibold text-white ${cardScale === 'xs' || cardScale === 'sm' || isTv ? 'text-xs' : 'text-sm'}`}>{item.title}</div>
+                  <div className={`mt-0.5 truncate text-zinc-400 ${cardScale === 'xs' || cardScale === 'sm' || isTv ? 'text-[10px]' : 'text-xs'}`}>
                     {item.episodeTitle
                       ? `S${item.season ?? 1}E${item.episode ?? 1} · ${item.episodeTitle}`
                       : `Resume · ${pct}%`}
                   </div>
-                  <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
+                  <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
                     <div
                       style={{ width: `${pct}%`, backgroundColor: 'var(--accent)' }}
                       className="h-full transition-all"
@@ -2244,34 +2266,36 @@ export const HomePage: React.FC = () => {
                   </div>
                 </div>
               </button>
-              <div className="absolute right-2 top-2 z-10 flex gap-1.5 opacity-100 transition [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
-                <button
-                  type="button"
-                  data-focusable="true"
-                  title="Title Details & Episodes"
-                  aria-label={`Title details for ${item.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openTitleDetail(target);
-                  }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/75 text-zinc-200 backdrop-blur-sm transition hover:bg-black hover:text-white"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-focusable="true"
-                  title="Clear from Watch History"
-                  aria-label="Clear from Watch History"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeWatchProgress(item.mediaId, item.season, item.episode);
-                  }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/75 text-zinc-200 backdrop-blur-sm transition hover:border-rose-400/50 hover:bg-rose-600/85 hover:text-white active:bg-rose-600"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {!isTv && (
+                <div className="absolute right-2 top-2 z-10 flex gap-1.5 opacity-100 transition [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    title="Title Details & Episodes"
+                    aria-label={`Title details for ${item.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openTitleDetail(target);
+                    }}
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/75 text-zinc-200 backdrop-blur-sm transition hover:bg-black hover:text-white"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    title="Clear from Watch History"
+                    aria-label="Clear from Watch History"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeWatchProgress(item.mediaId, item.season, item.episode);
+                    }}
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/75 text-zinc-200 backdrop-blur-sm transition hover:border-rose-400/50 hover:bg-rose-600/85 hover:text-white active:bg-rose-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}
@@ -2645,7 +2669,7 @@ export const HomePage: React.FC = () => {
           {/* Toggleable Content Filter Categories Bar */}
           {showGenreBar && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex max-w-full gap-1.5 overflow-x-auto pb-1">
+              <div data-tv-row="true" className="flex max-w-full gap-1.5 overflow-x-auto pb-1">
                 <button
                   type="button"
                   data-focusable="true"
@@ -2863,6 +2887,7 @@ export const HomePage: React.FC = () => {
                         <span className="text-xs text-zinc-500">{shelfItems.length} titles</span>
                       </div>
                       <div
+                        data-tv-row={layoutMode === 'row' ? 'true' : undefined}
                         className={
                           layoutMode === 'row'
                             ? `flex ${gapClass} overflow-x-auto pb-3`
@@ -2927,6 +2952,7 @@ export const HomePage: React.FC = () => {
                       </div>
                     </div>
                     <div
+                      data-tv-row={layoutMode === 'row' ? 'true' : undefined}
                       className={
                         layoutMode === 'row'
                           ? `flex ${gapClass} overflow-x-auto pb-3`
@@ -2974,6 +3000,7 @@ export const HomePage: React.FC = () => {
                 </button>
               </div>
               <div
+                data-tv-row={layoutMode === 'row' ? 'true' : undefined}
                 className={
                   layoutMode === 'row'
                     ? `flex ${gapClass} overflow-x-auto pb-3`
@@ -3295,6 +3322,7 @@ export const HomePage: React.FC = () => {
                   </div>
 
                   <div
+                    data-tv-row={layoutMode === 'row' ? 'true' : undefined}
                     className={
                       layoutMode === 'row'
                         ? `flex ${gapClass} overflow-x-auto pb-3`

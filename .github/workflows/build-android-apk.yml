@@ -1,4 +1,4 @@
-name: Build Android TV APK
+name: Build Android TV & Mobile APKs
 
 on:
   workflow_dispatch:
@@ -34,21 +34,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build shared & web bundles
-        env:
-          # Set the repository variable VITE_WORKER_URL to your deployed Worker URL.
-          # When empty, the build defaults to localhost and users can enter a Worker
-          # URL at runtime in Settings -> API Keys & Backend.
-          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL }}
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
-        run: |
-          npm run build --workspace=@normandy/shared
-          npm run build --workspace=@normandy/web
+      - name: Build shared package
+        run: npm run build --workspace=@normandy/shared
 
-      - name: Generate Android project & sync Capacitor assets
+      - name: Prepare Android project & signing
         working-directory: apps/web
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
+          # Build initial web assets so `npx cap add android` succeeds cleanly.
+          VITE_APP_VARIANT=tv npm run build --workspace=@normandy/web
+
           if [ ! -d "android" ]; then
             npx cap add android
             mkdir -p android/app/src/main/res/drawable
@@ -62,7 +60,6 @@ jobs:
             cp android-native/styles.xml android/app/src/main/res/values/styles.xml
             rm -f android/app/src/main/res/drawable/tv_banner.xml
             cp android-native/tv_banner.png android/app/src/main/res/drawable/tv_banner.png
-            cp android-native/AndroidManifest.tv.xml android/app/src/main/AndroidManifest.xml
             cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -79,32 +76,24 @@ jobs:
             grep -q "media3-exoplayer" android/app/build.gradle || sed -i "/implementation project(':capacitor-cordova-android-plugins')/a \    implementation 'androidx.media3:media3-exoplayer:1.3.1'\n    implementation 'androidx.media3:media3-exoplayer-hls:1.3.1'\n    implementation 'androidx.media3:media3-ui:1.3.1'\n    implementation 'androidx.media3:media3-common:1.3.1'\n    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.3.1+2'\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'" android/app/build.gradle
             grep -q "coreLibraryDesugaringEnabled" android/app/build.gradle || printf '\nandroid {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }\n}\n' >> android/app/build.gradle
           fi
-          npx cap sync android
 
-      - name: Version & Build APK (signed release if secrets configured, else debug)
-        working-directory: apps/web/android
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-        run: |
-          chmod +x gradlew
+          chmod +x android/gradlew
           VERSION_CODE=$((100 + ${{ github.run_number }}))
           VERSION_NAME="2.1.${{ github.run_number }}"
           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
-          sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" app/build.gradle
-          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" app/build.gradle
+          sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" android/app/build.gradle
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ]; then
-            echo "Building permanently signed Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > app/citadel-release.p12
-            KEY_ALIAS=$(keytool -list -keystore app/citadel-release.p12 -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+            echo "USE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > android/app/citadel-release.p12
+            KEY_ALIAS=$(keytool -list -keystore android/app/citadel-release.p12 -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
             if [ -z "$KEY_ALIAS" ]; then
               echo "ERROR: Could not detect PrivateKeyEntry alias inside citadel-release.p12"
               exit 1
             fi
-            cat > app/signing.gradle << EOF
+            cat > android/app/signing.gradle << EOF
           android {
               signingConfigs {
                   release {
@@ -122,45 +111,100 @@ jobs:
               }
           }
           EOF
-            echo "apply from: 'signing.gradle'" >> app/build.gradle
-            ./gradlew assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-universal.apk"
-            rm -f app/citadel-release.p12
+            grep -q "signing.gradle" android/app/build.gradle || echo "apply from: 'signing.gradle'" >> android/app/build.gradle
           else
-            echo "No signing secrets found — building Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            ./gradlew assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-universal.apk"
+            echo "USE_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Generate android-release.json metadata
+      - name: Build Android TV APK (Remote-First)
+        env:
+          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
-          APK_FILE="CitadelTV-android-universal.apk"
-          SHA256=$(sha256sum "$APK_FILE" | awk '{print $1}')
-          SIZE=$(stat -c%s "$APK_FILE")
+          # TV bundle already built in Prepare step; copy TV manifest & sync.
+          cp apps/web/android-native/AndroidManifest.tv.xml apps/web/android/app/src/main/AndroidManifest.xml
+          (cd apps/web && npx cap sync android)
+          if [ "$USE_RELEASE_SIGNING" = "true" ]; then
+            echo "Building signed Android TV Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            (cd apps/web/android && ./gradlew assembleRelease --no-daemon)
+            cp apps/web/android/app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
+          else
+            echo "Building Android TV Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            (cd apps/web/android && ./gradlew assembleDebug --no-daemon)
+            cp apps/web/android/app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
+          fi
+
+      - name: Build Android Mobile APK (Touch-First)
+        env:
+          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          trap 'rm -f apps/web/android/app/citadel-release.p12' EXIT
+          VITE_APP_VARIANT=mobile npm run build --workspace=@normandy/web
+          cp apps/web/android-native/AndroidManifest.mobile.xml apps/web/android/app/src/main/AndroidManifest.xml
+          (cd apps/web && npx cap sync android)
+          if [ "$USE_RELEASE_SIGNING" = "true" ]; then
+            echo "Building signed Android Mobile Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            (cd apps/web/android && ./gradlew assembleRelease --no-daemon)
+            cp apps/web/android/app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-mobile.apk"
+          else
+            echo "Building Android Mobile Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            (cd apps/web/android && ./gradlew assembleDebug --no-daemon)
+            cp apps/web/android/app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-mobile.apk"
+          fi
+
+      - name: Cleanup keystore file
+        if: always()
+        run: rm -f apps/web/android/app/citadel-release.p12
+
+      - name: Generate release metadata JSON files
+        run: |
           BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
           NOTES=$(git log -1 --pretty=%s | tr '"' "'")
-          cat > android-release.json << EOF
+
+          write_meta() {
+            local apk_file="$1"
+            local out_json="$2"
+            local sha256
+            local size
+            sha256=$(sha256sum "$apk_file" | awk '{print $1}')
+            size=$(stat -c%s "$apk_file")
+            cat > "$out_json" << EOF
           {
             "version": "${VERSION_NAME}",
             "buildNumber": ${VERSION_CODE},
-            "fileName": "${APK_FILE}",
-            "url": "https://github.com/${{ github.repository }}/releases/download/latest/${APK_FILE}",
-            "size": ${SIZE},
-            "sha256": "${SHA256}",
+            "fileName": "${apk_file}",
+            "url": "https://github.com/${{ github.repository }}/releases/download/latest/${apk_file}",
+            "size": ${size},
+            "sha256": "${sha256}",
             "builtAt": "${BUILT_AT}",
             "commit": "${SHORT_SHA}",
             "notes": "${NOTES}"
           }
           EOF
-          cat android-release.json
+            cat "$out_json"
+          }
 
-      - name: Upload Android TV APK Artifact
+          write_meta "CitadelTV-android-tv.apk" "android-tv-release.json"
+          write_meta "CitadelTV-android-mobile.apk" "android-mobile-release.json"
+          cp android-mobile-release.json android-release.json
+
+      - name: Upload Android TV & Mobile APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CitadelTV-android-tv-apk
+          name: CitadelTV-android-apks
           path: |
-            CitadelTV-android-universal.apk
+            CitadelTV-android-tv.apk
+            CitadelTV-android-mobile.apk
+            android-tv-release.json
+            android-mobile-release.json
             android-release.json
 
       - name: Update rolling latest GitHub Release
@@ -169,6 +213,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ! gh release view latest >/dev/null 2>&1; then
-            gh release create latest --title "Citadel TV Latest Builds" --notes "Automated rolling builds for Citadel TV Android/TV APK and Windows Rust Desktop App (used by in-app self-updaters)." --latest
+            gh release create latest --title "Citadel TV Latest Builds" --notes "Automated rolling builds for Citadel TV Android TV APK, Android Mobile APK, and Windows Rust Desktop App (used by in-app self-updaters)." --latest
           fi
-          gh release upload latest CitadelTV-android-universal.apk android-release.json --clobber
+          gh release upload latest CitadelTV-android-tv.apk CitadelTV-android-mobile.apk android-tv-release.json android-mobile-release.json android-release.json --clobber

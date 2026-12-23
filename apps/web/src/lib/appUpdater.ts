@@ -1,7 +1,8 @@
 import type { AppUpdatePlatformAsset } from '@normandy/shared';
 import { fetchAppUpdateManifest, getDesktopBridgeInfo, isWorkerUnconfigured } from './api';
+import { isTvPlatform } from './platform';
 
-export type AppPlatform = 'android' | 'windows' | 'web';
+export type AppPlatform = 'android-tv' | 'android' | 'windows' | 'web';
 
 export interface InstalledAppInfo {
   platform: AppPlatform;
@@ -37,6 +38,7 @@ interface AndroidUpdaterPluginInterface {
     versionCode: number;
     packageName: string;
     canRequestPackageInstalls: boolean;
+    isTelevision?: boolean;
   }>;
   openInstallPermissionSettings: () => Promise<{ opened: boolean; alreadyAllowed?: boolean }>;
   downloadAndInstall: (opts: {
@@ -111,7 +113,7 @@ export function isAssetNewer(
   asset: AppUpdatePlatformAsset | null,
 ): boolean {
   if (!asset) return false;
-  if (installed.platform === 'android') {
+  if (installed.platform === 'android' || installed.platform === 'android-tv') {
     if (installed.buildNumber > 0 && asset.buildNumber > 0) {
       return asset.buildNumber > installed.buildNumber;
     }
@@ -130,8 +132,9 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
   if (androidPlugin) {
     try {
       const info = await androidPlugin.getAppInfo();
+      const onTv = isTvPlatform() || Boolean(info.isTelevision);
       return {
-        platform: 'android',
+        platform: onTv ? 'android-tv' : 'android',
         version: info.versionName || '1.0.0',
         buildNumber: Number(info.versionCode) || 0,
         packageName: info.packageName,
@@ -140,7 +143,7 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
       };
     } catch {
       return {
-        platform: 'android',
+        platform: isTvPlatform() ? 'android-tv' : 'android',
         version: 'Unknown',
         buildNumber: 0,
         canSelfUpdate: true,
@@ -200,29 +203,41 @@ async function fetchDirectGitHubManifestFallback(
     };
     const assets = data.assets ?? [];
     const targetFile =
-      platform === 'android'
-        ? 'CitadelTV-android-universal.apk'
-        : 'Citadel-TV-win-x64.exe';
-    const metaFile =
-      platform === 'android' ? 'android-release.json' : 'windows-release.json';
+      platform === 'android-tv'
+        ? 'CitadelTV-android-tv.apk'
+        : platform === 'android'
+          ? 'CitadelTV-android-mobile.apk'
+          : 'Citadel-TV-win-x64.exe';
+    const metaFiles =
+      platform === 'android-tv'
+        ? ['android-tv-release.json', 'android-release.json']
+        : platform === 'android'
+          ? ['android-mobile-release.json', 'android-release.json']
+          : ['windows-release.json'];
 
-    const metaAsset = assets.find((a) => a.name === metaFile);
-    if (metaAsset?.browser_download_url) {
-      const metaRes = await fetch(metaAsset.browser_download_url, {
-        signal: AbortSignal.timeout(6000),
-      }).catch(() => null);
-      if (metaRes?.ok) {
-        const raw = (await metaRes.json()) as AppUpdatePlatformAsset;
-        if (raw?.version && raw?.fileName) {
-          return {
-            latest: raw,
-            releaseUrl: data.html_url || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
-          };
+    for (const metaFile of metaFiles) {
+      const metaAsset = assets.find((a) => a.name === metaFile);
+      if (metaAsset?.browser_download_url) {
+        const metaRes = await fetch(metaAsset.browser_download_url, {
+          signal: AbortSignal.timeout(6000),
+        }).catch(() => null);
+        if (metaRes?.ok) {
+          const raw = (await metaRes.json()) as AppUpdatePlatformAsset;
+          if (raw?.version && raw?.fileName) {
+            return {
+              latest: raw,
+              releaseUrl: data.html_url || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
+            };
+          }
         }
       }
     }
 
-    const binAsset = assets.find((a) => a.name === targetFile);
+    const binAsset =
+      assets.find((a) => a.name === targetFile) ??
+      (platform === 'android' || platform === 'android-tv'
+        ? assets.find((a) => a.name === 'CitadelTV-android-universal.apk')
+        : undefined);
     if (!binAsset) return null;
     return {
       latest: {
@@ -270,24 +285,33 @@ export async function checkForAppUpdate(fresh = false): Promise<AppUpdateCheckRe
   const androidPlugin = getAndroidUpdaterPlugin();
   const tryDirectFallback = async (): Promise<AppUpdateCheckResult | null> => {
     // 1. On Android native, prefer CORS-free native Java fetchJson for exact release metadata
-    if (installed.platform === 'android' && androidPlugin?.fetchJson) {
-      try {
-        const raw = await androidPlugin.fetchJson({
-          url: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/download/latest/android-release.json`,
-        });
-        const asset = parseAssetRecord(raw);
-        if (asset) {
-          return {
-            platform: installed.platform,
-            installed,
-            latest: asset,
-            updateAvailable: isAssetNewer(installed, asset),
-            releaseUrl: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
-            checkedAt: new Date().toISOString(),
-          };
+    if (
+      (installed.platform === 'android' || installed.platform === 'android-tv') &&
+      androidPlugin?.fetchJson
+    ) {
+      const candidateFiles =
+        installed.platform === 'android-tv'
+          ? ['android-tv-release.json', 'android-release.json']
+          : ['android-mobile-release.json', 'android-release.json'];
+      for (const metaFile of candidateFiles) {
+        try {
+          const raw = await androidPlugin.fetchJson({
+            url: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/download/latest/${metaFile}`,
+          });
+          const asset = parseAssetRecord(raw);
+          if (asset) {
+            return {
+              platform: installed.platform,
+              installed,
+              latest: asset,
+              updateAvailable: isAssetNewer(installed, asset),
+              releaseUrl: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/tag/latest`,
+              checkedAt: new Date().toISOString(),
+            };
+          }
+        } catch {
+          // Try next metadata candidate
         }
-      } catch {
-        // Fall through to GitHub REST API fallback below
       }
     }
     const direct = await fetchDirectGitHubManifestFallback(installed.platform);
@@ -322,11 +346,13 @@ export async function checkForAppUpdate(fresh = false): Promise<AppUpdateCheckRe
   try {
     const manifest = await fetchAppUpdateManifest(fresh);
     const latest =
-      installed.platform === 'android'
-        ? manifest.android
-        : installed.platform === 'windows'
-          ? manifest.windows
-          : manifest.windows ?? manifest.android ?? null;
+      installed.platform === 'android-tv'
+        ? manifest.androidTv ?? manifest.android
+        : installed.platform === 'android'
+          ? manifest.android
+          : installed.platform === 'windows'
+            ? manifest.windows
+            : manifest.windows ?? manifest.androidTv ?? manifest.android ?? null;
 
     return {
       platform: installed.platform,

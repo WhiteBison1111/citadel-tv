@@ -68,7 +68,6 @@ import {
 } from '../lib/playerBridge';
 import { extractDialogueWindow, parseVttCues, type VttCue } from '../lib/vttDialogue';
 import { buildCastContactSheet, type CastContactSheetResult } from '../lib/castContactSheet';
-import { prepareCastFaceEmbeddings, scanFrameWithFaceId } from '../lib/faceXRay';
 import {
   cleanTrackLabel,
   getLanguageMeta,
@@ -459,7 +458,9 @@ export const VideoPlayerModal: React.FC = () => {
     const warmCastModels = (list: CastMember[]) => {
       if (list.length === 0) return;
       if (preloadFaceId) {
-        void prepareCastFaceEmbeddings(list, 24).catch(() => {});
+        void import('../lib/faceXRay')
+          .then(({ prepareCastFaceEmbeddings }) => prepareCastFaceEmbeddings(list, 24))
+          .catch(() => {});
       } else if (!castSheetCacheRef.current.has(key)) {
         void buildCastContactSheet(list, 16)
           .then((sheet) => {
@@ -745,6 +746,8 @@ export const VideoPlayerModal: React.FC = () => {
         // Primary path: 100% on-device 128-D face-embedding recognition (fast, deterministic,
         // zero hallucinated cast guesses). Falls back to Vision LLM only for Animation or on click.
         if (useFaceIdEngine && base64 && castList.length > 0) {
+          const { scanFrameWithFaceId } = await import('../lib/faceXRay');
+          if (isStale()) return;
           const faceRes = await scanFrameWithFaceId({
             mediaId: activePlayback.mediaId,
             title: activePlayback.title,

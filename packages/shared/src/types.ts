@@ -1150,5 +1150,6 @@ export interface AppUpdateManifest {
   releaseUrl: string;
   checkedAt: string;
   android: AppUpdatePlatformAsset | null;
+  androidTv?: AppUpdatePlatformAsset | null;
   windows: AppUpdatePlatformAsset | null;
 }

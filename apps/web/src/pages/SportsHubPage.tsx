@@ -1035,7 +1035,7 @@ export const SportsHubPage: React.FC = () => {
     <div className="mx-auto max-w-[1440px] px-4 pb-12 pt-1 space-y-4">
       {/* Top Mode Switcher: Scoreboard vs Live Addons & Channels vs Sports Replays */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap rounded-full border border-white/10 bg-zinc-900/80 p-1">
+        <div data-tv-row="true" className="inline-flex flex-wrap rounded-full border border-white/10 bg-zinc-900/80 p-1">
           <button
             data-focusable="true"
             onClick={() => switchViewMode('scoreboard')}

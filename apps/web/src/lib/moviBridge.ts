@@ -1,9 +1,9 @@
-import {
+import type {
+  AudioTrack,
   MoviPlayer,
-  type AudioTrack,
-  type PlayerState,
-  type SubtitleCue,
-  type SubtitleTrack,
+  PlayerState,
+  SubtitleCue,
+  SubtitleTrack,
 } from 'movi-player/player';
 
 export interface MoviTrackSummary {
@@ -162,7 +162,9 @@ export async function mountMoviPlayer(
   const myGen = activeMoviGeneration;
 
   try {
-    const player = new MoviPlayer({
+    const { MoviPlayer: MoviPlayerCtor } = await import('movi-player/player');
+    if (myGen !== activeMoviGeneration) return false;
+    const player = new MoviPlayerCtor({
       source: { type: 'url', url },
       renderer: 'canvas',
       decoder: 'auto',

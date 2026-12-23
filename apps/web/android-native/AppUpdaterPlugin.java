@@ -1,9 +1,11 @@
 package com.normandytv.app;
 
+import android.app.UiModeManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -47,12 +49,21 @@ public class AppUpdaterPlugin extends Plugin {
             String versionName = info.versionName != null ? info.versionName : "1.0.0";
             boolean canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
                 || pm.canRequestPackageInstalls();
+            boolean isTelevision = false;
+            try {
+                UiModeManager uiModeManager =
+                    (UiModeManager) ctx.getSystemService(Context.UI_MODE_SERVICE);
+                isTelevision = uiModeManager != null
+                    && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+            } catch (Exception ignored) {
+            }
 
             JSObject ret = new JSObject();
             ret.put("versionName", versionName);
             ret.put("versionCode", versionCode);
             ret.put("packageName", pkg);
             ret.put("canRequestPackageInstalls", canInstall);
+            ret.put("isTelevision", isTelevision);
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Failed to read app info: " + e.getMessage());

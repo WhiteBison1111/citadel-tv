@@ -298,8 +298,10 @@ export const SettingsPage: React.FC = () => {
   };
   const [apkQrDataUrl, setApkQrDataUrl] = useState<string>('');
 
-  const LATEST_APK_URL =
-    'https://github.com/WhiteBison1111/citadel-tv/releases/download/latest/CitadelTV-android-universal.apk';
+  const LATEST_TV_APK_URL =
+    'https://github.com/WhiteBison1111/citadel-tv/releases/download/latest/CitadelTV-android-tv.apk';
+  const LATEST_MOBILE_APK_URL =
+    'https://github.com/WhiteBison1111/citadel-tv/releases/download/latest/CitadelTV-android-mobile.apk';
 
   useEffect(() => {
     return onSupabaseConfigChange(() => {
@@ -313,7 +315,7 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     if (section !== 'about') return;
     let cancelled = false;
-    void QRCode.toDataURL(LATEST_APK_URL, {
+    void QRCode.toDataURL(LATEST_TV_APK_URL, {
       width: 180,
       margin: 2,
       errorCorrectionLevel: 'M',
@@ -1253,7 +1255,7 @@ export const SettingsPage: React.FC = () => {
 
   return (
     <div className="flex w-full flex-col gap-5 px-4 pb-16 pt-2 md:flex-row md:px-5 lg:gap-6 lg:px-6">
-      <aside className="tv-panel h-fit w-full shrink-0 rounded-3xl p-2.5 md:sticky md:top-16 md:max-h-[calc(100vh-5rem)] md:w-56 md:self-start md:overflow-y-auto md:p-3">
+      <aside data-tv-col="true" className="tv-panel h-fit w-full shrink-0 rounded-3xl p-2.5 md:sticky md:top-16 md:max-h-[calc(100vh-5rem)] md:w-56 md:self-start md:overflow-y-auto md:p-3">
         <div className="flex gap-1 overflow-x-auto pb-1 md:flex-col md:overflow-x-visible md:pb-0">
           {navItems.map((item) => (
             <button
@@ -5338,9 +5340,11 @@ export const SettingsPage: React.FC = () => {
                     <span className="font-medium text-zinc-200">
                       {installedAppInfo?.platform === 'windows'
                         ? 'Windows Desktop (Rust + MPV)'
-                        : installedAppInfo?.platform === 'android'
-                          ? 'Android / Android TV'
-                          : 'Web / Safari PWA'}
+                        : installedAppInfo?.platform === 'android-tv'
+                          ? 'Android TV Edition (Remote-First)'
+                          : installedAppInfo?.platform === 'android'
+                            ? 'Android Mobile Edition (Touch-First)'
+                            : 'Web / Safari PWA'}
                     </span>
                   </div>
                   <div className="mt-0.5 text-zinc-400">
@@ -5516,7 +5520,8 @@ export const SettingsPage: React.FC = () => {
                       </a>
                     )}
 
-                    {installedAppInfo?.platform === 'android' &&
+                    {(installedAppInfo?.platform === 'android' ||
+                      installedAppInfo?.platform === 'android-tv') &&
                       (updateNeedsPerm || installedAppInfo.canRequestPackageInstalls === false) && (
                         <button
                           type="button"
@@ -5560,13 +5565,22 @@ export const SettingsPage: React.FC = () => {
                   </div>
                   <div className="flex flex-wrap gap-2 pt-1">
                     <a
-                      href={LATEST_APK_URL}
+                      href={LATEST_TV_APK_URL}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 font-bold text-black hover:bg-zinc-200"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      <span>Download Android APK</span>
+                      <span>Download Android TV APK</span>
+                    </a>
+                    <a
+                      href={LATEST_MOBILE_APK_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-4 py-1.5 font-semibold text-white hover:bg-white/20"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download Mobile APK</span>
                     </a>
                     <button
                       type="button"
@@ -5581,8 +5595,8 @@ export const SettingsPage: React.FC = () => {
                 </div>
                 {apkQrDataUrl && (
                   <div className="flex flex-col items-center gap-1.5 rounded-2xl bg-white p-2.5 text-center shadow-lg">
-                    <img src={apkQrDataUrl} alt="Download Android APK QR Code" className="h-28 w-28" />
-                    <span className="text-[10px] font-bold text-zinc-900">Scan to get APK</span>
+                    <img src={apkQrDataUrl} alt="Download Android TV APK QR Code" className="h-28 w-28" />
+                    <span className="text-[10px] font-bold text-zinc-900">Scan for TV APK</span>
                   </div>
                 )}
               </div>

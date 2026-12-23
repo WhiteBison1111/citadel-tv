@@ -1,5 +1,8 @@
 package com.normandytv.app;
 
+import android.app.UiModeManager;
+import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
@@ -17,6 +20,17 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private long lastBackPressMs = 0L;
 
+    private boolean isTelevision() {
+        try {
+            UiModeManager uiModeManager =
+                (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+            return uiModeManager != null
+                && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ExoPlayerPlugin.class);
@@ -24,6 +38,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalSetupServerPlugin.class);
         super.onCreate(savedInstanceState);
 
+        final boolean onTv = isTelevision();
         int bgColor = Color.parseColor("#09090b");
         Window window = getWindow();
         if (window != null) {
@@ -49,6 +64,12 @@ public class MainActivity extends BridgeActivity {
             WebView webView = getBridge().getWebView();
             if (webView != null) {
                 webView.setBackgroundColor(bgColor);
+                webView.setFocusable(true);
+                webView.setFocusableInTouchMode(true);
+                webView.requestFocus();
+                if (onTv) {
+                    webView.evaluateJavascript("window.__CITADEL_IS_TV__=true;", null);
+                }
             }
         }
 

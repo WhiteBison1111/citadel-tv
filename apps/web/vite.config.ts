@@ -17,6 +17,7 @@ export default defineConfig({
           'vendor-hls': ['hls.js'],
           'vendor-supabase': ['@supabase/supabase-js'],
           'vendor-icons': ['lucide-react'],
+          'vendor-qr': ['qrcode', 'jsqr'],
         },
       },
     },

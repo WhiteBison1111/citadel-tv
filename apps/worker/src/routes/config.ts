@@ -89,16 +89,17 @@ configRoutes.get('/app-update', async (c) => {
   }
 
   const fresh = c.req.query('fresh') === '1';
-  const cacheKey = `app_update:v1:${repo}`;
+  const cacheKey = `app_update:v2:${repo}`;
   if (!fresh) {
     const cached = await getCachedJson<AppUpdateManifest>(c.env, cacheKey);
-    if (cached && (cached.android || cached.windows)) {
+    if (cached && (cached.android || cached.androidTv || cached.windows)) {
       return c.json(cached);
     }
   }
 
-  const [android, windows] = await Promise.all([
+  const [android, androidTv, windows] = await Promise.all([
     fetchReleaseMetadata(repo, 'android-release.json'),
+    fetchReleaseMetadata(repo, 'android-tv-release.json'),
     fetchReleaseMetadata(repo, 'windows-release.json'),
   ]);
 
@@ -107,10 +108,11 @@ configRoutes.get('/app-update', async (c) => {
     releaseUrl: `https://github.com/${repo}/releases/tag/latest`,
     checkedAt: new Date().toISOString(),
     android,
+    androidTv,
     windows,
   };
 
-  if (android || windows) {
+  if (android || androidTv || windows) {
     await setCachedJson(c.env, cacheKey, manifest, 300);
   }
 
