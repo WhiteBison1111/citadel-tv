@@ -21,6 +21,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ExoPlayerPlugin.class);
         registerPlugin(AppUpdaterPlugin.class);
+        registerPlugin(LocalSetupServerPlugin.class);
         super.onCreate(savedInstanceState);
 
         int bgColor = Color.parseColor("#09090b");
