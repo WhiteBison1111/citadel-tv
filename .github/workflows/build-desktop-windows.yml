@@ -1,0 +1,83 @@
+name: Build Windows Desktop App
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop-rust/**'
+      - 'apps/web/public/icons/**'
+      - '.github/workflows/build-desktop-windows.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Citadel TV Windows Desktop (Release)
+        working-directory: desktop-rust
+        shell: pwsh
+        env:
+          CITADEL_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          cargo build --release
+          if (-not (Test-Path "target/release/citadel-tv.exe")) {
+            throw "Build output target/release/citadel-tv.exe not found"
+          }
+          Copy-Item "target/release/citadel-tv.exe" "../Citadel-TV-win-x64.exe" -Force
+
+      - name: Generate windows-release.json metadata
+        shell: pwsh
+        run: |
+          $exe = "Citadel-TV-win-x64.exe"
+          $toml = Get-Content "desktop-rust/Cargo.toml" -Raw
+          if ($toml -match 'version\s*=\s*"([^"]+)"') { $ver = $Matches[1] } else { $ver = "2.1.0" }
+          $buildNum = [int]"${{ github.run_number }}"
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
+          $size = (Get-Item -LiteralPath $exe).Length
+          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $notes = (git log -1 --pretty=%s) -replace '"', "'"
+
+          $meta = [ordered]@{
+            version     = $ver
+            buildNumber = $buildNum
+            fileName    = $exe
+            url         = "https://github.com/${{ github.repository }}/releases/download/latest/$exe"
+            size        = $size
+            sha256      = $hash
+            builtAt     = $builtAt
+            commit      = $shortSha
+            notes       = $notes
+          }
+          $json = $meta | ConvertTo-Json -Depth 3
+          Set-Content -Path "windows-release.json" -Value $json -Encoding UTF8
+          Write-Host $json
+
+      - name: Upload Windows Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CitadelTV-windows-desktop
+          path: |
+            Citadel-TV-win-x64.exe
+            windows-release.json
+
+      - name: Update rolling latest GitHub Release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view latest 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create latest --title "Citadel TV Latest Builds" --notes "Automated rolling builds for Citadel TV Android/TV APK and Windows Rust Desktop App (used by in-app self-updaters)." --latest
+          }
+          gh release upload latest Citadel-TV-win-x64.exe windows-release.json --clobber

@@ -7,8 +7,16 @@ import { ProfilePickerModal } from './components/ProfilePickerModal';
 import { SeasonalBackdrop } from './components/SeasonalBackdrop';
 import { isNativeAndroidTv } from './lib/playerBridge';
 import { autoDetectTransmuxServer, fetchAddonManifest, isEmbeddedMpvShell } from './lib/api';
+import {
+  canCheckNativeUpdatesOnStartup,
+  checkForAppUpdate,
+  installAppUpdate,
+  openAndroidInstallPermission,
+  type AppUpdateCheckResult,
+  type UpdateProgressState,
+} from './lib/appUpdater';
 import { supabase } from './lib/supabase';
-import { KeyRound, Loader2, X } from 'lucide-react';
+import { Download, KeyRound, Loader2, ShieldCheck, X } from 'lucide-react';
 
 const LiveTvPage = lazy(() => import('./pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
 const SportsHubPage = lazy(() => import('./pages/SportsHubPage').then((m) => ({ default: m.SportsHubPage })));
@@ -53,6 +61,12 @@ export const App: React.FC = () => {
     byok,
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
+  const [startupUpdate, setStartupUpdate] = useState<AppUpdateCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressState | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateNeedsPerm, setUpdateNeedsPerm] = useState(false);
   const [vaultBannerHiddenForever, setVaultBannerHiddenForever] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('citadel:hide-vault-unlock-pill') === '1';
@@ -121,6 +135,28 @@ export const App: React.FC = () => {
     if (isNativeAndroidTv()) return;
     if (useAppStore.getState().byok.transmuxServerUrl?.trim()) return;
     void autoDetectTransmuxServer();
+  }, []);
+
+  // Silent startup check for native Windows Desktop & Android / Android TV app updates
+  useEffect(() => {
+    if (!canCheckNativeUpdatesOnStartup()) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate(false).then((res) => {
+        if (cancelled || !res.updateAvailable || !res.latest) return;
+        const key = `${res.latest.version}-${res.latest.buildNumber}`;
+        try {
+          if (window.localStorage.getItem('citadel:dismissed-update') === key) return;
+        } catch {
+          // ignore storage errors
+        }
+        setStartupUpdate(res);
+      });
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   // Automatic Stremio / Nuvio addon manifest updater (startup + every 6 hours)
@@ -286,6 +322,132 @@ export const App: React.FC = () => {
 
       {/* Existing Profile Selection Modal on Interactive Sign-In */}
       <ProfilePickerModal />
+
+      {/* In-App Update Available Banner (Android / Android TV & Windows Rust Desktop) */}
+      {startupUpdate?.updateAvailable &&
+        startupUpdate.latest &&
+        !updateBannerDismissed &&
+        !activePlayback &&
+        activeTab !== 'settings' && (
+          <div className="tv-glass fixed bottom-20 right-4 z-40 w-[min(360px,calc(100vw-2rem))] rounded-2xl border border-emerald-400/35 p-3.5 text-xs shadow-2xl md:bottom-5 md:right-6">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Download className="h-4 w-4 shrink-0 text-emerald-300" />
+                <div>
+                  <div className="font-bold text-white">
+                    Update Available · v{startupUpdate.latest.version}
+                  </div>
+                  <div className="text-[11px] text-zinc-300">
+                    {startupUpdate.platform === 'windows'
+                      ? 'Citadel TV Windows Desktop'
+                      : 'Citadel TV Android / TV'}{' '}
+                    (build {startupUpdate.latest.buildNumber})
+                  </div>
+                </div>
+              </div>
+              {!updateInstalling && (
+                <button
+                  type="button"
+                  aria-label="Dismiss update banner"
+                  onClick={() => {
+                    setUpdateBannerDismissed(true);
+                    if (startupUpdate.latest) {
+                      try {
+                        window.localStorage.setItem(
+                          'citadel:dismissed-update',
+                          `${startupUpdate.latest.version}-${startupUpdate.latest.buildNumber}`,
+                        );
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }
+                  }}
+                  className="rounded-full bg-white/10 p-1 text-zinc-300 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {updateProgress && (
+              <div className="mt-2.5 space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-zinc-200">
+                  <span>{updateProgress.message || updateProgress.stage}</span>
+                  <span>{updateProgress.percent}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full bg-emerald-400 transition-all"
+                    style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {updateError && (
+              <div className="mt-2 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200">
+                {updateError}
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {updateNeedsPerm ? (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    setUpdateNeedsPerm(false);
+                    setUpdateError(null);
+                    void openAndroidInstallPermission();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-3.5 py-1.5 font-bold text-black hover:bg-amber-300"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>Allow App Installs</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  disabled={updateInstalling}
+                  onClick={() => {
+                    const asset = startupUpdate.latest;
+                    if (!asset) return;
+                    setUpdateInstalling(true);
+                    setUpdateError(null);
+                    setUpdateNeedsPerm(false);
+                    void installAppUpdate(asset, (p) => setUpdateProgress(p)).then((res) => {
+                      if (!res.ok) {
+                        setUpdateInstalling(false);
+                        setUpdateProgress(null);
+                        setUpdateNeedsPerm(Boolean(res.needsPermission));
+                        setUpdateError(res.error || 'Update failed');
+                      }
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-3.5 py-1.5 font-bold text-black hover:bg-emerald-300 disabled:opacity-60"
+                >
+                  {updateInstalling ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>{updateInstalling ? 'Updating...' : 'Update Now'}</span>
+                </button>
+              )}
+              {!updateInstalling && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setUpdateBannerDismissed(true)}
+                  className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 font-medium text-zinc-200 hover:bg-white/15"
+                >
+                  Later
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
       {/* Encrypted API Key Vault Unlock Pill */}
       {cloudUserId &&

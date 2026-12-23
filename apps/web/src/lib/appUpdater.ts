@@ -1,0 +1,332 @@
+import type { AppUpdatePlatformAsset } from '@normandy/shared';
+import { fetchAppUpdateManifest, getDesktopBridgeInfo } from './api';
+
+export type AppPlatform = 'android' | 'windows' | 'web';
+
+export interface InstalledAppInfo {
+  platform: AppPlatform;
+  version: string;
+  buildNumber: number;
+  packageName?: string;
+  exePath?: string;
+  canSelfUpdate: boolean;
+  canRequestPackageInstalls?: boolean;
+}
+
+export interface UpdateProgressState {
+  stage: 'downloading' | 'verifying' | 'installing' | 'restarting';
+  percent: number;
+  message?: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
+}
+
+export interface AppUpdateCheckResult {
+  platform: AppPlatform;
+  installed: InstalledAppInfo;
+  latest: AppUpdatePlatformAsset | null;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  checkedAt: string;
+  error?: string;
+}
+
+interface AndroidUpdaterPluginInterface {
+  getAppInfo: () => Promise<{
+    versionName: string;
+    versionCode: number;
+    packageName: string;
+    canRequestPackageInstalls: boolean;
+  }>;
+  openInstallPermissionSettings: () => Promise<{ opened: boolean; alreadyAllowed?: boolean }>;
+  downloadAndInstall: (opts: {
+    url: string;
+    fileName?: string;
+    expectedSha256?: string;
+  }) => Promise<{
+    ok: boolean;
+    needsPermission?: boolean;
+    message?: string;
+    filePath?: string;
+  }>;
+  addListener?: (
+    eventName: 'downloadProgress',
+    cb: (data: {
+      stage?: string;
+      percent?: number;
+      downloadedBytes?: number;
+      totalBytes?: number;
+    }) => void,
+  ) => Promise<{ remove: () => Promise<void> }>;
+}
+
+function getAndroidUpdaterPlugin(): AndroidUpdaterPluginInterface | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as Window & {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        getPlatform?: () => string;
+        Plugins?: { AppUpdaterPlugin?: AndroidUpdaterPluginInterface };
+      };
+    }
+  ).Capacitor;
+  const plugin = cap?.Plugins?.AppUpdaterPlugin;
+  if (!plugin) return null;
+  if (cap?.getPlatform && cap.getPlatform() !== 'android') return null;
+  return plugin;
+}
+
+export function canCheckNativeUpdatesOnStartup(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (getAndroidUpdaterPlugin()) return true;
+  if (getDesktopBridgeInfo()?.updater) return true;
+  return false;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const parse = (v: string) =>
+    v
+      .replace(/^v/i, '')
+      .split('.')
+      .map((part) => {
+        const num = parseInt(part.replace(/[^0-9]/g, ''), 10);
+        return Number.isFinite(num) ? num : 0;
+      });
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+export function isAssetNewer(
+  installed: InstalledAppInfo,
+  asset: AppUpdatePlatformAsset | null,
+): boolean {
+  if (!asset) return false;
+  if (installed.platform === 'android') {
+    if (installed.buildNumber > 0 && asset.buildNumber > 0) {
+      return asset.buildNumber > installed.buildNumber;
+    }
+    return compareSemver(asset.version, installed.version) > 0;
+  }
+  if (installed.platform === 'windows') {
+    const cmp = compareSemver(asset.version, installed.version);
+    if (cmp !== 0) return cmp > 0;
+    return asset.buildNumber > installed.buildNumber;
+  }
+  return false;
+}
+
+export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
+  const androidPlugin = getAndroidUpdaterPlugin();
+  if (androidPlugin) {
+    try {
+      const info = await androidPlugin.getAppInfo();
+      return {
+        platform: 'android',
+        version: info.versionName || '1.0.0',
+        buildNumber: Number(info.versionCode) || 0,
+        packageName: info.packageName,
+        canSelfUpdate: true,
+        canRequestPackageInstalls: Boolean(info.canRequestPackageInstalls),
+      };
+    } catch {
+      return {
+        platform: 'android',
+        version: 'Unknown',
+        buildNumber: 0,
+        canSelfUpdate: true,
+      };
+    }
+  }
+
+  const desktop = getDesktopBridgeInfo();
+  if (desktop) {
+    if (desktop.updater) {
+      try {
+        const info = await desktop.updater.getInfo();
+        return {
+          platform: 'windows',
+          version: info.version || desktop.version || '2.0.0',
+          buildNumber: Number(info.buildNumber) || 0,
+          exePath: info.exePath,
+          canSelfUpdate: Boolean(info.canSelfUpdate),
+        };
+      } catch {
+        // Fall back to static bridge properties below.
+      }
+    }
+    return {
+      platform: 'windows',
+      version: desktop.version || '2.0.0',
+      buildNumber: Number(desktop.buildNumber) || 0,
+      canSelfUpdate: Boolean(desktop.updater),
+    };
+  }
+
+  return {
+    platform: 'web',
+    version: 'Web',
+    buildNumber: 0,
+    canSelfUpdate: false,
+  };
+}
+
+export async function checkForAppUpdate(fresh = false): Promise<AppUpdateCheckResult> {
+  const installed = await getInstalledAppInfo();
+  try {
+    const manifest = await fetchAppUpdateManifest(fresh);
+    const latest =
+      installed.platform === 'android'
+        ? manifest.android
+        : installed.platform === 'windows'
+          ? manifest.windows
+          : manifest.windows ?? manifest.android ?? null;
+
+    return {
+      platform: installed.platform,
+      installed,
+      latest,
+      updateAvailable: isAssetNewer(installed, latest),
+      releaseUrl: manifest.releaseUrl,
+      checkedAt: manifest.checkedAt,
+    };
+  } catch (err) {
+    return {
+      platform: installed.platform,
+      installed,
+      latest: null,
+      updateAvailable: false,
+      releaseUrl: 'https://github.com/WhiteBison1111/citadel-tv/releases/tag/latest',
+      checkedAt: new Date().toISOString(),
+      error: err instanceof Error ? err.message : 'Unable to check for updates',
+    };
+  }
+}
+
+export async function openAndroidInstallPermission(): Promise<boolean> {
+  const plugin = getAndroidUpdaterPlugin();
+  if (!plugin) return false;
+  try {
+    const res = await plugin.openInstallPermissionSettings();
+    return Boolean(res.opened || res.alreadyAllowed);
+  } catch {
+    return false;
+  }
+}
+
+export async function installAppUpdate(
+  asset: AppUpdatePlatformAsset,
+  onProgress?: (state: UpdateProgressState) => void,
+): Promise<{ ok: boolean; needsPermission?: boolean; error?: string }> {
+  const androidPlugin = getAndroidUpdaterPlugin();
+  if (androidPlugin) {
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    try {
+      if (androidPlugin.addListener && onProgress) {
+        listenerHandle = await androidPlugin.addListener('downloadProgress', (data) => {
+          const stage =
+            data.stage === 'installing' ? 'installing' : 'downloading';
+          onProgress({
+            stage,
+            percent: Math.max(0, Math.min(100, Math.round(data.percent ?? 0))),
+            downloadedBytes: data.downloadedBytes,
+            totalBytes: data.totalBytes,
+            message:
+              stage === 'installing'
+                ? 'Opening Android installer...'
+                : `Downloading update... ${Math.round(data.percent ?? 0)}%`,
+          });
+        });
+      }
+      onProgress?.({
+        stage: 'downloading',
+        percent: 2,
+        message: 'Starting APK download...',
+      });
+      const res = await androidPlugin.downloadAndInstall({
+        url: asset.url,
+        fileName: asset.fileName,
+        expectedSha256: asset.sha256,
+      });
+      if (res.needsPermission) {
+        return {
+          ok: false,
+          needsPermission: true,
+          error:
+            res.message ||
+            "Enable 'Install unknown apps' for Citadel TV, then tap Update again.",
+        };
+      }
+      if (!res.ok) {
+        return { ok: false, error: res.message || 'Android update failed' };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Android update failed',
+      };
+    } finally {
+      if (listenerHandle) {
+        await listenerHandle.remove().catch(() => {});
+      }
+    }
+  }
+
+  const desktop = getDesktopBridgeInfo();
+  if (desktop?.updater) {
+    const win = window as Window & {
+      __CITADEL_UPDATE_EVENT__?: (evt: {
+        stage?: string;
+        percent?: number;
+        message?: string;
+      }) => void;
+    };
+    const prevHandler = win.__CITADEL_UPDATE_EVENT__;
+    win.__CITADEL_UPDATE_EVENT__ = (evt) => {
+      if (!onProgress || !evt) return;
+      const stage =
+        evt.stage === 'verifying'
+          ? 'verifying'
+          : evt.stage === 'restarting'
+            ? 'restarting'
+            : 'downloading';
+      onProgress({
+        stage,
+        percent: Math.max(0, Math.min(100, Math.round(evt.percent ?? 0))),
+        message: evt.message,
+      });
+    };
+    try {
+      const res = await desktop.updater.install({
+        url: asset.url,
+        fileName: asset.fileName,
+        sha256: asset.sha256,
+      });
+      if (!res.ok) {
+        return { ok: false, error: res.error || 'Windows update failed' };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Windows update failed',
+      };
+    } finally {
+      win.__CITADEL_UPDATE_EVENT__ = prevHandler;
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'This build does not support in-app updating yet. Install the latest release once to enable it.',
+  };
+}

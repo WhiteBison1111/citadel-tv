@@ -9,6 +9,7 @@ export interface WorkerEnv {
   GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
   PUBLIC_FALLBACK_M3U_URLS?: string;
+  GITHUB_UPDATE_REPO?: string;
 }
 
 export async function getCachedJson<T>(env: WorkerEnv, key: string): Promise<T | null> {

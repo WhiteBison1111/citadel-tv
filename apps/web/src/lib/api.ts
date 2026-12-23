@@ -3,6 +3,7 @@ import {
   normalizeManifestUrl,
   optimizeTitle,
   type ActorProfile,
+  type AppUpdateManifest,
   type ByokBackendConfig,
   type CastMember,
   type DebridConfig,
@@ -129,10 +130,25 @@ export interface DesktopBridgeInfo {
   embeddedMpv?: boolean;
   transmuxUrl?: string;
   version?: string;
+  buildNumber?: number;
   platform?: string;
   window?: {
     toggleFullscreen: () => Promise<{ fullscreen: boolean }>;
     isFullscreen: () => Promise<boolean>;
+  };
+  updater?: {
+    getInfo: () => Promise<{
+      version: string;
+      buildNumber: number;
+      platform: string;
+      exePath?: string;
+      canSelfUpdate: boolean;
+    }>;
+    install: (opts: {
+      url: string;
+      fileName?: string;
+      sha256?: string;
+    }) => Promise<{ ok: boolean; error?: string }>;
   };
   mpv?: DesktopMpvBridge;
 }
@@ -1899,5 +1915,13 @@ export async function searchTasteSeeds(
     `/api/recommendations/search-seeds?q=${encodeURIComponent(clean)}&kids=${kids ? '1' : '0'}`,
     undefined,
     { timeoutMs: 8000 },
+  );
+}
+
+export async function fetchAppUpdateManifest(fresh = false): Promise<AppUpdateManifest> {
+  return getJson<AppUpdateManifest>(
+    `/api/config/app-update${fresh ? '?fresh=1' : ''}`,
+    undefined,
+    { timeoutMs: 10000 },
   );
 }

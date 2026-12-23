@@ -9,6 +9,9 @@ on:
       - 'packages/shared/**'
       - '.github/workflows/build-android-apk.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -50,8 +53,11 @@ jobs:
             npx cap add android
             mkdir -p android/app/src/main/res/drawable
             mkdir -p android/app/src/main/res/values
+            mkdir -p android/app/src/main/res/xml
             cp android-native/ExoPlayerPlugin.java android/app/src/main/java/com/normandytv/app/
+            cp android-native/AppUpdaterPlugin.java android/app/src/main/java/com/normandytv/app/
             cp android-native/MainActivity.java android/app/src/main/java/com/normandytv/app/
+            cp android-native/file_paths.xml android/app/src/main/res/xml/file_paths.xml
             rm -f android/app/src/main/res/drawable/tv_banner.xml
             cp android-native/tv_banner.png android/app/src/main/res/drawable/tv_banner.png
             cp android-native/AndroidManifest.tv.xml android/app/src/main/AndroidManifest.xml
@@ -72,14 +78,94 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Build Debug APK
+      - name: Version & Build APK (signed release if secrets configured, else debug)
         working-directory: apps/web/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+          VERSION_NAME="2.1.${{ github.run_number }}"
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" app/build.gradle
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ]; then
+            echo "Building permanently signed Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > app/citadel-release.p12
+            KEY_ALIAS=$(keytool -list -keystore app/citadel-release.p12 -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+            if [ -z "$KEY_ALIAS" ]; then
+              echo "ERROR: Could not detect PrivateKeyEntry alias inside citadel-release.p12"
+              exit 1
+            fi
+            cat > app/signing.gradle << EOF
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file("citadel-release.p12")
+                      storeType "PKCS12"
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASS")
+                      keyAlias "${KEY_ALIAS}"
+                      keyPassword System.getenv("ANDROID_KEY_PASS") ?: System.getenv("ANDROID_KEYSTORE_PASS")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          EOF
+            echo "apply from: 'signing.gradle'" >> app/build.gradle
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-universal.apk"
+            rm -f app/citadel-release.p12
+          else
+            echo "No signing secrets found — building Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-universal.apk"
+          fi
+
+      - name: Generate android-release.json metadata
+        run: |
+          APK_FILE="CitadelTV-android-universal.apk"
+          SHA256=$(sha256sum "$APK_FILE" | awk '{print $1}')
+          SIZE=$(stat -c%s "$APK_FILE")
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          NOTES=$(git log -1 --pretty=%s | tr '"' "'")
+          cat > android-release.json << EOF
+          {
+            "version": "${VERSION_NAME}",
+            "buildNumber": ${VERSION_CODE},
+            "fileName": "${APK_FILE}",
+            "url": "https://github.com/${{ github.repository }}/releases/download/latest/${APK_FILE}",
+            "size": ${SIZE},
+            "sha256": "${SHA256}",
+            "builtAt": "${BUILT_AT}",
+            "commit": "${SHORT_SHA}",
+            "notes": "${NOTES}"
+          }
+          EOF
+          cat android-release.json
 
       - name: Upload Android TV APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: CitadelTV-android-tv-apk
-          path: apps/web/android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            CitadelTV-android-universal.apk
+            android-release.json
+
+      - name: Update rolling latest GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "Citadel TV Latest Builds" --notes "Automated rolling builds for Citadel TV Android/TV APK and Windows Rust Desktop App (used by in-app self-updaters)." --latest
+          fi
+          gh release upload latest CitadelTV-android-universal.apk android-release.json --clobber

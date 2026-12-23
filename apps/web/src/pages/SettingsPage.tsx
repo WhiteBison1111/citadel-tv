@@ -77,6 +77,15 @@ import {
   testWorkerHealth,
   verifyDebridKey,
 } from '../lib/api';
+import {
+  checkForAppUpdate,
+  getInstalledAppInfo,
+  installAppUpdate,
+  openAndroidInstallPermission,
+  type AppUpdateCheckResult,
+  type InstalledAppInfo,
+  type UpdateProgressState,
+} from '../lib/appUpdater';
 import { getDeviceLocale } from '../lib/playerBridge';
 import {
   findInstalledSportsPreset,
@@ -225,6 +234,26 @@ export const SettingsPage: React.FC = () => {
   const [vaultBusy, setVaultBusy] = useState(false);
   const [vaultStatusMsg, setVaultStatusMsg] = useState<string | null>(null);
   const [vaultStatusIsError, setVaultStatusIsError] = useState(false);
+
+  // In-app Updater state (About tab)
+  const [installedAppInfo, setInstalledAppInfo] = useState<InstalledAppInfo | null>(null);
+  const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressState | null>(null);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
+  const [updateNeedsPerm, setUpdateNeedsPerm] = useState(false);
+
+  useEffect(() => {
+    if (section !== 'about') return;
+    let cancelled = false;
+    void getInstalledAppInfo().then((info) => {
+      if (!cancelled) setInstalledAppInfo(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [section]);
 
   // Catalog Manager form
   const [newCatName, setNewCatName] = useState('');
@@ -4743,6 +4772,214 @@ export const SettingsPage: React.FC = () => {
               <div>Frontend: React + Tailwind CSS + HLS.js / Native Safari HLS + Capacitor 6</div>
               <div>Native TV Player: AndroidX Media3 ExoPlayer (4K HDR / HEVC / MKV)</div>
               <div>Backend: Cloudflare Workers + D1 + KV + Supabase Cross-Device Sync</div>
+            </div>
+
+            {/* In-App Updates (Windows Desktop & Android / Android TV) */}
+            <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-white">App Updates</div>
+                  <div className="mt-0.5 text-zinc-400">
+                    Platform:{' '}
+                    <span className="font-medium text-zinc-200">
+                      {installedAppInfo?.platform === 'windows'
+                        ? 'Windows Desktop (Rust + MPV)'
+                        : installedAppInfo?.platform === 'android'
+                          ? 'Android / Android TV'
+                          : 'Web / Safari PWA'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-zinc-400">
+                    Installed:{' '}
+                    <span className="font-mono text-zinc-200">
+                      {installedAppInfo
+                        ? installedAppInfo.platform === 'web'
+                          ? 'Web (auto-updated)'
+                          : `v${installedAppInfo.version}${installedAppInfo.buildNumber > 0 ? ` (build ${installedAppInfo.buildNumber})` : ''}`
+                        : 'Checking...'}
+                    </span>
+                    {updateCheckResult?.latest && (
+                      <>
+                        {' · '}Latest:{' '}
+                        <span className="font-mono text-emerald-300">
+                          v{updateCheckResult.latest.version} (build{' '}
+                          {updateCheckResult.latest.buildNumber})
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {installedAppInfo?.platform === 'web' ? (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => {
+                        setUpdateStatusMsg('Clearing cached shell and reloading...');
+                        const reload = () => window.location.reload();
+                        if ('caches' in window) {
+                          void caches
+                            .keys()
+                            .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+                            .finally(reload);
+                        } else {
+                          reload();
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 font-bold text-black hover:bg-zinc-200"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Refresh Web App</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={checkingUpdates || installingUpdate}
+                      onClick={() => {
+                        setCheckingUpdates(true);
+                        setUpdateStatusMsg(null);
+                        setUpdateNeedsPerm(false);
+                        void checkForAppUpdate(true)
+                          .then((res) => {
+                            setUpdateCheckResult(res);
+                            setInstalledAppInfo(res.installed);
+                            if (res.error) {
+                              setUpdateStatusMsg(`Update check failed: ${res.error}`);
+                            } else if (!res.latest) {
+                              setUpdateStatusMsg('No published release found for this platform yet.');
+                            } else if (res.updateAvailable) {
+                              setUpdateStatusMsg(
+                                `New version v${res.latest.version} (build ${res.latest.buildNumber}) is ready to install.`,
+                              );
+                            } else {
+                              setUpdateStatusMsg("You're up to date!");
+                            }
+                          })
+                          .finally(() => setCheckingUpdates(false));
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 font-bold text-black hover:bg-zinc-200 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                      <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {installedAppInfo?.platform === 'web' && (
+                <p className="text-[11px] text-zinc-400">
+                  The Web &amp; iOS Safari PWA updates automatically whenever you open or refresh
+                  the site. Use the button above to force-clear cached files.
+                </p>
+              )}
+
+              {updateCheckResult?.latest && installedAppInfo?.platform !== 'web' && (
+                <div className="rounded-xl border border-white/10 bg-black/35 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-300">
+                    <span className="font-semibold text-white">
+                      {updateCheckResult.latest.fileName}
+                      {updateCheckResult.latest.commit
+                        ? ` · ${updateCheckResult.latest.commit}`
+                        : ''}
+                    </span>
+                    {updateCheckResult.latest.size ? (
+                      <span>
+                        {(updateCheckResult.latest.size / (1024 * 1024)).toFixed(1)} MB
+                      </span>
+                    ) : null}
+                  </div>
+                  {updateCheckResult.latest.notes && (
+                    <p className="text-[11px] text-zinc-400">{updateCheckResult.latest.notes}</p>
+                  )}
+
+                  {updateProgress && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-200">
+                        <span>{updateProgress.message || updateProgress.stage}</span>
+                        <span>{updateProgress.percent}%</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full bg-emerald-400 transition-all"
+                          style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {installedAppInfo?.canSelfUpdate ? (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        disabled={installingUpdate}
+                        onClick={() => {
+                          const asset = updateCheckResult.latest;
+                          if (!asset) return;
+                          setInstallingUpdate(true);
+                          setUpdateStatusMsg(null);
+                          setUpdateNeedsPerm(false);
+                          void installAppUpdate(asset, (p) => setUpdateProgress(p)).then((res) => {
+                            if (!res.ok) {
+                              setInstallingUpdate(false);
+                              setUpdateProgress(null);
+                              setUpdateNeedsPerm(Boolean(res.needsPermission));
+                              setUpdateStatusMsg(res.error || 'Update failed.');
+                            } else {
+                              setUpdateStatusMsg(
+                                installedAppInfo.platform === 'windows'
+                                  ? 'Update ready — restarting Citadel TV...'
+                                  : 'Installer opened — tap Install to finish updating.',
+                              );
+                            }
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-4 py-1.5 font-bold text-black hover:bg-emerald-300 disabled:opacity-60"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>
+                          {installingUpdate
+                            ? 'Updating...'
+                            : updateCheckResult.updateAvailable
+                              ? 'Download & Install Update'
+                              : 'Reinstall Latest'}
+                        </span>
+                      </button>
+                    ) : (
+                      <a
+                        href={updateCheckResult.latest.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-4 py-1.5 font-bold text-black hover:bg-emerald-300"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Download Latest Release (One-Time Setup)</span>
+                      </a>
+                    )}
+
+                    {installedAppInfo?.platform === 'android' &&
+                      (updateNeedsPerm || installedAppInfo.canRequestPackageInstalls === false) && (
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => {
+                            void openAndroidInstallPermission();
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-3.5 py-1.5 font-bold text-black hover:bg-amber-300"
+                        >
+                          <Shield className="h-3.5 w-3.5" />
+                          <span>Allow App Installs</span>
+                        </button>
+                      )}
+                  </div>
+                </div>
+              )}
+
+              {updateStatusMsg && (
+                <div className="text-[11px] font-medium text-zinc-200">{updateStatusMsg}</div>
+              )}
             </div>
 
             <div className="rounded-2xl border border-sky-500/25 bg-sky-500/10 p-4 space-y-2 text-xs text-sky-100">

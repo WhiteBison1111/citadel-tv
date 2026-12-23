@@ -1130,3 +1130,23 @@ export interface RecommendationsResponse {
   generatedAt: string;
   source: 'kv-cache' | 'live';
 }
+
+export interface AppUpdatePlatformAsset {
+  version: string;
+  buildNumber: number;
+  fileName: string;
+  url: string;
+  size?: number;
+  sha256?: string;
+  builtAt?: string;
+  commit?: string;
+  notes?: string;
+}
+
+export interface AppUpdateManifest {
+  repo: string;
+  releaseUrl: string;
+  checkedAt: string;
+  android: AppUpdatePlatformAsset | null;
+  windows: AppUpdatePlatformAsset | null;
+}

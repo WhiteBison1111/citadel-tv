@@ -2,6 +2,7 @@
 
 mod mpv;
 mod thumb;
+mod updater;
 mod win32;
 
 use std::fs::{self, OpenOptions};
@@ -25,6 +26,8 @@ const ICON_PNG: &[u8] = include_bytes!("../../apps/web/public/icons/icon-192.png
 #[derive(Debug)]
 enum UserEvent {
     RpcReply(String),
+    UpdateEvent(String),
+    QuitForUpdate,
     ToggleFullscreen { id: i64 },
     GetFullscreen { id: i64 },
 }
@@ -49,6 +52,8 @@ fn load_app_icon() -> Option<Icon> {
 fn build_bridge_script(thumb_url: &str, mpv_available: bool) -> String {
     let thumb_lit = serde_json::to_string(thumb_url).unwrap_or_else(|_| "\"\"".to_string());
     let mpv_lit = if mpv_available { "true" } else { "false" };
+    let version_lit = serde_json::to_string(updater::current_version()).unwrap_or_else(|_| "\"2.1.0\"".to_string());
+    let build_num = updater::current_build_number();
 
     format!(
         r#"(() => {{
@@ -77,23 +82,29 @@ fn build_bridge_script(thumb_url: &str, mpv_available: bool) -> String {
       const id = seq++;
       pending.set(id, {{ resolve, reject }});
       window.ipc.postMessage(JSON.stringify({{ id, method, params: params || {{}} }}));
+      const timeoutMs = method === 'updater.install' ? 180000 : 8000;
       setTimeout(() => {{
         if (pending.has(id)) {{
           pending.delete(id);
           resolve({{ ok: false, error: 'RPC timeout' }});
         }}
-      }}, 8000);
+      }}, timeoutMs);
     }});
   }}
 
   window.__CITADEL_DESKTOP__ = {{
     platform: 'win32',
-    version: '2.0.0',
+    version: {version_lit},
+    buildNumber: {build_num},
     embeddedMpv: true,
     transmuxUrl: {thumb_lit},
     window: {{
       toggleFullscreen: () => rpc('window.toggleFullscreen'),
       isFullscreen: () => rpc('window.isFullscreen'),
+    }},
+    updater: {{
+      getInfo: () => rpc('updater.getInfo'),
+      install: (opts) => rpc('updater.install', opts),
     }},
     mpv: {{
       available: {mpv_lit},
@@ -276,6 +287,35 @@ fn main() {
                 let _ = proxy_for_ipc.send_event(UserEvent::GetFullscreen { id });
                 return;
             }
+            if method == "updater.getInfo" {
+                let result = updater::get_info();
+                let payload_json = json!({ "id": id, "result": result }).to_string();
+                let _ = proxy_for_ipc.send_event(UserEvent::RpcReply(payload_json));
+                return;
+            }
+            if method == "updater.install" {
+                let reply_proxy = proxy_for_ipc.clone();
+                thread::spawn(move || {
+                    let event_proxy = reply_proxy.clone();
+                    let outcome = updater::install_update(&params, move |evt| {
+                        let _ = event_proxy.send_event(UserEvent::UpdateEvent(evt.to_string()));
+                    });
+                    match outcome {
+                        Ok(()) => {
+                            let payload_json = json!({ "id": id, "result": { "ok": true } }).to_string();
+                            let _ = reply_proxy.send_event(UserEvent::RpcReply(payload_json));
+                            thread::sleep(std::time::Duration::from_millis(350));
+                            let _ = reply_proxy.send_event(UserEvent::QuitForUpdate);
+                        }
+                        Err(err) => {
+                            let payload_json =
+                                json!({ "id": id, "result": { "ok": false, "error": err } }).to_string();
+                            let _ = reply_proxy.send_event(UserEvent::RpcReply(payload_json));
+                        }
+                    }
+                });
+                return;
+            }
 
             let mpv_ref = Arc::clone(&mpv_for_ipc);
             let reply_proxy = proxy_for_ipc.clone();
@@ -336,6 +376,16 @@ fn main() {
             Event::UserEvent(UserEvent::RpcReply(payload_json)) => {
                 let script = format!("window.__CITADEL_RPC_REPLY__ && window.__CITADEL_RPC_REPLY__({payload_json});");
                 let _ = webview.evaluate_script(&script);
+            }
+
+            Event::UserEvent(UserEvent::UpdateEvent(payload_json)) => {
+                let script = format!("window.__CITADEL_UPDATE_EVENT__ && window.__CITADEL_UPDATE_EVENT__({payload_json});");
+                let _ = webview.evaluate_script(&script);
+            }
+
+            Event::UserEvent(UserEvent::QuitForUpdate) => {
+                mpv_for_loop.shutdown();
+                *control_flow = ControlFlow::Exit;
             }
 
             Event::UserEvent(UserEvent::ToggleFullscreen { id }) => {
