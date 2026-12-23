@@ -66,6 +66,7 @@ import {
   fetchStreamsForTitle,
   fetchStudioShelves,
   fetchTitleDetails,
+  searchTasteSeeds,
 } from '../lib/api';
 import { TitleDetailView } from '../components/TitleDetailView';
 import { TasteTunerModal } from '../components/TasteTunerModal';
@@ -181,6 +182,10 @@ export const HomePage: React.FC = () => {
   const [popularSeriesHasMore, setPopularSeriesHasMore] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  const [isSearchingCatalogs, setIsSearchingCatalogs] = useState(false);
+  const [tmdbSearchResults, setTmdbSearchResults] = useState<StremioMetaPreview[]>([]);
+  const [searchMediaFilter, setSearchMediaFilter] = useState<'all' | 'movie' | 'series'>('all');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [liveShelves, setLiveShelves] = useState<LiveCatalogShelf[]>([]);
   const [showQuickCustomize, setShowQuickCustomize] = useState(false);
@@ -790,6 +795,52 @@ export const HomePage: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      setTmdbSearchResults([]);
+      setIsSearchingCatalogs(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const q = debouncedSearchQuery.trim();
+    if (q.length < 2) {
+      setTmdbSearchResults([]);
+      return;
+    }
+    let cancelled = false;
+    setIsSearchingCatalogs(true);
+    void searchTasteSeeds(q, isKidsProfile)
+      .then((res) => {
+        if (cancelled) return;
+        const mapped: StremioMetaPreview[] = (res.items ?? []).map((item) => ({
+          id: item.id,
+          type: item.mediaType,
+          name: item.title,
+          poster: item.poster,
+          releaseInfo: item.releaseInfo,
+          genres: item.genres,
+        }));
+        setTmdbSearchResults(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setTmdbSearchResults([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsSearchingCatalogs(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearchQuery, isKidsProfile]);
+
   // Hydrate manifests & fetch live multi-addon catalog shelves
   useEffect(() => {
     const enabledAddons = addons.filter((a) => a.enabled && a.manifestUrl);
@@ -797,6 +848,10 @@ export const HomePage: React.FC = () => {
     let cancelled = false;
 
     const load = async () => {
+      const trimmedQuery = debouncedSearchQuery.trim();
+      if (trimmedQuery && !cancelled) {
+        setIsSearchingCatalogs(true);
+      }
       const hydrated = await Promise.all(
         enabledAddons.map(async (addon) => {
           if (addon.manifest) return addon;
@@ -812,7 +867,6 @@ export const HomePage: React.FC = () => {
 
       if (cancelled) return;
 
-      const trimmedQuery = searchQuery.trim();
       const catalogRequests: Array<{
         addonName: string;
         manifestUrl: string;
@@ -907,13 +961,16 @@ export const HomePage: React.FC = () => {
         .filter((s) => s.items.length > 0);
 
       setLiveShelves(shelves);
+      if (trimmedQuery && !cancelled) {
+        setIsSearchingCatalogs(false);
+      }
     };
 
     void load();
     return () => {
       cancelled = true;
     };
-  }, [addons, customCatalogs, catalogPrefs, searchQuery, titleOptimizer]);
+  }, [addons, customCatalogs, catalogPrefs, debouncedSearchQuery, titleOptimizer]);
 
   const loadMoreAddonShelf = async (shelfKey: string) => {
     const shelf = liveShelves.find((s) => s.key === shelfKey);
@@ -1083,6 +1140,69 @@ export const HomePage: React.FC = () => {
         : [],
     [searchQuery, enabledGenreIds, isKidsProfile],
   );
+
+  const mergedSearchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const seen = new Set<string>();
+    const results: StremioMetaPreview[] = [];
+
+    const pushIfMatch = (item: StremioMetaPreview, skipTextCheck = false) => {
+      if (!filterItem(item as StremioMeta)) return;
+      if (searchMediaFilter !== 'all' && item.type !== searchMediaFilter) return;
+      const key = `${item.type}:${normalizeTasteKey(item.id)}`;
+      const nameKey = `${item.type}:${item.name.trim().toLowerCase()}:${item.releaseInfo ?? ''}`;
+      if (seen.has(key) || seen.has(nameKey)) return;
+      if (!skipTextCheck) {
+        const hay = `${item.name} ${item.description ?? ''} ${(item.genres ?? []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return;
+      }
+      seen.add(key);
+      seen.add(nameKey);
+      results.push(item);
+    };
+
+    // Prioritize direct TMDB search matches & live addon search results
+    for (const item of tmdbSearchResults) {
+      pushIfMatch(item, true);
+    }
+    const isSyncedAddonSearch =
+      debouncedSearchQuery.trim().toLowerCase() === q && debouncedSearchQuery.trim().length > 0;
+    for (const shelf of visibleShelves) {
+      if (shelf.key === 'demo-catalog') continue;
+      for (const item of shelf.items) {
+        pushIfMatch(item, isSyncedAddonSearch && !shelf.isKidsShelf);
+      }
+    }
+    // Include instant local matches from already-loaded shelves & watchlist
+    for (const item of popularMovies) pushIfMatch(item);
+    for (const item of popularSeries) pushIfMatch(item);
+    for (const shelf of streamingShelves) {
+      for (const item of shelf.items) pushIfMatch(item);
+    }
+    for (const shelf of studioShelves) {
+      for (const item of shelf.items) pushIfMatch(item);
+    }
+    for (const item of watchlist) pushIfMatch(item);
+    if (results.length === 0) {
+      for (const item of DEMO_CATALOG) pushIfMatch(item);
+    }
+
+    return results;
+  }, [
+    searchQuery,
+    debouncedSearchQuery,
+    tmdbSearchResults,
+    visibleShelves,
+    popularMovies,
+    popularSeries,
+    streamingShelves,
+    studioShelves,
+    watchlist,
+    searchMediaFilter,
+    controlCenter,
+    isKidsProfile,
+  ]);
 
   // Fetch Worker TMDB Discover when a genre category is selected
   useEffect(() => {
@@ -1997,35 +2117,39 @@ export const HomePage: React.FC = () => {
   ) : null;
 
   const baseOrder = appearance.homeSectionOrder ?? ['hero', 'continue_watching'];
+  const searchActive = librarySearchOpen || searchQuery.trim().length > 0;
+  const hasSearchQuery = searchQuery.trim().length > 0;
   const showFullBleedTopHero =
     libraryTab === 'discover' &&
     Boolean(heroSectionEl) &&
-    !librarySearchOpen &&
-    !searchQuery.trim() &&
+    !searchActive &&
     activeGenreId === 'all' &&
     baseOrder[0] !== 'continue_watching';
 
   const orderedContentBlocks: React.ReactNode[] = [];
-  for (const key of baseOrder) {
-    if (key === 'hero' && heroSectionEl && !showFullBleedTopHero) {
-      orderedContentBlocks.push(heroSectionEl);
+  if (!searchActive && activeGenreId === 'all') {
+    for (const key of baseOrder) {
+      if (key === 'hero' && heroSectionEl && !showFullBleedTopHero) {
+        orderedContentBlocks.push(heroSectionEl);
+      }
+      if (key === 'continue_watching' && continueSectionEl) {
+        orderedContentBlocks.push(continueSectionEl);
+      }
     }
-    if (key === 'continue_watching' && continueSectionEl) {
+    if (!baseOrder.includes('continue_watching') && continueSectionEl) {
       orderedContentBlocks.push(continueSectionEl);
     }
-  }
-  if (!baseOrder.includes('continue_watching') && continueSectionEl) {
+  } else if (!hasSearchQuery && activeGenreId === 'all' && continueSectionEl) {
     orderedContentBlocks.push(continueSectionEl);
   }
 
   const activeCategoryObj = activeGenreId !== 'all' ? getGenreCategoryById(activeGenreId) : undefined;
-  const searchActive = librarySearchOpen || searchQuery.trim().length > 0;
 
   return (
     <div className="pb-16">
       {/* Floating Glass Search Overlay (opened via Left Rail Search icon or active query) */}
       {searchActive && (
-        <div className="sticky top-14 z-20 mx-auto max-w-2xl px-4 pt-3 sm:px-6 md:top-4 md:pl-[92px]">
+        <div className="sticky top-14 z-20 mx-auto max-w-2xl px-4 pt-14 sm:px-6 md:top-4 md:pl-[92px] md:pt-4">
           <div className="tv-glass flex items-center gap-2 rounded-full border border-white/20 px-4 py-2.5 shadow-2xl">
             <Search className="h-4 w-4 shrink-0 text-zinc-300" />
             <input
@@ -2033,14 +2157,18 @@ export const HomePage: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search catalogs, genres..."
+              placeholder="Search movies, series, genres..."
               className="w-full bg-transparent text-sm text-white placeholder:text-zinc-400 focus:outline-none"
             />
+            {isSearchingCatalogs && hasSearchQuery && (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-300" />
+            )}
             <button
               type="button"
               aria-label="Close search"
               onClick={() => {
                 setSearchQuery('');
+                setSearchMediaFilter('all');
                 setLibrarySearchOpen(false);
               }}
               className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
@@ -2056,7 +2184,7 @@ export const HomePage: React.FC = () => {
 
       <div
         className={`mx-auto max-w-[1600px] space-y-6 px-4 sm:px-8 md:pl-[92px] md:pr-10 ${
-          showFullBleedTopHero ? 'pt-6' : searchActive ? 'pt-6' : 'pt-16'
+          showFullBleedTopHero ? 'pt-6' : searchActive ? 'pt-4' : 'pt-16'
         }`}
       >
         {/* Subtle Library Utility Bar (Search Pill / Genre Quick Action / Customize View) */}
@@ -2270,7 +2398,84 @@ export const HomePage: React.FC = () => {
       )}
 
       {/* Discover Tab */}
-      {libraryTab === 'discover' && (
+      {libraryTab === 'discover' && hasSearchQuery && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-lg font-bold text-white">
+                Results for &ldquo;{searchQuery.trim()}&rdquo;
+              </h2>
+              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">
+                {mergedSearchResults.length}
+              </span>
+              {isSearchingCatalogs && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Searching...
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'movie', label: 'Movies' },
+                  { id: 'series', label: 'TV Series' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setSearchMediaFilter(f.id)}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    searchMediaFilter === f.id
+                      ? 'bg-white text-black'
+                      : 'bg-white/10 text-zinc-300 hover:bg-white/15'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchMediaFilter('all');
+                }}
+                className="rounded-full border border-white/15 bg-white/5 px-3 py-1 font-semibold text-zinc-300 hover:bg-white/15 hover:text-white"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          {isSearchingCatalogs && mergedSearchResults.length === 0 ? (
+            <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-zinc-900/50 p-6 text-xs text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Searching movies &amp; TV series...</span>
+            </div>
+          ) : mergedSearchResults.length === 0 ? (
+            <div className="tv-panel rounded-3xl p-10 text-center">
+              <Search className="mx-auto h-8 w-8 text-zinc-500" />
+              <div className="mt-3 text-sm font-semibold text-white">
+                No titles found for &ldquo;{searchQuery.trim()}&rdquo;
+              </div>
+              <p className="mt-1 text-xs text-zinc-400">
+                Try a different title, switch the Movies / TV Series filter, or clear search.
+              </p>
+            </div>
+          ) : (
+            <div className={`grid ${gapClass} ${gridColsClass}`}>
+              {mergedSearchResults.map((item) => renderMediaCard(item, 'search-result'))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {libraryTab === 'discover' && !hasSearchQuery && (
         <>
           {orderedContentBlocks}
 

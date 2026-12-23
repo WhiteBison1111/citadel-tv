@@ -1,5 +1,10 @@
 package com.normandytv.app;
 
+import android.app.Activity;
+import android.app.UiModeManager;
+import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Build;
@@ -10,17 +15,27 @@ import android.view.PixelCopy;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 
 import androidx.annotation.OptIn;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 
 import com.getcapacitor.JSArray;
@@ -35,8 +50,114 @@ import java.util.List;
 
 @CapacitorPlugin(name = "ExoPlayerPlugin")
 public class ExoPlayerPlugin extends Plugin {
+    private static final int APP_BG_COLOR = Color.parseColor("#09090b");
+
     private ExoPlayer player;
     private PlayerView playerView;
+    private String currentAspectMode = "contain";
+
+    private boolean isTelevision() {
+        try {
+            UiModeManager uiModeManager =
+                (UiModeManager) getContext().getSystemService(Context.UI_MODE_SERVICE);
+            return uiModeManager != null
+                && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private float clampFloat(double value, float min, float max) {
+        return Math.max(min, Math.min(max, (float) value));
+    }
+
+    private void enterPlaybackFullscreenOnMainThread() {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+
+        Window window = activity.getWindow();
+        if (window != null) {
+            window.getDecorView().setBackgroundColor(Color.BLACK);
+            window.setStatusBarColor(Color.BLACK);
+            window.setNavigationBarColor(Color.BLACK);
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(lp);
+            }
+
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+            WindowInsetsControllerCompat controller =
+                new WindowInsetsControllerCompat(window, window.getDecorView());
+            controller.setSystemBarsBehavior(
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            );
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+        }
+
+        if (!isTelevision()) {
+            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        }
+    }
+
+    private void exitPlaybackFullscreenOnMainThread() {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+
+        Window window = activity.getWindow();
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, true);
+            WindowInsetsControllerCompat controller =
+                new WindowInsetsControllerCompat(window, window.getDecorView());
+            controller.show(WindowInsetsCompat.Type.systemBars());
+            controller.setAppearanceLightStatusBars(false);
+            controller.setAppearanceLightNavigationBars(false);
+
+            window.getDecorView().setBackgroundColor(APP_BG_COLOR);
+            window.setStatusBarColor(APP_BG_COLOR);
+            window.setNavigationBarColor(APP_BG_COLOR);
+        }
+
+        if (!isTelevision()) {
+            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        }
+    }
+
+    @OptIn(markerClass = UnstableApi.class)
+    private void applyAspectModeInternal(String mode) {
+        if (mode != null && !mode.trim().isEmpty()) {
+            currentAspectMode = mode.trim().toLowerCase();
+        }
+        if (playerView == null) {
+            return;
+        }
+        int resizeMode;
+        if ("cover".equals(currentAspectMode)) {
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM;
+        } else if ("fill".equals(currentAspectMode)) {
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL;
+        } else {
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT;
+        }
+        playerView.setResizeMode(resizeMode);
+    }
+
+    private void applyPreferredAudioLang(String lang) {
+        if (player == null || lang == null || lang.trim().isEmpty()) {
+            return;
+        }
+        TrackSelectionParameters updated = player.getTrackSelectionParameters()
+            .buildUpon()
+            .setPreferredAudioLanguage(lang.trim())
+            .build();
+        player.setTrackSelectionParameters(updated);
+    }
 
     @OptIn(markerClass = UnstableApi.class)
     private void ensurePlayerReadyOnMainThread() {
@@ -45,8 +166,20 @@ public class ExoPlayerPlugin extends Plugin {
                 .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
                 .build();
 
-            player = new ExoPlayer.Builder(getContext())
+            // Prefer Jellyfin FFmpeg software audio decoders (AC-3/E-AC-3/DTS/TrueHD/Opus/FLAC)
+            // while hardware MediaCodec handles H.264/HEVC/AV1 video decoding.
+            DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(getContext())
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                .setEnableDecoderFallback(true);
+
+            AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build();
+
+            player = new ExoPlayer.Builder(getContext(), renderersFactory)
                 .setLoadControl(loadControl)
+                .setAudioAttributes(audioAttributes, true)
                 .build();
         }
 
@@ -54,6 +187,9 @@ public class ExoPlayerPlugin extends Plugin {
             playerView = new PlayerView(getContext());
             playerView.setUseController(false);
             playerView.setKeepScreenOn(true);
+            playerView.setBackgroundColor(Color.BLACK);
+            playerView.setShutterBackgroundColor(Color.BLACK);
+            applyAspectModeInternal(currentAspectMode);
             playerView.setPlayer(player);
 
             WebView webView = getBridge().getWebView();
@@ -62,6 +198,7 @@ public class ExoPlayerPlugin extends Plugin {
 
             if (webView.getParent() instanceof ViewGroup) {
                 ViewGroup parent = (ViewGroup) webView.getParent();
+                parent.setBackgroundColor(Color.BLACK);
                 FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -80,10 +217,23 @@ public class ExoPlayerPlugin extends Plugin {
         }
         double positionSec = call.getDouble("positionSec", 0.0);
         boolean isLive = Boolean.TRUE.equals(call.getBoolean("isLive", false));
+        String preferredAudioLang = call.getString("preferredAudioLang", null);
+        String aspectMode = call.getString("aspectMode", null);
+        double volume = call.getDouble("volume", 1.0);
+        boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+        double playbackRate = call.getDouble("playbackRate", 1.0);
 
         getBridge().executeOnMainThread(() -> {
             try {
+                enterPlaybackFullscreenOnMainThread();
                 ensurePlayerReadyOnMainThread();
+                if (aspectMode != null && !aspectMode.trim().isEmpty()) {
+                    applyAspectModeInternal(aspectMode);
+                }
+                applyPreferredAudioLang(preferredAudioLang);
+                player.setVolume(muted ? 0f : clampFloat(volume, 0f, 1f));
+                player.setPlaybackSpeed(clampFloat(playbackRate, 0.25f, 3.0f));
+
                 MediaItem item = MediaItem.fromUri(url);
                 player.setMediaItem(item);
                 if (!isLive && positionSec > 0.0) {
@@ -95,6 +245,38 @@ public class ExoPlayerPlugin extends Plugin {
             } catch (Exception e) {
                 call.reject("Failed to start ExoPlayer: " + e.getMessage());
             }
+        });
+    }
+
+    @PluginMethod
+    public void setAspectMode(PluginCall call) {
+        String mode = call.getString("mode", "contain");
+        getBridge().executeOnMainThread(() -> {
+            applyAspectModeInternal(mode);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void setVolume(PluginCall call) {
+        double volume = call.getDouble("volume", 1.0);
+        boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+        getBridge().executeOnMainThread(() -> {
+            if (player != null) {
+                player.setVolume(muted ? 0f : clampFloat(volume, 0f, 1f));
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void setSpeed(PluginCall call) {
+        double rate = call.getDouble("rate", 1.0);
+        getBridge().executeOnMainThread(() -> {
+            if (player != null) {
+                player.setPlaybackSpeed(clampFloat(rate, 0.25f, 3.0f));
+            }
+            call.resolve();
         });
     }
 
@@ -200,6 +382,7 @@ public class ExoPlayerPlugin extends Plugin {
         });
     }
 
+    @OptIn(markerClass = UnstableApi.class)
     @PluginMethod
     public void getTracks(PluginCall call) {
         getBridge().executeOnMainThread(() -> {
@@ -215,13 +398,43 @@ public class ExoPlayerPlugin extends Plugin {
                         continue;
                     }
                     for (int tIdx = 0; tIdx < g.length; tIdx++) {
-                        String lang = g.getTrackFormat(tIdx).language;
-                        String label = g.getTrackFormat(tIdx).label;
-                        String display = label != null ? label : (lang != null ? lang.toUpperCase() : "Track " + (tIdx + 1));
+                        Format fmt = g.getTrackFormat(tIdx);
+                        String lang = fmt.language;
+                        String baseLabel = fmt.label != null && !fmt.label.trim().isEmpty()
+                            ? fmt.label.trim()
+                            : (lang != null && !lang.trim().isEmpty() ? lang.toUpperCase() : "Track " + (tIdx + 1));
+
+                        StringBuilder display = new StringBuilder(baseLabel);
+                        if (type == C.TRACK_TYPE_AUDIO) {
+                            if (lang != null && !lang.trim().isEmpty()
+                                && !baseLabel.toLowerCase().contains(lang.toLowerCase())) {
+                                display.append(" (").append(lang.toUpperCase()).append(")");
+                            }
+                            if (fmt.sampleMimeType != null && !fmt.sampleMimeType.trim().isEmpty()) {
+                                String codec = fmt.sampleMimeType
+                                    .replace("audio/", "")
+                                    .replace("vnd.dts.hd", "DTS-HD")
+                                    .replace("vnd.dts", "DTS")
+                                    .replace("true-hd", "TrueHD")
+                                    .replace("eac3-joc", "E-AC3 Atmos")
+                                    .replace("eac3", "E-AC3")
+                                    .replace("ac3", "AC3")
+                                    .replace("mp4a-latm", "AAC")
+                                    .toUpperCase();
+                                display.append(" · ").append(codec);
+                            }
+                            if (fmt.channelCount > 0) {
+                                display.append(" · ").append(fmt.channelCount).append("ch");
+                            }
+                        }
 
                         JSObject obj = new JSObject();
                         obj.put("id", gIdx + ":" + tIdx);
-                        obj.put("label", display);
+                        obj.put("label", display.toString());
+                        if (lang != null && !lang.trim().isEmpty()) {
+                            obj.put("lang", lang.trim());
+                        }
+                        obj.put("enabled", g.isTrackSelected(tIdx));
                         if (type == C.TRACK_TYPE_AUDIO) {
                             audioArr.put(obj);
                         } else {
@@ -292,14 +505,17 @@ public class ExoPlayerPlugin extends Plugin {
         }
         if (playerView != null) {
             if (playerView.getParent() instanceof ViewGroup) {
-                ((ViewGroup) playerView.getParent()).removeView(playerView);
+                ViewGroup parent = (ViewGroup) playerView.getParent();
+                parent.removeView(playerView);
+                parent.setBackgroundColor(APP_BG_COLOR);
             }
             playerView.setPlayer(null);
             playerView = null;
         }
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
-            webView.setBackgroundColor(Color.parseColor("#09090b"));
+            webView.setBackgroundColor(APP_BG_COLOR);
         }
+        exitPlaybackFullscreenOnMainThread();
     }
 }

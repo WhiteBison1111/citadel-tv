@@ -58,6 +58,7 @@ jobs:
             cp android-native/AppUpdaterPlugin.java android/app/src/main/java/com/normandytv/app/
             cp android-native/MainActivity.java android/app/src/main/java/com/normandytv/app/
             cp android-native/file_paths.xml android/app/src/main/res/xml/file_paths.xml
+            cp android-native/styles.xml android/app/src/main/res/values/styles.xml
             rm -f android/app/src/main/res/drawable/tv_banner.xml
             cp android-native/tv_banner.png android/app/src/main/res/drawable/tv_banner.png
             cp android-native/AndroidManifest.tv.xml android/app/src/main/AndroidManifest.xml
@@ -74,7 +75,7 @@ jobs:
                 cp public/icons/icon-512.png "android/app/src/main/res/$d/ic_launcher_foreground.png"
               fi
             done
-            grep -q "media3-exoplayer" android/app/build.gradle || sed -i "/implementation project(':capacitor-cordova-android-plugins')/a \    implementation 'androidx.media3:media3-exoplayer:1.4.1'\n    implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'\n    implementation 'androidx.media3:media3-ui:1.4.1'\n    implementation 'androidx.media3:media3-common:1.4.1'" android/app/build.gradle
+            grep -q "media3-exoplayer" android/app/build.gradle || sed -i "/implementation project(':capacitor-cordova-android-plugins')/a \    implementation 'androidx.media3:media3-exoplayer:1.5.0'\n    implementation 'androidx.media3:media3-exoplayer-hls:1.5.0'\n    implementation 'androidx.media3:media3-ui:1.5.0'\n    implementation 'androidx.media3:media3-common:1.5.0'\n    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1'" android/app/build.gradle
           fi
           npx cap sync android
 

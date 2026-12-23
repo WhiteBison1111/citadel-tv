@@ -57,6 +57,7 @@ import {
   resumeActivePlayer,
   seekActivePlayer,
   selectPlayerTrack,
+  setActivePlayerAspectMode,
   setActivePlayerSpeed,
   setActivePlayerVolume,
   setTransmuxProbedInfo,
@@ -872,15 +873,18 @@ export const VideoPlayerModal: React.FC = () => {
     }
   }, [playbackSpeed, embeddedMpv, nativeMpvActive, moviActive]);
 
-  // Sync aspect mode onto Movi WebCodecs or embedded MPV
+  // Sync aspect mode onto Native Android ExoPlayer, Movi WebCodecs, or embedded MPV
   useEffect(() => {
+    if (nativeAndroid) {
+      setActivePlayerAspectMode(aspectMode);
+    }
     if (moviActive) {
       setMoviFitMode(aspectMode);
     }
     if (embeddedMpv && nativeMpvActive) {
       void getDesktopBridgeInfo()?.mpv?.setAspectMode?.(aspectMode);
     }
-  }, [aspectMode, embeddedMpv, nativeMpvActive, moviActive]);
+  }, [aspectMode, nativeAndroid, embeddedMpv, nativeMpvActive, moviActive]);
 
   const destroyPreloadVideo = useCallback(() => {
     const v = preloadVideoRef.current;
@@ -1294,6 +1298,7 @@ export const VideoPlayerModal: React.FC = () => {
         volume: playerVolume,
         muted: playerMuted,
         playbackRate: playbackSpeed,
+        aspectMode,
         preferredAudioLang: preferredIsoLang,
         transmux: transmuxOpt,
         onAutoplayBlocked: () => {
@@ -2186,10 +2191,21 @@ export const VideoPlayerModal: React.FC = () => {
         const mpv = getDesktopBridgeInfo()?.mpv;
         await mpv?.play({ url: liveUrl, title: activePlayback.title, startSec: 0 });
       } else if (nativeAndroid) {
+        const resolvedLangName = resolvePreferredLanguage(
+          playback.preferredAudioLang,
+          getDeviceLocale(),
+        );
+        const preferredIsoLang =
+          resolvedLangName !== 'Original' ? LANG_SHORT_CODES[resolvedLangName] : undefined;
         await switchActiveSource(videoRef.current, liveUrl, {
           title: activePlayback.title,
           positionSec: 0,
           isLive: true,
+          aspectMode,
+          volume: playerVolume,
+          muted: playerMuted,
+          playbackRate: playbackSpeed,
+          preferredAudioLang: preferredIsoLang,
         });
       } else {
         await syncActivePlayerToLiveEdge(
@@ -2462,14 +2478,14 @@ export const VideoPlayerModal: React.FC = () => {
     if (url) {
       activePlayableUrlRef.current = url;
       setPlayableStreamUrl(url);
+      const resolvedLangName = resolvePreferredLanguage(
+        playback.preferredAudioLang,
+        getDeviceLocale(),
+      );
+      const preferredIsoLang =
+        resolvedLangName !== 'Original' ? LANG_SHORT_CODES[resolvedLangName] : undefined;
       const desktopBridge = getDesktopBridgeInfo();
       if (embeddedMpv && desktopBridge?.mpv?.available) {
-        const resolvedLangName = resolvePreferredLanguage(
-          playback.preferredAudioLang,
-          getDeviceLocale(),
-        );
-        const preferredIsoLang =
-          resolvedLangName !== 'Original' ? LANG_SHORT_CODES[resolvedLangName] : undefined;
         const epTitle = activePlayback.episodeTitle
           ? `${activePlayback.title} - S${String(activePlayback.season ?? 1).padStart(2, '0')}E${String(activePlayback.episode ?? 1).padStart(2, '0')} - ${activePlayback.episodeTitle}`
           : activePlayback.title;
@@ -2564,6 +2580,8 @@ export const VideoPlayerModal: React.FC = () => {
         volume: playerVolume,
         muted: playerMuted,
         playbackRate: playbackSpeed,
+        aspectMode,
+        preferredAudioLang: preferredIsoLang,
         transmux: transmuxOpt,
         onAutoplayBlocked: () => {
           setIsPaused(true);

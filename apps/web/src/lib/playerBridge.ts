@@ -77,15 +77,31 @@ export interface ExoPlayerBridgePlugin {
     positionSec?: number;
     isLive?: boolean;
     preferredAudioLang?: string;
+    aspectMode?: 'contain' | 'cover' | 'fill';
+    volume?: number;
+    muted?: boolean;
+    playbackRate?: number;
   }): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   seekTo(options: { positionSec: number }): Promise<void>;
-  switchSource(options: { url: string; positionSec?: number }): Promise<void>;
+  switchSource(options: {
+    url: string;
+    positionSec?: number;
+    isLive?: boolean;
+    preferredAudioLang?: string;
+    aspectMode?: 'contain' | 'cover' | 'fill';
+    volume?: number;
+    muted?: boolean;
+    playbackRate?: number;
+  }): Promise<void>;
+  setAspectMode(options: { mode: 'contain' | 'cover' | 'fill' }): Promise<void>;
+  setVolume(options: { volume: number; muted: boolean }): Promise<void>;
+  setSpeed(options: { rate: number }): Promise<void>;
   captureFrame(): Promise<{ base64: string }>;
   getTracks(): Promise<{
-    audio: Array<{ id: string; label: string }>;
-    subtitles: Array<{ id: string; label: string }>;
+    audio: Array<{ id: string; label: string; lang?: string; enabled?: boolean }>;
+    subtitles: Array<{ id: string; label: string; lang?: string; enabled?: boolean }>;
   }>;
   selectTrack(options: { kind: 'audio' | 'subtitle'; trackId: string }): Promise<void>;
   getPosition(): Promise<{ positionSec: number; durationSec: number; isPlaying: boolean }>;
@@ -199,6 +215,7 @@ export async function mountSinglePlayer(
     volume?: number;
     muted?: boolean;
     playbackRate?: number;
+    aspectMode?: 'contain' | 'cover' | 'fill';
     disableAnonymousCors?: boolean;
     forceCorsProxy?: boolean;
     forceHls?: boolean;
@@ -218,6 +235,10 @@ export async function mountSinglePlayer(
       positionSec: options.positionSec ?? 0,
       isLive: options.isLive ?? false,
       preferredAudioLang: options.preferredAudioLang,
+      aspectMode: options.aspectMode,
+      volume: typeof options.volume === 'number' ? Math.max(0, Math.min(1, options.volume)) : 1,
+      muted: Boolean(options.muted),
+      playbackRate: typeof options.playbackRate === 'number' ? Math.max(0.25, Math.min(3, options.playbackRate)) : 1,
     });
     return;
   }
@@ -527,6 +548,7 @@ export async function switchActiveSource(
     volume?: number;
     muted?: boolean;
     playbackRate?: number;
+    aspectMode?: 'contain' | 'cover' | 'fill';
     preferredAudioLang?: string;
     transmux?: TransmuxPlayerOption;
     onAutoplayBlocked?: () => void;
@@ -538,6 +560,12 @@ export async function switchActiveSource(
     await ExoPlayerNative.switchSource({
       url: rawUrl,
       positionSec: options.isLive ? 0 : options.positionSec,
+      isLive: options.isLive ?? false,
+      preferredAudioLang: options.preferredAudioLang,
+      aspectMode: options.aspectMode,
+      volume: typeof options.volume === 'number' ? Math.max(0, Math.min(1, options.volume)) : 1,
+      muted: Boolean(options.muted),
+      playbackRate: typeof options.playbackRate === 'number' ? Math.max(0.25, Math.min(3, options.playbackRate)) : 1,
     });
     return;
   }
@@ -545,8 +573,19 @@ export async function switchActiveSource(
 }
 
 export function setActivePlayerSpeed(videoEl: HTMLVideoElement | null, rate: number): void {
-  if (!videoEl || isNativeAndroidTv()) return;
-  videoEl.playbackRate = Math.max(0.25, Math.min(3, rate));
+  const safeRate = Math.max(0.25, Math.min(3, rate));
+  if (isNativeAndroidTv()) {
+    void ExoPlayerNative.setSpeed({ rate: safeRate }).catch(() => {});
+    return;
+  }
+  if (!videoEl) return;
+  videoEl.playbackRate = safeRate;
+}
+
+export function setActivePlayerAspectMode(mode: 'contain' | 'cover' | 'fill'): void {
+  if (isNativeAndroidTv()) {
+    void ExoPlayerNative.setAspectMode({ mode }).catch(() => {});
+  }
 }
 
 export async function pauseActivePlayer(videoEl: HTMLVideoElement | null): Promise<void> {
@@ -665,8 +704,13 @@ export function setActivePlayerVolume(
   volume: number,
   muted: boolean,
 ): void {
-  if (!videoEl || isNativeAndroidTv()) return;
-  videoEl.volume = Math.max(0, Math.min(1, volume));
+  const safeVolume = Math.max(0, Math.min(1, volume));
+  if (isNativeAndroidTv()) {
+    void ExoPlayerNative.setVolume({ volume: safeVolume, muted }).catch(() => {});
+    return;
+  }
+  if (!videoEl) return;
+  videoEl.volume = safeVolume;
   videoEl.muted = muted;
 }
 
