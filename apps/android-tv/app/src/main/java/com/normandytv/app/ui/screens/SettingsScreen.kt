@@ -1,6 +1,7 @@
 package com.normandytv.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,9 +19,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,10 +42,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.normandytv.app.BuildConfig
@@ -40,8 +57,45 @@ import com.normandytv.app.ui.AppUiState
 import com.normandytv.app.ui.theme.CitadelColors
 import com.normandytv.app.ui.theme.TvPillButton
 
-private val ACCENT_OPTIONS = listOf("white", "gold", "blue", "emerald", "crimson", "amber", "violet", "cyan", "coral")
+private val ACCENT_OPTIONS = listOf(
+    "white", "gold", "blue", "emerald", "crimson", "amber",
+    "ruby", "violet", "magenta", "indigo", "cyan", "teal", "coral",
+)
 private val SCALE_OPTIONS = listOf("xs", "sm", "md", "lg", "xl")
+private val HERO_CYCLE_OPTIONS = listOf(0 to "Off", 6 to "6s", 9 to "9s", 15 to "15s")
+private val AUDIO_LANG_OPTIONS = listOf(
+    "eng" to "English",
+    "spa" to "Spanish",
+    "fra" to "French",
+    "deu" to "German",
+    "jpn" to "Japanese",
+    "kor" to "Korean",
+    "und" to "Original",
+)
+private val SUB_LANG_OPTIONS = listOf(
+    "eng" to "English",
+    "spa" to "Spanish",
+    "fra" to "French",
+    "deu" to "German",
+    "por" to "Portuguese",
+    "jpn" to "Japanese",
+    "kor" to "Korean",
+    "off" to "Off",
+)
+private val SUB_SIZE_OPTIONS = listOf("sm" to "Small", "md" to "Medium", "lg" to "Large")
+private val SPORT_OPTIONS = listOf(
+    "football" to "Football",
+    "basketball" to "Basketball",
+    "baseball" to "Baseball",
+    "hockey" to "Hockey",
+    "soccer" to "Soccer",
+    "mma" to "MMA",
+    "racing" to "Motorsports",
+    "tennis" to "Tennis",
+    "golf" to "Golf",
+)
+
+private data class SettingsSectionItem(val id: String, val label: String, val icon: ImageVector)
 
 @Composable
 fun SettingsScreen(
@@ -49,48 +103,76 @@ fun SettingsScreen(
     accentColor: Color,
     onUpdateAppearance: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
     onToggleAddon: (String) -> Unit,
+    onReorderAddon: (String, Int) -> Unit,
+    onTogglePlaylist: (String) -> Unit,
+    onToggleCatalogHidden: (String) -> Unit,
+    onRefreshCatalogs: () -> Unit,
+    onClearCache: () -> Unit,
+    onClearWatchHistory: () -> Unit,
+    onTestWorker: () -> Unit,
+    onSyncCloud: () -> Unit,
+    onToggleFavoriteSport: (String) -> Unit,
     onOpenQrSetup: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
 ) {
-    var section by remember { mutableStateOf("appearance") }
-    val sections = listOf(
-        "appearance" to "Appearance",
-        "playback" to "Playback & Spoilers",
-        "addons" to "Add-ons (${state.addons.size})",
-        "about" to "About & Updates",
-    )
+    var section by remember { mutableStateOf("browsing") }
+    val sections = remember(state.addons.size, state.playlists.size) {
+        listOf(
+            SettingsSectionItem("browsing", "Browsing & Appearance", Icons.Rounded.Palette),
+            SettingsSectionItem("catalogs", "Catalogs & Layout", Icons.Rounded.ViewCarousel),
+            SettingsSectionItem("playlists", "Playlists & Add-ons (${state.addons.size})", Icons.Rounded.Extension),
+            SettingsSectionItem("byok", "API Keys & Backend", Icons.Rounded.Key),
+            SettingsSectionItem("playback", "Playback", Icons.Rounded.PlayCircle),
+            SettingsSectionItem("subtitles", "Subtitles", Icons.Rounded.Subtitles),
+            SettingsSectionItem("protection", "Protection & Spoilers", Icons.Rounded.Shield),
+            SettingsSectionItem("sports", "Sports", Icons.Rounded.EmojiEvents),
+            SettingsSectionItem("about", "About & Updates", Icons.Rounded.Info),
+        )
+    }
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 24.dp, end = 28.dp, top = 24.dp, bottom = 24.dp),
+            .padding(start = 24.dp, end = 28.dp, top = 22.dp, bottom = 22.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(200.dp)) {
-            Text("Settings", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
-            Spacer(Modifier.height(6.dp))
-            sections.forEach { (id, label) ->
-                TvPillButton(label, accentColor, selected = section == id, modifier = Modifier.fillMaxWidth()) {
-                    section = id
-                }
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            modifier = Modifier.width(236.dp).fillMaxHeight(),
+        ) {
+            item {
+                Text("Settings", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+            }
+            items(sections, key = { it.id }) { item ->
+                TvPillButton(
+                    label = item.label,
+                    accentColor = accentColor,
+                    icon = item.icon,
+                    selected = section == item.id,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { section = item.id }
             }
         }
 
         LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
             modifier = Modifier.weight(1f).fillMaxHeight(),
         ) {
             when (section) {
-                "appearance" -> {
+                "browsing" -> {
                     item {
                         SettingsCard("Accent Theme") {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(ACCENT_OPTIONS) { a ->
-                                    TvPillButton(a.replaceFirstChar { it.uppercase() }, accentColor, selected = state.appearance.accentTheme == a) {
-                                        onUpdateAppearance { it.copy(accentTheme = a) }
-                                    }
+                                    TvPillButton(
+                                        a.replaceFirstChar { it.uppercase() },
+                                        accentColor,
+                                        selected = state.appearance.accentTheme == a,
+                                    ) { onUpdateAppearance { it.copy(accentTheme = a) } }
                                 }
                             }
                         }
@@ -107,16 +189,302 @@ fun SettingsScreen(
                         }
                     }
                     item {
-                        SettingsCard("Kids Mode") {
-                            TvPillButton(
-                                label = if (state.appearance.kidsModeOverride) "Kids Mode: ON" else "Kids Mode: OFF",
-                                accentColor = CitadelColors.Sky,
-                                selected = state.appearance.kidsModeOverride,
-                            ) { onUpdateAppearance { it.copy(kidsModeOverride = !it.kidsModeOverride) } }
+                        SettingsCard("Hero Auto-Cycle") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HERO_CYCLE_OPTIONS.forEach { (sec, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.heroCycleSec == sec) {
+                                        onUpdateAppearance { it.copy(heroCycleSec = sec) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Navigation Tabs & Clock") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    TvPillButton(
+                                        label = "Sports Tab: ${if (state.appearance.showSportsTab) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.showSportsTab,
+                                    ) { onUpdateAppearance { it.copy(showSportsTab = !it.showSportsTab) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "WeTube Tab: ${if (state.appearance.showWetubeTab) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.showWetubeTab,
+                                    ) { onUpdateAppearance { it.copy(showWetubeTab = !it.showWetubeTab) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "Clock: ${if (state.appearance.showClock) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.showClock,
+                                    ) { onUpdateAppearance { it.copy(showClock = !it.showClock) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "24h Time: ${if (state.appearance.clock24h) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.clock24h,
+                                    ) { onUpdateAppearance { it.copy(clock24h = !it.clock24h) } }
+                                }
+                            }
                         }
                     }
                 }
+
+                "catalogs" -> {
+                    item {
+                        SettingsCard("Built-in Shelf Groups") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TvPillButton(
+                                    label = "Streaming: ${if (state.appearance.showStreamingShelves) "ON" else "OFF"}",
+                                    accentColor = accentColor,
+                                    selected = state.appearance.showStreamingShelves,
+                                ) { onUpdateAppearance { it.copy(showStreamingShelves = !it.showStreamingShelves) } }
+                                TvPillButton(
+                                    label = "Studios: ${if (state.appearance.showStudioShelves) "ON" else "OFF"}",
+                                    accentColor = accentColor,
+                                    selected = state.appearance.showStudioShelves,
+                                ) { onUpdateAppearance { it.copy(showStudioShelves = !it.showStudioShelves) } }
+                                TvPillButton(
+                                    label = "Add-ons: ${if (state.appearance.showAddonShelves) "ON" else "OFF"}",
+                                    accentColor = accentColor,
+                                    selected = state.appearance.showAddonShelves,
+                                ) { onUpdateAppearance { it.copy(showAddonShelves = !it.showAddonShelves) } }
+                                TvPillButton(
+                                    label = "Refresh Catalogs",
+                                    icon = Icons.Rounded.Refresh,
+                                    accentColor = CitadelColors.Emerald,
+                                    onClick = onRefreshCatalogs,
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        val hiddenSet = state.appearance.hiddenCatalogKeys.toSet()
+                        val ordered = remember(state.homeShelves, hiddenSet) {
+                            state.homeShelves.sortedBy { if (it.key in hiddenSet) 1 else 0 }
+                        }
+                        SettingsCard("Home Catalogs (Shown on Top, Hidden at Bottom)") {
+                            if (ordered.isEmpty()) {
+                                Text("No catalogs loaded yet. Tap Refresh Catalogs above.", color = CitadelColors.TextSecondary, fontSize = 12.sp)
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ordered.forEach { shelf ->
+                                        val hidden = shelf.key in hiddenSet
+                                        TvPillButton(
+                                            label = "${if (hidden) "HIDDEN · " else "SHOWN · "}${shelf.title}${shelf.badge?.let { " ($it)" } ?: ""}",
+                                            selected = !hidden,
+                                            accentColor = if (hidden) CitadelColors.TextMuted else accentColor,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { onToggleCatalogHidden(shelf.key) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "playlists" -> {
+                    item {
+                        SettingsCard("Installed Add-ons (${state.addons.size})") {
+                            if (state.addons.isEmpty()) {
+                                Text("No add-ons loaded yet. Sync from Cloud in Profiles.", color = CitadelColors.TextSecondary, fontSize = 12.sp)
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    state.addons.forEachIndexed { idx, a ->
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            TvPillButton(
+                                                label = "${if (a.enabled) "✓ " else "✕ "}${a.name} (${a.kind})",
+                                                selected = a.enabled,
+                                                accentColor = accentColor,
+                                                modifier = Modifier.weight(1f),
+                                            ) { onToggleAddon(a.id) }
+                                            if (idx > 0) {
+                                                TvPillButton(
+                                                    label = "Up",
+                                                    icon = Icons.Rounded.ArrowUpward,
+                                                    accentColor = accentColor,
+                                                ) { onReorderAddon(a.id, -1) }
+                                            }
+                                            if (idx < state.addons.lastIndex) {
+                                                TvPillButton(
+                                                    label = "Down",
+                                                    icon = Icons.Rounded.ArrowDownward,
+                                                    accentColor = accentColor,
+                                                ) { onReorderAddon(a.id, 1) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("IPTV / M3U Playlists (${state.playlists.size})") {
+                            if (state.playlists.isEmpty()) {
+                                Text("No custom M3U playlists synced yet. Add them on Web/PC and tap Sync.", color = CitadelColors.TextSecondary, fontSize = 12.sp)
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    state.playlists.forEach { pl ->
+                                        TvPillButton(
+                                            label = "${if (pl.enabled) "✓ " else "✕ "}${pl.name.ifBlank { pl.url }} (${pl.kind})",
+                                            selected = pl.enabled,
+                                            accentColor = accentColor,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { onTogglePlaylist(pl.id) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            TvPillButton(
+                                label = if (state.syncStatus == "syncing") "Syncing..." else "Sync from Cloud Now",
+                                icon = Icons.Rounded.CloudSync,
+                                accentColor = accentColor,
+                                onClick = onSyncCloud,
+                            )
+                        }
+                    }
+                }
+
+                "byok" -> {
+                    item {
+                        SettingsCard("Worker & Cloud Sync") {
+                            Text(
+                                "Worker: ${state.byok.customWorkerUrl.ifBlank { "Not configured" }}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Cloud Account: ${if (state.supabase.isSignedIn) state.supabase.email.ifBlank { "Signed in" } else "Not signed in"} · Status: ${state.syncStatus}",
+                                color = CitadelColors.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvPillButton("Test Worker Connection", accentColor, icon = Icons.Rounded.Refresh, onClick = onTestWorker)
+                                TvPillButton("Sync Keys via Phone QR", CitadelColors.Emerald, icon = Icons.Rounded.QrCode2, selected = true, onClick = onOpenQrSetup)
+                                if (state.supabase.isSignedIn) {
+                                    TvPillButton("Sync Now", accentColor, icon = Icons.Rounded.CloudSync, onClick = onSyncCloud)
+                                }
+                            }
+                            state.workerTestStatus?.let { st ->
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    st,
+                                    color = if (st.startsWith("✓")) CitadelColors.Emerald else if (st.startsWith("✕")) CitadelColors.Rose else CitadelColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Synced API Key Status (Edit securely on Web/Phone)") {
+                            KeyStatusRow("TMDB API Key", state.byok.tmdbApiKey.isNotBlank())
+                            KeyStatusRow("Gemini AI Key", state.byok.geminiApiKey.isNotBlank())
+                            KeyStatusRow("Groq AI Key", state.byok.groqApiKey.isNotBlank())
+                            KeyStatusRow("Custom AI Endpoint", state.byok.customAiApiKey.isNotBlank() || state.byok.customAiUrl.isNotBlank())
+                            KeyStatusRow("Real-Debrid Token", state.byok.rdToken.isNotBlank())
+                            KeyStatusRow("TorBox Token", state.byok.torboxToken.isNotBlank())
+                        }
+                    }
+                }
+
                 "playback" -> {
+                    item {
+                        SettingsCard("Preferred Audio Language") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(AUDIO_LANG_OPTIONS, key = { it.first }) { (code, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.preferredAudioLang == code) {
+                                        onUpdateAppearance { it.copy(preferredAudioLang = code) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Stream Selection & Auto-Skip") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    TvPillButton(
+                                        label = "Auto-Play Best Stream: ${if (state.appearance.autoPlayBestStream) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.autoPlayBestStream,
+                                    ) { onUpdateAppearance { it.copy(autoPlayBestStream = !it.autoPlayBestStream) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "Auto-Skip Intro: ${if (state.appearance.autoSkipIntro) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.autoSkipIntro,
+                                    ) { onUpdateAppearance { it.copy(autoSkipIntro = !it.autoSkipIntro) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "Auto-Skip Outro: ${if (state.appearance.autoSkipOutro) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.autoSkipOutro,
+                                    ) { onUpdateAppearance { it.copy(autoSkipOutro = !it.autoSkipOutro) } }
+                                }
+                                item {
+                                    TvPillButton(
+                                        label = "WeTube SponsorBlock: ${if (state.appearance.wetubeSponsorBlock) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.wetubeSponsorBlock,
+                                    ) { onUpdateAppearance { it.copy(wetubeSponsorBlock = !it.wetubeSponsorBlock) } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "subtitles" -> {
+                    item {
+                        SettingsCard("Subtitle Defaults") {
+                            TvPillButton(
+                                label = "Enable Subtitles by Default: ${if (state.appearance.subtitlesEnabledByDefault) "ON" else "OFF"}",
+                                accentColor = accentColor,
+                                selected = state.appearance.subtitlesEnabledByDefault,
+                            ) { onUpdateAppearance { it.copy(subtitlesEnabledByDefault = !it.subtitlesEnabledByDefault) } }
+                        }
+                    }
+                    item {
+                        SettingsCard("Preferred Subtitle Language") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(SUB_LANG_OPTIONS, key = { it.first }) { (code, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.preferredSubLang == code) {
+                                        onUpdateAppearance { it.copy(preferredSubLang = code) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Subtitle Size") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SUB_SIZE_OPTIONS.forEach { (id, label) ->
+                                    TvPillButton(label, accentColor, selected = state.appearance.subtitleSize == id) {
+                                        onUpdateAppearance { it.copy(subtitleSize = id) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "protection" -> {
                     item {
                         SettingsCard("Spoiler Protection") {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -134,35 +502,67 @@ fun SettingsScreen(
                         }
                     }
                     item {
-                        SettingsCard("SponsorBlock (WeTube)") {
-                            TvPillButton(
-                                label = "Auto-Skip Sponsors: ${if (state.appearance.wetubeSponsorBlock) "ON" else "OFF"}",
-                                accentColor = accentColor,
-                                selected = state.appearance.wetubeSponsorBlock,
-                            ) { onUpdateAppearance { it.copy(wetubeSponsorBlock = !it.wetubeSponsorBlock) } }
+                        SettingsCard("Kids Safety") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvPillButton(
+                                    label = "Kids Mode: ${if (state.appearance.kidsModeOverride) "ON" else "OFF"}",
+                                    accentColor = CitadelColors.Sky,
+                                    selected = state.appearance.kidsModeOverride,
+                                ) { onUpdateAppearance { it.copy(kidsModeOverride = !it.kidsModeOverride) } }
+                                TvPillButton(
+                                    label = "WeTube Kids Mode: ${if (state.appearance.wetubeKidsMode) "ON" else "OFF"}",
+                                    accentColor = CitadelColors.Sky,
+                                    selected = state.appearance.wetubeKidsMode,
+                                ) { onUpdateAppearance { it.copy(wetubeKidsMode = !it.wetubeKidsMode) } }
+                            }
                         }
                     }
-                }
-                "addons" -> {
                     item {
-                        SettingsCard("Installed Add-ons (Synced from Cloud)") {
-                            if (state.addons.isEmpty()) {
-                                Text("No add-ons loaded yet. Sync from Cloud in Profiles.", color = CitadelColors.TextSecondary, fontSize = 12.sp)
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    state.addons.forEach { a ->
-                                        TvPillButton(
-                                            label = "${if (a.enabled) "✓ " else "✕ "}${a.name} (${a.kind})",
-                                            selected = a.enabled,
-                                            accentColor = accentColor,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) { onToggleAddon(a.id) }
-                                    }
-                                }
+                        SettingsCard("Maintenance") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvPillButton(
+                                    label = "Clear Continue Watching History",
+                                    icon = Icons.Rounded.Delete,
+                                    accentColor = CitadelColors.Rose,
+                                    onClick = onClearWatchHistory,
+                                )
+                                TvPillButton(
+                                    label = "Clear Local Catalog Cache",
+                                    icon = Icons.Rounded.Refresh,
+                                    accentColor = CitadelColors.Amber,
+                                    onClick = onClearCache,
+                                )
                             }
                         }
                     }
                 }
+
+                "sports" -> {
+                    item {
+                        SettingsCard("Favorite Sports (Shown First in Sports Hub)") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(SPORT_OPTIONS, key = { it.first }) { (id, label) ->
+                                    val fav = id in state.favoriteSports
+                                    TvPillButton(
+                                        label = "${if (fav) "★ " else "☆ "}$label",
+                                        accentColor = Color(0xFFFBBF24),
+                                        selected = fav,
+                                    ) { onToggleFavoriteSport(id) }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        SettingsCard("Stream Filtering") {
+                            TvPillButton(
+                                label = "Auto-Hide Invalid Links: ${if (state.appearance.autoHideInvalidSportsLinks) "ON" else "OFF"}",
+                                accentColor = accentColor,
+                                selected = state.appearance.autoHideInvalidSportsLinks,
+                            ) { onUpdateAppearance { it.copy(autoHideInvalidSportsLinks = !it.autoHideInvalidSportsLinks) } }
+                        }
+                    }
+                }
+
                 "about" -> {
                     item {
                         SettingsCard("Citadel TV — Native Android TV Edition") {
@@ -216,6 +616,29 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun KeyStatusRow(label: String, configured: Boolean) {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF0E0E13))
+            .border(1.dp, CitadelColors.Border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(
+            if (configured) "Configured" else "Not set",
+            color = if (configured) CitadelColors.Emerald else CitadelColors.TextMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 

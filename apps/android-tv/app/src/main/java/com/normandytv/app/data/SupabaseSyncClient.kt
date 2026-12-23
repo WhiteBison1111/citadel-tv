@@ -254,6 +254,10 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             curApp.copy(
                 accentTheme = appearanceObj?.get("accentTheme")?.jsonPrimitive?.contentOrNull ?: curApp.accentTheme,
                 cardScale = appearanceObj?.get("cardScale")?.jsonPrimitive?.contentOrNull ?: curApp.cardScale,
+                heroCycleSec = appearanceObj?.get("heroCycleSec")?.jsonPrimitive?.intOrNull ?: curApp.heroCycleSec,
+                showSportsTab = appearanceObj?.get("showSportsTab")?.jsonPrimitive?.booleanOrNull ?: curApp.showSportsTab,
+                showWetubeTab = appearanceObj?.get("showWetubeTab")?.jsonPrimitive?.booleanOrNull ?: curApp.showWetubeTab,
+                showClock = appearanceObj?.get("showClock")?.jsonPrimitive?.booleanOrNull ?: curApp.showClock,
                 blurUnwatchedEpisodes = playbackObj?.get("blurUnwatchedEpisodes")?.jsonPrimitive?.booleanOrNull
                     ?: appearanceObj?.get("blurUnwatchedEpisodes")?.jsonPrimitive?.booleanOrNull
                     ?: curApp.blurUnwatchedEpisodes,

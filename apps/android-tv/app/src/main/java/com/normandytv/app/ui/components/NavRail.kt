@@ -55,17 +55,19 @@ fun NavRail(
     activeTab: AppTab,
     profile: UserProfile,
     accentColor: Color,
+    showSports: Boolean = true,
+    showWetube: Boolean = true,
     onSelect: (AppTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val items = remember {
-        listOf(
+    val items = remember(showSports, showWetube) {
+        listOfNotNull(
             RailItem(AppTab.HOME, "Home", Icons.Rounded.Home),
             RailItem(AppTab.SEARCH, "Search", Icons.Rounded.Search),
             RailItem(AppTab.WATCHLIST, "Saved", Icons.Rounded.Bookmark),
             RailItem(AppTab.LIVE_TV, "Live TV", Icons.Rounded.LiveTv),
-            RailItem(AppTab.SPORTS, "Sports", Icons.Rounded.EmojiEvents),
-            RailItem(AppTab.WETUBE, "WeTube", Icons.Rounded.PlayCircle),
+            if (showSports) RailItem(AppTab.SPORTS, "Sports", Icons.Rounded.EmojiEvents) else null,
+            if (showWetube) RailItem(AppTab.WETUBE, "WeTube", Icons.Rounded.PlayCircle) else null,
             RailItem(AppTab.SETTINGS, "Settings", Icons.Rounded.Settings),
         )
     }

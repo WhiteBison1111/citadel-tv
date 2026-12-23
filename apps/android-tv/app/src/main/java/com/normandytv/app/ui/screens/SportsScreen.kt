@@ -295,7 +295,9 @@ private fun SportsMatchHubOverlay(
     onPlayStream: (ResolvedStream) -> Unit,
 ) {
     var hubTab by remember { mutableStateOf("streams") } // streams | stats | boxscore | plays
-    var showInvalid by remember { mutableStateOf(false) }
+    var showInvalid by remember(state.appearance.autoHideInvalidSportsLinks) {
+        mutableStateOf(!state.appearance.autoHideInvalidSportsLinks)
+    }
     var boxTeamIdx by remember { mutableIntStateOf(0) }
 
     val summary = state.selectedMatchSummary

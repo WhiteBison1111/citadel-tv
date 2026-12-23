@@ -861,4 +861,16 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         val obj = getJson("/api/config/app-update${if (fresh) "?fresh=1" else ""}")
         return AppJson.decodeFromJsonElement<AppUpdateManifest>(obj)
     }
+
+    suspend fun testWorkerHealth(): Pair<Boolean, String> {
+        val start = System.currentTimeMillis()
+        return runCatching {
+            val obj = getJson("/api/health")
+            val ms = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val hasTmdb = obj["hasTmdbKey"].boolVal() == true
+            true to "Connected (${ms}ms) · TMDB on Worker: ${if (hasTmdb) "Yes" else "BYOK"}"
+        }.getOrElse { err ->
+            false to (err.message ?: "Connection failed")
+        }
+    }
 }

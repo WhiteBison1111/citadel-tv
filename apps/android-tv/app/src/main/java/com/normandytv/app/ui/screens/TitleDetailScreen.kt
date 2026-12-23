@@ -84,12 +84,13 @@ fun TitleDetailScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             item(key = "header") {
-                Box(Modifier.fillMaxWidth().height(290.dp)) {
+                Box(Modifier.fillMaxWidth().height(320.dp)) {
                     if (!backdrop.isNullOrBlank()) {
                         AsyncImage(
                             model = backdrop,
                             contentDescription = title,
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -101,7 +102,7 @@ fun TitleDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 24.dp, end = 32.dp, top = 18.dp, bottom = 18.dp),
+                            .padding(start = 24.dp, end = 32.dp, top = 24.dp, bottom = 18.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         TvPillButton(

@@ -16,6 +16,7 @@ import com.normandytv.app.data.LiveChannel
 import com.normandytv.app.data.LiveNowNext
 import com.normandytv.app.data.LocalPrefsStore
 import com.normandytv.app.data.LocalSetupPayload
+import com.normandytv.app.data.M3UPlaylistConfig
 import com.normandytv.app.data.MediaItem
 import com.normandytv.app.data.MediaShelf
 import com.normandytv.app.data.PlaybackRequest
@@ -57,6 +58,8 @@ data class AppUiState(
     val profiles: List<UserProfile> = listOf(UserProfile()),
     val activeProfileId: String = "default",
     val addons: List<InstalledAddon> = emptyList(),
+    val playlists: List<M3UPlaylistConfig> = emptyList(),
+    val workerTestStatus: String? = null,
     val watchlist: List<MediaItem> = emptyList(),
     val watchHistory: List<WatchHistoryEntry> = emptyList(),
     val heroItems: List<MediaItem> = emptyList(),
@@ -132,6 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             profiles = store.getProfiles(),
             activeProfileId = store.getActiveProfileId(),
             addons = store.getAddons(),
+            playlists = store.getPlaylists(),
             watchlist = store.getWatchlist(),
             watchHistory = store.getWatchHistory(),
             favoriteChannels = store.getFavoriteChannels(),
@@ -197,9 +201,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateAppearance(transform: (AppearancePrefs) -> AppearancePrefs) {
-        val next = transform(_state.value.appearance)
+        val prev = _state.value.appearance
+        val next = transform(prev)
         store.saveAppearance(next)
         _state.update { it.copy(appearance = next) }
+        if (
+            prev.showStreamingShelves != next.showStreamingShelves ||
+            prev.showStudioShelves != next.showStudioShelves ||
+            prev.showAddonShelves != next.showAddonShelves ||
+            prev.kidsModeOverride != next.kidsModeOverride
+        ) {
+            refreshHome(force = true)
+        }
+    }
+
+    fun reorderAddon(addonId: String, delta: Int) {
+        val cur = _state.value.addons.toMutableList()
+        val idx = cur.indexOfFirst { it.id == addonId }
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, cur.lastIndex)
+        if (target == idx) return
+        val item = cur.removeAt(idx)
+        cur.add(target, item)
+        store.saveAddons(cur)
+        _state.update { it.copy(addons = cur) }
+    }
+
+    fun togglePlaylist(playlistId: String) {
+        val next = _state.value.playlists.map {
+            if (it.id == playlistId) it.copy(enabled = !it.enabled) else it
+        }
+        store.savePlaylists(next)
+        _state.update { it.copy(playlists = next) }
+    }
+
+    fun toggleCatalogHidden(shelfKey: String) {
+        updateAppearance { prefs ->
+            val next = if (shelfKey in prefs.hiddenCatalogKeys) {
+                prefs.hiddenCatalogKeys - shelfKey
+            } else {
+                prefs.hiddenCatalogKeys + shelfKey
+            }
+            prefs.copy(hiddenCatalogKeys = next)
+        }
+    }
+
+    fun clearLocalCache() {
+        store.clearCache()
+        _state.update { it.copy(statusBanner = "Cache cleared — refreshing catalogs...") }
+        refreshHome(force = true)
+    }
+
+    fun testWorkerConnection() {
+        viewModelScope.launch {
+            _state.update { it.copy(workerTestStatus = "Testing Worker...") }
+            val (ok, msg) = workerApi.testWorkerHealth()
+            _state.update { it.copy(workerTestStatus = if (ok) "✓ $msg" else "✕ $msg") }
+        }
     }
 
     fun saveWorkerUrl(url: String) {
@@ -337,6 +395,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         profiles = snap.profiles.ifEmpty { it.profiles },
                         activeProfileId = store.getActiveProfileId(),
                         addons = store.getAddons(),
+                        playlists = store.getPlaylists(),
                         watchlist = store.getWatchlist(),
                         watchHistory = store.getWatchHistory(),
                         favoriteChannels = store.getFavoriteChannels(),
@@ -408,12 +467,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (items.isNotEmpty()) shelves.add(MediaShelf("pop-tv-kids", "Kids Shows", badge = "TMDB", items = items, hasMore = more))
                     }
                 } else {
+                    val appPrefs = _state.value.appearance
                     val movDef = async { runCatching { workerApi.fetchPopular("movie", false, 1) }.getOrNull() }
                     val tvDef = async { runCatching { workerApi.fetchPopular("series", false, 1) }.getOrNull() }
-                    val streamDef = async { runCatching { workerApi.fetchStreamingShelves("US", false) }.getOrDefault(emptyList()) }
-                    val studioDef = async { runCatching { workerApi.fetchStudioShelves(false) }.getOrDefault(emptyList()) }
+                    val streamDef = async {
+                        if (appPrefs.showStreamingShelves) runCatching { workerApi.fetchStreamingShelves("US", false) }.getOrDefault(emptyList())
+                        else emptyList()
+                    }
+                    val studioDef = async {
+                        if (appPrefs.showStudioShelves) runCatching { workerApi.fetchStudioShelves(false) }.getOrDefault(emptyList())
+                        else emptyList()
+                    }
 
                     val addonJobs = async {
+                        if (!appPrefs.showAddonShelves) return@async emptyList<MediaShelf>()
                         val catalogAddons = currentAddons.filter {
                             it.enabled && it.kind != "sports" && it.manifestUrl.isNotBlank()
                         }.take(6)

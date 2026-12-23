@@ -83,6 +83,10 @@ class LocalPrefsStore(context: Context) {
             .apply()
     }
 
+    fun clearCache() {
+        cachePrefs.edit().clear().apply()
+    }
+
     private inline fun <reified T> decode(key: String): T? {
         val raw = prefs.getString(key, null) ?: return null
         return runCatching { AppJson.decodeFromString<T>(raw) }.getOrNull()

@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -108,6 +110,10 @@ fun HomeScreen(
         }
     }
 
+    val visibleShelves = remember(state.homeShelves, state.appearance.hiddenCatalogKeys) {
+        val hidden = state.appearance.hiddenCatalogKeys.toSet()
+        state.homeShelves.filterNot { it.key in hidden }
+    }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             contentPadding = PaddingValues(bottom = 36.dp),
@@ -158,6 +164,7 @@ fun HomeScreen(
                     IsolatedHeroBanner(
                         items = state.heroItems,
                         watchlistIds = remember(state.watchlist) { state.watchlist.map { it.id }.toSet() },
+                        heroCycleSec = state.appearance.heroCycleSec,
                         accentColor = accentColor,
                         onOpenDetail = onOpenDetail,
                         onPlay = onPlay,
@@ -340,7 +347,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                items(state.homeShelves, key = { it.key }) { shelf ->
+                items(visibleShelves, key = { it.key }) { shelf ->
                     Column(Modifier.padding(start = 24.dp)) {
                         Box(Modifier.padding(end = 28.dp)) {
                             TvSectionHeader(
@@ -437,16 +444,17 @@ fun HomeScreen(
 private fun IsolatedHeroBanner(
     items: List<MediaItem>,
     watchlistIds: Set<String>,
+    heroCycleSec: Int,
     accentColor: Color,
     onOpenDetail: (MediaItem) -> Unit,
     onPlay: (MediaItem) -> Unit,
     onToggleWatchlist: (MediaItem) -> Unit,
 ) {
     var index by remember { mutableIntStateOf(0) }
-    LaunchedEffect(items.size) {
-        if (items.size <= 1) return@LaunchedEffect
+    LaunchedEffect(items.size, heroCycleSec) {
+        if (items.size <= 1 || heroCycleSec <= 0) return@LaunchedEffect
         while (true) {
-            delay(8500L)
+            delay(heroCycleSec * 1000L)
             index = (index + 1) % items.size
         }
     }
@@ -456,7 +464,7 @@ private fun IsolatedHeroBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(275.dp)
+            .height(345.dp)
             .background(CitadelColors.Background),
     ) {
         item.heroUrl?.let { url ->
@@ -464,6 +472,7 @@ private fun IsolatedHeroBanner(
                 model = url,
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -475,18 +484,26 @@ private fun IsolatedHeroBanner(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, CitadelColors.Background))),
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color(0x8809090B),
+                        0.24f to Color.Transparent,
+                        0.70f to Color(0x6609090B),
+                        1.0f to CitadelColors.Background,
+                    ),
+                ),
         )
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 24.dp, end = 40.dp, bottom = 22.dp)
-                .width(500.dp),
+                .padding(start = 28.dp, end = 40.dp, top = 28.dp, bottom = 24.dp)
+                .width(520.dp),
         ) {
             Text(
                 item.name,
                 color = Color.White,
-                fontSize = 30.sp,
+                fontSize = 28.sp,
+                lineHeight = 32.sp,
                 fontWeight = FontWeight.Black,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -536,6 +553,40 @@ private fun IsolatedHeroBanner(
                     icon = if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                     accentColor = accentColor,
                     onClick = { onToggleWatchlist(item) },
+                )
+            }
+        }
+        if (items.size > 1) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = 24.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    items.forEachIndexed { idx, _ ->
+                        val active = idx == (index % items.size)
+                        Box(
+                            modifier = Modifier
+                                .height(6.dp)
+                                .width(if (active) 20.dp else 6.dp)
+                                .clip(CircleShape)
+                                .background(if (active) Color.White else Color.White.copy(alpha = 0.38f)),
+                        )
+                    }
+                }
+                TvPillButton(
+                    label = "",
+                    icon = Icons.Rounded.ChevronLeft,
+                    accentColor = accentColor,
+                    onClick = { index = (index - 1 + items.size) % items.size },
+                )
+                TvPillButton(
+                    label = "",
+                    icon = Icons.Rounded.ChevronRight,
+                    accentColor = accentColor,
+                    onClick = { index = (index + 1) % items.size },
                 )
             }
         }
