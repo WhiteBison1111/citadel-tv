@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cloud,
+  Copy,
   GripVertical,
   Lock,
   Plus,
@@ -29,6 +30,7 @@ import {
 import { DevicePairModal } from '../components/DevicePairModal';
 import { TvQrLoginModal } from '../components/TvQrLoginModal';
 import { TvLoginApproveModal } from '../components/TvLoginApproveModal';
+import { CopyProfileAddonsModal } from '../components/CopyProfileAddonsModal';
 import {
   AVATAR_CATALOG,
   ProfileAvatar,
@@ -64,6 +66,8 @@ export const ProfilesPage: React.FC = () => {
   const {
     profiles,
     activeProfileId,
+    addons,
+    profileSettingsCache,
     selectProfile,
     addOrUpdateProfile,
     deleteProfile,
@@ -85,6 +89,7 @@ export const ProfilesPage: React.FC = () => {
   const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | 'paste' | null>(null);
   const [showTvQrModal, setShowTvQrModal] = useState(false);
   const [approveTvOpen, setApproveTvOpen] = useState(false);
+  const [showCopyAddonsModal, setShowCopyAddonsModal] = useState(false);
 
   useEffect(() => {
     return onSupabaseConfigChange(() => {
@@ -101,6 +106,33 @@ export const ProfilesPage: React.FC = () => {
   const [pinInput, setPinInput] = useState('');
   const [language, setLanguage] = useState('system');
   const [showAddForm, setShowAddForm] = useState(profiles.length === 0);
+
+  // Selective carry-over options when creating a new profile
+  const [seedSourceId, setSeedSourceId] = useState<string>(profiles[0]?.id ?? '');
+  const [seedAddonIds, setSeedAddonIds] = useState<string[]>([]);
+  const [seedIncludePlaylists, setSeedIncludePlaylists] = useState(false);
+  const [seedIncludeWetubeSubs, setSeedIncludeWetubeSubs] = useState(false);
+  const [seedIncludeAppearance, setSeedIncludeAppearance] = useState(false);
+
+  const seedSourceAddons = React.useMemo(() => {
+    if (!seedSourceId) return [];
+    if (seedSourceId === activeProfileId) return addons;
+    return profileSettingsCache[seedSourceId]?.addons ?? [];
+  }, [seedSourceId, activeProfileId, addons, profileSettingsCache]);
+
+  useEffect(() => {
+    if (!seedSourceId && profiles[0]?.id) {
+      setSeedSourceId(profiles[0].id);
+    }
+  }, [profiles, seedSourceId]);
+
+  useEffect(() => {
+    if (!seedSourceId || profileType === 'kids') {
+      setSeedAddonIds([]);
+      return;
+    }
+    setSeedAddonIds(seedSourceAddons.map((a) => a.id));
+  }, [seedSourceId, profileType, seedSourceAddons]);
 
   const [pinPromptProfile, setPinPromptProfile] = useState<UserProfile | null>(null);
   const [pinAttempt, setPinAttempt] = useState('');
@@ -155,11 +187,25 @@ export const ProfilesPage: React.FC = () => {
       language,
       maxRating: profileType === 'kids' ? 'PG' : 'NC-17',
     };
-    addOrUpdateProfile(newProfile);
+    addOrUpdateProfile(
+      newProfile,
+      profiles.length > 0 && seedSourceId
+        ? {
+            sourceProfileId: seedSourceId,
+            addonIds: seedAddonIds,
+            includePlaylists: seedIncludePlaylists,
+            includeWetubeSubs: seedIncludeWetubeSubs,
+            includeAppearance: seedIncludeAppearance,
+          }
+        : undefined,
+    );
     setName('');
     setCustomAvatarUrl('');
     setPinInput('');
     setEnablePin(false);
+    setSeedIncludePlaylists(false);
+    setSeedIncludeWetubeSubs(false);
+    setSeedIncludeAppearance(false);
     setActiveTab('home');
   };
 
@@ -437,16 +483,29 @@ export const ProfilesPage: React.FC = () => {
                 {profiles.length > 1 ? ' · Drag cards or use arrows to reorder' : ''}
               </p>
             </div>
-            <button
-              type="button"
-              data-focusable="true"
-              onClick={() => setShowAddForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-4 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add Profile</span>
-              {showAddForm ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {profiles.length > 1 && (
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setShowCopyAddonsModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-white/15 hover:text-white"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy Add-ons</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => setShowAddForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-4 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Profile</span>
+                {showAddForm ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
 
           {profiles.length === 0 ? (
@@ -517,6 +576,11 @@ export const ProfilesPage: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 truncate text-sm font-semibold text-white">
                           <span className="truncate">{p.name}</span>
+                          {idx === 0 && (
+                            <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
+                              Primary
+                            </span>
+                          )}
                           {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
                         </div>
                         <div className="flex items-center gap-1 text-[11px] text-zinc-400">
@@ -759,6 +823,121 @@ export const ProfilesPage: React.FC = () => {
             </div>
           </div>
 
+          {profiles.length > 0 && (
+            <div className="mt-5 space-y-3 rounded-2xl border border-white/10 bg-zinc-950/60 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-white">Carry Over Add-ons &amp; Settings</div>
+                  <div className="text-[11px] text-zinc-400">
+                    Choose whether to start fresh or pick specific add-ons from an existing profile.
+                  </div>
+                </div>
+                <select
+                  value={seedSourceId}
+                  onChange={(e) => setSeedSourceId(e.target.value)}
+                  aria-label="Carry over from profile"
+                  className="rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  <option value="">Start Fresh (Default Cinemeta Only)</option>
+                  {profiles.map((p, idx) => (
+                    <option key={p.id} value={p.id}>
+                      Copy from {p.name}
+                      {idx === 0 ? ' (Primary)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {seedSourceId && (
+                <>
+                  {seedSourceAddons.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-zinc-300">
+                          Add-ons ({seedAddonIds.length}/{seedSourceAddons.length} selected)
+                        </span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSeedAddonIds(seedSourceAddons.map((a) => a.id))}
+                            className="font-semibold accent-text hover:underline"
+                          >
+                            Select All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSeedAddonIds([])}
+                            className="font-semibold text-zinc-400 hover:text-white"
+                          >
+                            None
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+                        {seedSourceAddons.map((addon) => {
+                          const checked = seedAddonIds.includes(addon.id);
+                          return (
+                            <button
+                              key={addon.id}
+                              type="button"
+                              data-focusable="true"
+                              onClick={() =>
+                                setSeedAddonIds((prev) =>
+                                  prev.includes(addon.id)
+                                    ? prev.filter((id) => id !== addon.id)
+                                    : [...prev, addon.id],
+                                )
+                              }
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                checked
+                                  ? 'border-white/40 bg-white/15 text-white'
+                                  : 'border-white/10 bg-zinc-900/60 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {checked && <Check className="h-3 w-3 text-emerald-300" />}
+                              <span>{addon.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-x-4 gap-y-2 border-t border-white/10 pt-2.5 text-[11px] text-zinc-300">
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={seedIncludePlaylists}
+                        onChange={(e) => setSeedIncludePlaylists(e.target.checked)}
+                      />
+                      <span>IPTV Playlists &amp; EPG</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={seedIncludeWetubeSubs}
+                        onChange={(e) => setSeedIncludeWetubeSubs(e.target.checked)}
+                      />
+                      <span>WeTube Subscriptions &amp; Playlists</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={seedIncludeAppearance}
+                        onChange={(e) => setSeedIncludeAppearance(e.target.checked)}
+                      />
+                      <span>Layout &amp; Appearance</span>
+                    </label>
+                  </div>
+                </>
+              )}
+
+              <p className="text-[10px] text-zinc-500">
+                Watch History, Watchlist, WeTube History, and YouTube Sign-In always start fresh for each profile.
+              </p>
+            </div>
+          )}
+
           <div className="mt-5 flex justify-end gap-2">
             <button
               type="button"
@@ -853,6 +1032,12 @@ export const ProfilesPage: React.FC = () => {
         code={null}
         ephemeralKey={null}
         onClose={() => setApproveTvOpen(false)}
+      />
+
+      <CopyProfileAddonsModal
+        open={showCopyAddonsModal}
+        initialSourceProfileId={profiles[0]?.id}
+        onClose={() => setShowCopyAddonsModal(false)}
       />
     </div>
   );

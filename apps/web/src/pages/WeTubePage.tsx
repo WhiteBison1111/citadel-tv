@@ -908,6 +908,11 @@ export const WeTubePage: React.FC = () => {
             <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
               Ad-Free
             </span>
+            {activeProfile?.name && (
+              <span className="rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 text-[10px] font-semibold text-zinc-200">
+                Profile: {activeProfile.name}
+              </span>
+            )}
             {effectiveKidsMode && (
               <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300">
                 <Baby className="h-3 w-3" />

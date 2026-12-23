@@ -10,6 +10,8 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   Film,
   ListVideo,
   Play,
@@ -60,6 +62,7 @@ import {
 } from '../lib/playerBridge';
 import { matchesPreferredLanguages } from '../lib/trackLabels';
 import { DEMO_CAST_BY_TITLE, DEMO_SAMPLE_STREAMS } from '../lib/mockData';
+import { useAppStore } from '../store/useAppStore';
 
 interface TitleDetailViewProps {
   selectedTitle: StremioMeta;
@@ -128,6 +131,8 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
   onRateTitle,
   onPlayTitle,
 }) => {
+  const appearance = useAppStore((s) => s.appearance);
+  const [revealedEpisodes, setRevealedEpisodes] = useState<Record<string, boolean>>({});
   const [tmdbDetails, setTmdbDetails] = useState<TmdbTitleDetails | null>(null);
   const [seasonDetails, setSeasonDetails] = useState<TmdbSeasonDetails | null>(null);
   const [loadingSeason, setLoadingSeason] = useState(false);
@@ -155,6 +160,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
+    setRevealedEpisodes({});
   }, [selectedTitle.id]);
 
   const latestResumeForTitle = useMemo(() => {
@@ -987,6 +993,11 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                 const overview = video.overview || '';
                 const isLongOverview = overview.length > 110;
                 const epRuntime = formatRuntime(tmdb?.runtimeMin);
+                const epKey = `${selectedTitle.id}:${video.season}:${video.episode}`;
+                const isEpWatched = epPct >= 85 || isWatched || watchedIds.includes(epKey);
+                const isRevealed = Boolean(revealedEpisodes[epKey]);
+                const blurThumb = Boolean(appearance.blurUnwatchedEpisodes) && !isEpWatched && !isRevealed;
+                const blurDesc = Boolean(appearance.hideUnwatchedDescriptions) && !isEpWatched && !isRevealed;
 
                 const handlePlayEpisode = () => {
                   const idxInList = Math.max(
@@ -1010,46 +1021,75 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                     className="tv-panel group flex w-72 shrink-0 snap-start flex-col rounded-2xl p-3 transition hover:border-white/35 sm:w-80"
                   >
                     {/* Widescreen 16:9 Still Thumbnail */}
-                    <button
-                      type="button"
-                      data-focusable="true"
-                      onClick={handlePlayEpisode}
-                      className="relative aspect-video w-full shrink-0 overflow-hidden rounded-xl bg-zinc-900"
-                    >
-                      {video.thumbnail ? (
-                        <img
-                          src={video.thumbnail}
-                          alt={video.title}
-                          loading="lazy"
-                          className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-zinc-800 to-zinc-950 text-xs font-bold text-zinc-500">
-                          S{String(selectedSeason).padStart(2, '0')}E
-                          {String(episodeNumber).padStart(2, '0')}
-                        </div>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                      <span className="absolute left-2 top-2 rounded-md bg-black/75 px-2 py-0.5 text-[10px] font-bold text-white">
-                        E{String(episodeNumber).padStart(2, '0')}
-                      </span>
-                      {epPct >= 85 && (
-                        <span className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/85 px-1.5 py-0.5 text-[10px] font-bold text-black">
-                          <Check className="h-2.5 w-2.5" /> Watched
-                        </span>
-                      )}
-                      <span className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full accent-bg opacity-95 shadow transition group-hover:scale-110">
-                        <Play className="h-3.5 w-3.5 fill-current" />
-                      </span>
-                      {epPct > 0 && epPct < 85 && (
-                        <div className="absolute bottom-0 left-0 right-0 h-1 bg-zinc-800">
-                          <div
-                            style={{ width: `${epPct}%`, backgroundColor: 'var(--accent)' }}
-                            className="h-full"
+                    <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-xl bg-zinc-900">
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={handlePlayEpisode}
+                        className="relative h-full w-full"
+                      >
+                        {video.thumbnail ? (
+                          <img
+                            src={video.thumbnail}
+                            alt={video.title}
+                            loading="lazy"
+                            className={`h-full w-full object-cover transition duration-300 ${
+                              blurThumb
+                                ? 'scale-110 blur-xl brightness-75'
+                                : 'group-hover:scale-105'
+                            }`}
                           />
-                        </div>
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-zinc-800 to-zinc-950 text-xs font-bold text-zinc-500">
+                            S{String(selectedSeason).padStart(2, '0')}E
+                            {String(episodeNumber).padStart(2, '0')}
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                        {blurThumb && (
+                          <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/55 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-100 backdrop-blur-md">
+                              <EyeOff className="h-3 w-3" />
+                              Unwatched
+                            </span>
+                          </span>
+                        )}
+                        <span className="absolute left-2 top-2 rounded-md bg-black/75 px-2 py-0.5 text-[10px] font-bold text-white">
+                          E{String(episodeNumber).padStart(2, '0')}
+                        </span>
+                        {isEpWatched && (
+                          <span className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/85 px-1.5 py-0.5 text-[10px] font-bold text-black">
+                            <Check className="h-2.5 w-2.5" /> Watched
+                          </span>
+                        )}
+                        <span className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full accent-bg opacity-95 shadow transition group-hover:scale-110">
+                          <Play className="h-3.5 w-3.5 fill-current" />
+                        </span>
+                        {epPct > 0 && epPct < 85 && (
+                          <div className="absolute bottom-0 left-0 right-0 h-1 bg-zinc-800">
+                            <div
+                              style={{ width: `${epPct}%`, backgroundColor: 'var(--accent)' }}
+                              className="h-full"
+                            />
+                          </div>
+                        )}
+                      </button>
+                      {(blurThumb || blurDesc) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRevealedEpisodes((prev) => ({ ...prev, [epKey]: true }));
+                          }}
+                          title="Reveal spoiler for this episode"
+                          aria-label={`Reveal spoiler for episode ${episodeNumber}`}
+                          className="absolute right-2 top-2 z-10 inline-flex items-center gap-1 rounded-md border border-white/20 bg-black/75 px-2 py-0.5 text-[10px] font-bold text-zinc-100 backdrop-blur-sm transition hover:bg-black hover:text-white"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>Reveal</span>
+                        </button>
                       )}
-                    </button>
+                    </div>
 
                     {/* Compact Episode Metadata */}
                     <div className="mt-3 flex flex-1 flex-col">
@@ -1075,34 +1115,49 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
 
                       {overview && (
                         <div className="mt-2">
-                          <p
-                            className={`text-xs leading-relaxed text-zinc-300 ${
-                              isExpanded ? '' : 'line-clamp-2'
-                            }`}
-                          >
-                            {overview}
-                          </p>
-                          {isLongOverview && (
+                          {blurDesc ? (
                             <button
                               type="button"
                               onClick={() =>
-                                setExpandedEpisodes((prev) => ({
-                                  ...prev,
-                                  [episodeNumber]: !isExpanded,
-                                }))
+                                setRevealedEpisodes((prev) => ({ ...prev, [epKey]: true }))
                               }
-                              className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-semibold text-zinc-400 hover:text-white"
+                              className="inline-flex w-full items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-left text-[11px] font-medium text-zinc-400 transition hover:bg-white/10 hover:text-zinc-200"
                             >
-                              {isExpanded ? (
-                                <>
-                                  Less <ChevronUp className="h-3 w-3" />
-                                </>
-                              ) : (
-                                <>
-                                  More <ChevronDown className="h-3 w-3" />
-                                </>
-                              )}
+                              <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                              <span>Spoiler hidden &mdash; tap to reveal</span>
                             </button>
+                          ) : (
+                            <>
+                              <p
+                                className={`text-xs leading-relaxed text-zinc-300 ${
+                                  isExpanded ? '' : 'line-clamp-2'
+                                }`}
+                              >
+                                {overview}
+                              </p>
+                              {isLongOverview && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedEpisodes((prev) => ({
+                                      ...prev,
+                                      [episodeNumber]: !isExpanded,
+                                    }))
+                                  }
+                                  className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-semibold text-zinc-400 hover:text-white"
+                                >
+                                  {isExpanded ? (
+                                    <>
+                                      Less <ChevronUp className="h-3 w-3" />
+                                    </>
+                                  ) : (
+                                    <>
+                                      More <ChevronDown className="h-3 w-3" />
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       )}

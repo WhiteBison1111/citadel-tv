@@ -748,6 +748,8 @@ export interface AppearanceSettings {
   showWetubeTab?: boolean;
   showCardTitles?: boolean;
   showMediaTypeBadge?: boolean;
+  blurUnwatchedEpisodes?: boolean;
+  hideUnwatchedDescriptions?: boolean;
   showWatchlistRow?: boolean;
   showGenreBar?: boolean;
   enabledGenres?: string[];

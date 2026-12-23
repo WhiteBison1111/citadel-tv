@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Cloud,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -98,6 +99,7 @@ import {
 } from '../lib/supabase';
 import { DevicePairModal } from '../components/DevicePairModal';
 import { TvLoginApproveModal } from '../components/TvLoginApproveModal';
+import { CopyProfileAddonsModal } from '../components/CopyProfileAddonsModal';
 import { getDeviceLocale } from '../lib/playerBridge';
 import {
   findInstalledSportsPreset,
@@ -131,6 +133,8 @@ type SettingsSection =
 
 export const SettingsPage: React.FC = () => {
   const {
+    profiles,
+    activeProfileId,
     titleOptimizer,
     setTitleOptimizer,
     controlCenter,
@@ -263,6 +267,8 @@ export const SettingsPage: React.FC = () => {
   const [supaConfigMsg, setSupaConfigMsg] = useState<string | null>(null);
   const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | 'paste' | null>(null);
   const [approveTvOpen, setApproveTvOpen] = useState(false);
+  const [showCopyAddonsModal, setShowCopyAddonsModal] = useState(false);
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const [apkQrDataUrl, setApkQrDataUrl] = useState<string>('');
 
   const LATEST_APK_URL =
@@ -1921,6 +1927,52 @@ export const SettingsPage: React.FC = () => {
               </div>
               <div className="flex items-center justify-between px-4 py-3 text-xs">
                 <div>
+                  <div className="font-semibold text-white">Blur Unwatched Episode Thumbnails</div>
+                  <div className="text-zinc-400">
+                    Blur TV episode stills until watched or manually revealed (avoids spoilers)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() =>
+                    setAppearance({
+                      ...appearance,
+                      blurUnwatchedEpisodes: !appearance.blurUnwatchedEpisodes,
+                    })
+                  }
+                  className={`rounded-full px-3.5 py-1 font-bold ${
+                    appearance.blurUnwatchedEpisodes ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {appearance.blurUnwatchedEpisodes ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-xs">
+                <div>
+                  <div className="font-semibold text-white">Hide Unwatched Episode Descriptions</div>
+                  <div className="text-zinc-400">
+                    Mask episode synopses until watched or tapped to reveal
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() =>
+                    setAppearance({
+                      ...appearance,
+                      hideUnwatchedDescriptions: !appearance.hideUnwatchedDescriptions,
+                    })
+                  }
+                  className={`rounded-full px-3.5 py-1 font-bold ${
+                    appearance.hideUnwatchedDescriptions ? 'accent-bg' : 'bg-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {appearance.hideUnwatchedDescriptions ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3 text-xs">
+                <div>
                   <div className="font-semibold text-white">Show Search Bar</div>
                   <div className="text-zinc-400">Toggle search bar on the Library screen</div>
                 </div>
@@ -3381,6 +3433,22 @@ export const SettingsPage: React.FC = () => {
               <p className="mt-1 text-xs text-zinc-400">
                 Connect AIOStreams, AIOMetadata, PlavioHD, Real-Debrid / TorBox, and BYO M3U or Xtream guides.
               </p>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs">
+                <span className="text-zinc-300">
+                  Profile: <strong className="text-white">{activeProfile?.name ?? 'Default'}</strong> &mdash; Add-ons &amp; playlists here belong only to this profile.
+                </span>
+                {profiles.length > 1 && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setShowCopyAddonsModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-semibold text-white transition hover:bg-white/20"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy Add-ons Between Profiles</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="space-y-3 rounded-2xl border border-white/10 bg-zinc-900/70 p-4">
@@ -5378,6 +5446,12 @@ export const SettingsPage: React.FC = () => {
         code={null}
         ephemeralKey={null}
         onClose={() => setApproveTvOpen(false)}
+      />
+
+      <CopyProfileAddonsModal
+        open={showCopyAddonsModal}
+        initialSourceProfileId={activeProfileId}
+        onClose={() => setShowCopyAddonsModal(false)}
       />
     </div>
   );

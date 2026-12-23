@@ -8,11 +8,15 @@ import {
   DEFAULT_ENABLED_STUDIO_IDS,
   DEFAULT_PUBLIC_IPTV_PRESET_IDS,
   DEFAULT_TITLE_OPTIMIZER_CONFIG,
+  WATCH_HISTORY_CLEAR_ALL_KEY,
   decryptKeyVault,
   encryptKeyVault,
   mergeSyncedByokKeys,
+  mergeWatchHistoryWithTombstones,
   normalizeManifestUrl,
   pickSyncableByokKeys,
+  pruneWatchTombstones,
+  watchEntryKey,
   type AppearanceSettings,
   type ByokBackendConfig,
   type CastMember,
@@ -71,6 +75,33 @@ import {
 export type ActiveTab = 'home' | 'live' | 'sports' | 'wetube' | 'profiles' | 'settings';
 
 export type ReplaySportSortMode = 'favorites' | 'default' | 'az' | 'za';
+
+export interface YoutubeAccountSession {
+  accessToken: string;
+  expiresAt: number;
+  channelName: string;
+  channelAvatar?: string;
+  channelId?: string;
+}
+
+export interface ProfileSeedOptions {
+  /** Profile ID to copy selected add-ons/settings from (null = start fresh with default Cinemeta only). */
+  sourceProfileId: string | null;
+  /** Exact addon IDs to carry over from the source profile. */
+  addonIds?: string[];
+  includePlaylists?: boolean;
+  includeWetubeSubs?: boolean;
+  includeAppearance?: boolean;
+}
+
+export interface CopyProfileAddonsOptions {
+  sourceProfileId: string;
+  targetProfileIds: string[];
+  addonIds: string[];
+  mode: 'merge' | 'replace';
+  includePlaylists?: boolean;
+  includeWetubeSubs?: boolean;
+}
 
 export interface ActivePlaybackSession {
   mediaId: string;
@@ -135,13 +166,8 @@ interface AppState {
   wetubePlaylists: WeTubePlaylistRef[];
   wetubeHistory: WeTubeVideo[];
   wetubeSponsorBlock: boolean;
-  youtubeAccount: {
-    accessToken: string;
-    expiresAt: number;
-    channelName: string;
-    channelAvatar?: string;
-    channelId?: string;
-  } | null;
+  youtubeAccount: YoutubeAccountSession | null;
+  youtubeAccountsByProfile: Record<string, YoutubeAccountSession | null>;
   kidsModeOverride: boolean;
   wetubeKidsMode: boolean;
   wetubeAutoplayNext: boolean;
@@ -167,6 +193,7 @@ interface AppState {
 
   // Watch History & Sports Pinned Score
   watchHistory: Record<string, WatchHistoryEntry[]>;
+  watchHistoryTombstones: Record<string, Record<string, string>>;
   followedTeams: string[];
   favoriteSports: SportKey[];
   favoriteLeagues: string[];
@@ -192,7 +219,8 @@ interface AppState {
     options?: { interactiveLogin?: boolean },
   ) => Promise<void>;
   syncNow: () => Promise<void>;
-  addOrUpdateProfile: (profile: UserProfile) => void;
+  addOrUpdateProfile: (profile: UserProfile, seedOptions?: ProfileSeedOptions) => void;
+  copyProfileAddons: (opts: CopyProfileAddonsOptions) => Promise<{ updatedProfiles: number; copiedAddons: number }>;
   selectProfile: (profileId: string) => void;
   unlockProfile: (profileId: string) => void;
   deleteProfile: (profileId: string) => void;
@@ -219,7 +247,7 @@ interface AppState {
   addWetubePlaylist: (pl: WeTubePlaylistRef) => void;
   removeWetubePlaylist: (playlistId: string) => void;
   importWetubeHistory: (videos: WeTubeVideo[]) => number;
-  setYoutubeAccount: (acct: AppState['youtubeAccount']) => void;
+  setYoutubeAccount: (acct: YoutubeAccountSession | null) => void;
   recordWetubeHistory: (video: WeTubeVideo) => void;
   clearWetubeHistory: () => void;
   setWetubeSponsorBlock: (enabled: boolean) => void;
@@ -309,6 +337,8 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   showWetubeTab: true,
   showCardTitles: true,
   showMediaTypeBadge: true,
+  blurUnwatchedEpisodes: false,
+  hideUnwatchedDescriptions: false,
   showWatchlistRow: true,
   showGenreBar: true,
   enabledGenres: DEFAULT_ENABLED_GENRES,
@@ -379,15 +409,12 @@ export const DEFAULT_BYOK: ByokBackendConfig = {
   transmuxServerUrl: '',
 };
 
-function createAccountScopedDefaults(): Partial<AppState> {
+function createProfileScopedDefaults(profile?: UserProfile): Partial<AppState> {
   return {
-    profileSettingsCache: {},
-    unlockedProfileIds: [],
     titleOptimizer: DEFAULT_TITLE_OPTIMIZER_CONFIG,
     controlCenter: DEFAULT_CONTROL_CENTER,
-    addons: DEFAULT_ADDONS,
+    addons: DEFAULT_ADDONS.map((a) => ({ ...a })),
     playlists: [],
-    byoChannels: [],
     epgSources: [],
     favoriteChannels: [],
     favoriteLiveGroups: [],
@@ -400,7 +427,7 @@ function createAccountScopedDefaults(): Partial<AppState> {
     wetubeHistory: [],
     wetubeSponsorBlock: true,
     kidsModeOverride: false,
-    wetubeKidsMode: false,
+    wetubeKidsMode: profile?.type === 'kids',
     wetubeAutoplayNext: true,
     wetubeCardScale: 'md',
     wetubeLayout: 'grid',
@@ -415,18 +442,30 @@ function createAccountScopedDefaults(): Partial<AppState> {
     watchlist: [],
     watchedIds: [],
     tasteProfile: DEFAULT_TASTE_PROFILE,
-    watchHistory: {},
     followedTeams: ['northfield'],
     favoriteSports: [],
     favoriteLeagues: [],
-    pinnedMatch: null,
     favoriteReplaySports: [],
     replaySportSort: 'favorites',
+  };
+}
+
+function createAccountScopedDefaults(): Partial<AppState> {
+  return {
+    profileSettingsCache: {},
+    unlockedProfileIds: [],
+    byoChannels: [],
+    youtubeAccount: null,
+    youtubeAccountsByProfile: {},
+    watchHistory: {},
+    watchHistoryTombstones: {},
+    pinnedMatch: null,
     pendingProfilePicker: false,
     selectedTitle: null,
     selectedActorId: null,
     selectedActorName: null,
     activePlayback: null,
+    ...createProfileScopedDefaults(),
   };
 }
 
@@ -444,12 +483,14 @@ function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
     enabledPublicLivePresets: state.enabledPublicLivePresets,
     wetubeSubscriptions: state.wetubeSubscriptions,
     wetubePlaylists: state.wetubePlaylists,
+    wetubeHistory: state.wetubeHistory.slice(0, 50),
     wetubeSponsorBlock: state.wetubeSponsorBlock,
     kidsModeOverride: state.kidsModeOverride,
     wetubeKidsMode: state.wetubeKidsMode,
     wetubeAutoplayNext: state.wetubeAutoplayNext,
     wetubeCardScale: state.wetubeCardScale,
     wetubeLayout: state.wetubeLayout,
+    watchHistoryTombstones: state.watchHistoryTombstones[state.activeProfileId] ?? {},
     followedTeams: state.followedTeams,
     favoriteSports: state.favoriteSports,
     favoriteLeagues: state.favoriteLeagues,
@@ -533,42 +574,14 @@ function resolveAccountKeySync(
   return {};
 }
 
-function mergeWatchEntries(
-  localList: WatchHistoryEntry[],
-  remoteList: WatchHistoryEntry[],
-): { merged: WatchHistoryEntry[]; uploadCandidates: WatchHistoryEntry[] } {
-  const byKey = new Map<string, WatchHistoryEntry>();
-  const remoteTimes = new Map<string, number>();
-
-  for (const r of remoteList) {
-    const key = `${r.mediaId}:${r.season ?? 0}:${r.episode ?? 0}`;
-    remoteTimes.set(key, Date.parse(r.updatedAt) || 0);
-    byKey.set(key, r);
-  }
-
-  const uploadCandidates: WatchHistoryEntry[] = [];
-  for (const l of localList) {
-    const key = `${l.mediaId}:${l.season ?? 0}:${l.episode ?? 0}`;
-    const lTime = Date.parse(l.updatedAt) || 0;
-    const rTime = remoteTimes.get(key) ?? -1;
-    if (lTime > rTime) {
-      byKey.set(key, l);
-      uploadCandidates.push(l);
-    }
-  }
-
-  const merged = [...byKey.values()]
-    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
-    .slice(0, 80);
-
-  return { merged, uploadCandidates };
-}
-
 function normalizeLocalProfileUuids(state: AppState): {
   profiles: UserProfile[];
   activeProfileId: string;
   unlockedProfileIds: string[];
   watchHistory: Record<string, WatchHistoryEntry[]>;
+  watchHistoryTombstones: Record<string, Record<string, string>>;
+  profileSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>>;
+  youtubeAccountsByProfile: Record<string, YoutubeAccountSession | null>;
 } {
   const idMap = new Map<string, string>();
   const profiles = state.profiles.map((p) => {
@@ -588,8 +601,28 @@ function normalizeLocalProfileUuids(state: AppState): {
     const mappedKey = idMap.get(k) ?? k;
     watchHistory[mappedKey] = entries;
   }
+  const watchHistoryTombstones: Record<string, Record<string, string>> = {};
+  for (const [k, map] of Object.entries(state.watchHistoryTombstones ?? {})) {
+    watchHistoryTombstones[idMap.get(k) ?? k] = map;
+  }
+  const profileSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>> = {};
+  for (const [k, snap] of Object.entries(state.profileSettingsCache ?? {})) {
+    profileSettingsCache[idMap.get(k) ?? k] = snap;
+  }
+  const youtubeAccountsByProfile: Record<string, YoutubeAccountSession | null> = {};
+  for (const [k, acct] of Object.entries(state.youtubeAccountsByProfile ?? {})) {
+    youtubeAccountsByProfile[idMap.get(k) ?? k] = acct;
+  }
 
-  return { profiles, activeProfileId, unlockedProfileIds, watchHistory };
+  return {
+    profiles,
+    activeProfileId,
+    unlockedProfileIds,
+    watchHistory,
+    watchHistoryTombstones,
+    profileSettingsCache,
+    youtubeAccountsByProfile,
+  };
 }
 
 function applySettingsSnapshot(
@@ -610,6 +643,7 @@ function applySettingsSnapshot(
   if (Array.isArray(snap.enabledPublicLivePresets)) next.enabledPublicLivePresets = snap.enabledPublicLivePresets;
   if (Array.isArray(snap.wetubeSubscriptions)) next.wetubeSubscriptions = snap.wetubeSubscriptions;
   if (Array.isArray(snap.wetubePlaylists)) next.wetubePlaylists = snap.wetubePlaylists;
+  if (Array.isArray(snap.wetubeHistory)) next.wetubeHistory = snap.wetubeHistory;
   if (typeof snap.wetubeSponsorBlock === 'boolean') next.wetubeSponsorBlock = snap.wetubeSponsorBlock;
   if (typeof snap.kidsModeOverride === 'boolean') next.kidsModeOverride = snap.kidsModeOverride;
   if (typeof snap.wetubeKidsMode === 'boolean') next.wetubeKidsMode = snap.wetubeKidsMode;
@@ -652,8 +686,16 @@ function applySettingsSnapshot(
 }
 
 function triggerSettingsCloudSync(state: AppState): void {
-  if (!state.cloudUserId || !isValidUuid(state.activeProfileId)) return;
   const payload = buildSettingsPayload(state);
+  if (state.activeProfileId) {
+    useAppStore.setState((cur) => ({
+      profileSettingsCache: {
+        ...cur.profileSettingsCache,
+        [state.activeProfileId]: payload,
+      },
+    }));
+  }
+  if (!state.cloudUserId || !isValidUuid(state.activeProfileId)) return;
   setTimeout(() => {
     void syncProfileSettingsToCloud(state.activeProfileId, payload).catch((err) => {
       useAppStore.setState({
@@ -705,6 +747,7 @@ export const useAppStore = create<AppState>()(
       wetubeHistory: [],
       wetubeSponsorBlock: true,
       youtubeAccount: null,
+      youtubeAccountsByProfile: {},
       kidsModeOverride: false,
       wetubeKidsMode: false,
       wetubeAutoplayNext: true,
@@ -729,6 +772,7 @@ export const useAppStore = create<AppState>()(
       vaultUnlocked: false,
 
       watchHistory: {},
+      watchHistoryTombstones: {},
       followedTeams: ['northfield'],
       favoriteSports: [],
       favoriteLeagues: [],
@@ -876,21 +920,48 @@ export const useAppStore = create<AppState>()(
 
           const latestLocal = get();
           const mergedHistory: Record<string, WatchHistoryEntry[]> = { ...latestLocal.watchHistory };
+          const mergedTombstonesByProfile: Record<string, Record<string, string>> = {
+            ...latestLocal.watchHistoryTombstones,
+          };
           const pendingUploads: Array<{ pid: string; entries: WatchHistoryEntry[] }> = [];
+          const pendingDeletes: Array<{
+            pid: string;
+            keys: Array<{ mediaId: string; season?: number; episode?: number }>;
+          }> = [];
+          const tombstonesDirtyPids = new Set<string>();
 
           for (const rp of remote.profiles) {
             const localEntries = latestLocal.watchHistory[rp.id] ?? [];
             const remoteEntries = remote.watchHistoryByProfileId[rp.id] ?? [];
-            const { merged, uploadCandidates } = mergeWatchEntries(localEntries, remoteEntries);
+            const localTombs = latestLocal.watchHistoryTombstones[rp.id] ?? {};
+            const remoteTombs = remote.settingsByProfileId[rp.id]?.watchHistoryTombstones ?? {};
+            const { merged, uploadCandidates, remoteDeleteKeys, mergedTombstones } =
+              mergeWatchHistoryWithTombstones(localEntries, remoteEntries, localTombs, remoteTombs);
             mergedHistory[rp.id] = merged;
+            mergedTombstonesByProfile[rp.id] = mergedTombstones;
+            if (JSON.stringify(mergedTombstones) !== JSON.stringify(remoteTombs)) {
+              tombstonesDirtyPids.add(rp.id);
+            }
             if (uploadCandidates.length > 0) {
               pendingUploads.push({ pid: rp.id, entries: uploadCandidates });
+            }
+            if (remoteDeleteKeys.length > 0) {
+              pendingDeletes.push({ pid: rp.id, keys: remoteDeleteKeys });
             }
           }
 
           if (pendingUploads.length > 0) {
             void Promise.all(
               pendingUploads.map((item) => syncWatchHistoryBatchToCloud(item.pid, item.entries)),
+            );
+          }
+          if (pendingDeletes.length > 0) {
+            void Promise.all(
+              pendingDeletes.flatMap((item) =>
+                item.keys.map((k) =>
+                  deleteWatchHistoryFromCloud(item.pid, k.mediaId, k.season, k.episode).catch(() => {}),
+                ),
+              ),
             );
           }
 
@@ -901,7 +972,11 @@ export const useAppStore = create<AppState>()(
           );
           const mergedActiveSettings: Partial<CloudProfileSettingsPayload> | undefined =
             activeRemoteSettings || resolvedKeySync.keySyncMode
-              ? { ...(activeRemoteSettings ?? {}), ...resolvedKeySync }
+              ? {
+                  ...(activeRemoteSettings ?? {}),
+                  ...resolvedKeySync,
+                  watchHistoryTombstones: mergedTombstonesByProfile[nextActiveId] ?? {},
+                }
               : undefined;
           const preferredOrder =
             activeRemoteSettings?.profileOrder ??
@@ -919,10 +994,31 @@ export const useAppStore = create<AppState>()(
                   return ia - ib;
                 })
               : remote.profiles;
+          const nextSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>> = {
+            ...remote.settingsByProfileId,
+          };
+          for (const pid of tombstonesDirtyPids) {
+            if (nextSettingsCache[pid]) {
+              nextSettingsCache[pid] = {
+                ...nextSettingsCache[pid],
+                watchHistoryTombstones: mergedTombstonesByProfile[pid] ?? {},
+              };
+            }
+          }
           if (!activeRemoteSettings || Object.keys(activeRemoteSettings).length === 0) {
-            void syncProfileSettingsToCloud(nextActiveId, buildSettingsPayload(latestLocal));
+            void syncProfileSettingsToCloud(nextActiveId, {
+              ...buildSettingsPayload(latestLocal),
+              watchHistoryTombstones: mergedTombstonesByProfile[nextActiveId] ?? {},
+            });
+          } else if (tombstonesDirtyPids.has(nextActiveId)) {
+            void syncProfileSettingsToCloud(nextActiveId, {
+              ...buildSettingsPayload(latestLocal),
+              ...(mergedActiveSettings ?? {}),
+              watchHistoryTombstones: mergedTombstonesByProfile[nextActiveId] ?? {},
+            }).catch(() => {});
           }
 
+          const targetProfile = orderedRemoteProfiles.find((p) => p.id === nextActiveId);
           set({
             profiles: orderedRemoteProfiles,
             activeProfileId: nextActiveId,
@@ -932,7 +1028,10 @@ export const useAppStore = create<AppState>()(
             },
             pendingProfilePicker: shouldPromptPicker,
             watchHistory: mergedHistory,
-            profileSettingsCache: remote.settingsByProfileId,
+            watchHistoryTombstones: mergedTombstonesByProfile,
+            profileSettingsCache: nextSettingsCache,
+            youtubeAccount: latestLocal.youtubeAccountsByProfile[nextActiveId] ?? null,
+            ...createProfileScopedDefaults(targetProfile),
             ...applySettingsSnapshot(mergedActiveSettings, latestLocal),
             cloudSyncStatus: 'synced',
             cloudLastSyncedAt: new Date().toISOString(),
@@ -978,6 +1077,9 @@ export const useAppStore = create<AppState>()(
               activeProfileId: normalized.activeProfileId,
               unlockedProfileIds: normalized.unlockedProfileIds,
               watchHistory: normalized.watchHistory,
+              watchHistoryTombstones: normalized.watchHistoryTombstones,
+              profileSettingsCache: normalized.profileSettingsCache,
+              youtubeAccountsByProfile: normalized.youtubeAccountsByProfile,
             });
           }
           await syncProfilesToCloud(s.cloudUserId, normalized.profiles);
@@ -995,42 +1097,268 @@ export const useAppStore = create<AppState>()(
         }
       },
 
-      addOrUpdateProfile: (profile) =>
-        set((s) => {
-          const exists = s.profiles.some((p) => p.id === profile.id);
-          const nextProfiles = exists
-            ? s.profiles.map((p) => (p.id === profile.id ? profile : p))
-            : [...s.profiles, profile];
+      addOrUpdateProfile: (profile, seedOptions) => {
+        const s = get();
+        const exists = s.profiles.some((p) => p.id === profile.id);
+        const nextProfiles = exists
+          ? s.profiles.map((p) => (p.id === profile.id ? profile : p))
+          : [...s.profiles, profile];
+
+        if (exists) {
+          set({ profiles: nextProfiles });
           if (s.cloudUserId && isValidUuid(s.cloudUserId)) {
-            void syncProfilesToCloud(s.cloudUserId, nextProfiles)
-              .then(() => {
-                if (!exists && isValidUuid(profile.id)) {
-                  return syncProfileSettingsToCloud(profile.id, buildSettingsPayload(s));
-                }
-              })
-              .catch(() => {});
+            void syncProfilesToCloud(s.cloudUserId, nextProfiles).catch(() => {});
           }
-          return {
-            profiles: nextProfiles,
-            activeProfileId: profile.id,
-            pendingProfilePicker: false,
-            lastProfileByUserId: s.cloudUserId
-              ? { ...s.lastProfileByUserId, [s.cloudUserId]: profile.id }
-              : s.lastProfileByUserId,
-            unlockedProfileIds: [...new Set([...s.unlockedProfileIds, profile.id])],
+          return;
+        }
+
+        // Persist outgoing active profile's live state & YouTube session before switching
+        const prevId = s.activeProfileId;
+        const outgoingSnapshot = prevId ? buildSettingsPayload(s) : null;
+        const nextCache: Record<string, Partial<CloudProfileSettingsPayload>> = {
+          ...s.profileSettingsCache,
+          ...(prevId && outgoingSnapshot ? { [prevId]: outgoingSnapshot } : {}),
+        };
+        const nextYtMap: Record<string, YoutubeAccountSession | null> = {
+          ...s.youtubeAccountsByProfile,
+          ...(prevId ? { [prevId]: s.youtubeAccount } : {}),
+          [profile.id]: null,
+        };
+
+        // Build isolated defaults for the new profile, carrying over ONLY what the user selected
+        const seedDefaults = createProfileScopedDefaults(profile);
+        let seededStatePatch: Partial<AppState> = { ...seedDefaults };
+        if (seedOptions?.sourceProfileId) {
+          const srcSnap =
+            seedOptions.sourceProfileId === prevId
+              ? outgoingSnapshot
+              : nextCache[seedOptions.sourceProfileId];
+          if (srcSnap) {
+            if (Array.isArray(seedOptions.addonIds)) {
+              const wanted = new Set(seedOptions.addonIds);
+              const carriedAddons = (srcSnap.addons ?? [])
+                .filter((a) => wanted.has(a.id))
+                .map((a) => ({ ...a }));
+              if (carriedAddons.length > 0) {
+                seededStatePatch.addons = carriedAddons;
+              }
+            }
+            if (seedOptions.includePlaylists) {
+              seededStatePatch.playlists = (srcSnap.playlists ?? []).map((p) => ({ ...p }));
+              seededStatePatch.epgSources = (srcSnap.epgSources ?? []).map((e) => ({ ...e }));
+            }
+            if (seedOptions.includeWetubeSubs) {
+              seededStatePatch.wetubeSubscriptions = (srcSnap.wetubeSubscriptions ?? []).map((c) => ({ ...c }));
+              seededStatePatch.wetubePlaylists = (srcSnap.wetubePlaylists ?? []).map((p) => ({ ...p }));
+            }
+            if (seedOptions.includeAppearance && srcSnap.appearance) {
+              seededStatePatch.appearance = { ...DEFAULT_APPEARANCE, ...srcSnap.appearance };
+            }
+          }
+        }
+
+        const newProfilePayload = buildSettingsPayload({
+          ...s,
+          ...seededStatePatch,
+          profiles: nextProfiles,
+          activeProfileId: profile.id,
+          watchHistoryTombstones: { ...s.watchHistoryTombstones, [profile.id]: {} },
+        });
+        nextCache[profile.id] = newProfilePayload;
+
+        set({
+          ...seededStatePatch,
+          profiles: nextProfiles,
+          activeProfileId: profile.id,
+          profileSettingsCache: nextCache,
+          youtubeAccount: null,
+          youtubeAccountsByProfile: nextYtMap,
+          pendingProfilePicker: false,
+          selectedTitle: null,
+          selectedActorId: null,
+          selectedActorName: null,
+          librarySearchOpen: false,
+          lastProfileByUserId: s.cloudUserId
+            ? { ...s.lastProfileByUserId, [s.cloudUserId]: profile.id }
+            : s.lastProfileByUserId,
+          unlockedProfileIds: [...new Set([...s.unlockedProfileIds, profile.id])],
+        });
+
+        if (s.cloudUserId && isValidUuid(s.cloudUserId)) {
+          void syncProfilesToCloud(s.cloudUserId, nextProfiles)
+            .then(() => {
+              if (isValidUuid(profile.id)) {
+                return syncProfileSettingsToCloud(profile.id, newProfilePayload);
+              }
+            })
+            .catch(() => {});
+        }
+      },
+
+      copyProfileAddons: async ({
+        sourceProfileId,
+        targetProfileIds,
+        addonIds,
+        mode,
+        includePlaylists,
+        includeWetubeSubs,
+      }) => {
+        const s = get();
+        const srcSnap: Partial<CloudProfileSettingsPayload> =
+          sourceProfileId === s.activeProfileId
+            ? buildSettingsPayload(s)
+            : (s.profileSettingsCache[sourceProfileId] ?? {});
+
+        const wantedIds = new Set(addonIds);
+        const chosenAddons = (srcSnap.addons ?? [])
+          .filter((a) => wantedIds.has(a.id))
+          .map((a) => ({ ...a }));
+
+        const targets = targetProfileIds.filter(
+          (id) => id !== sourceProfileId && s.profiles.some((p) => p.id === id),
+        );
+        if (targets.length === 0) {
+          return { updatedProfiles: 0, copiedAddons: 0 };
+        }
+
+        const nextCache: Record<string, Partial<CloudProfileSettingsPayload>> = {
+          ...s.profileSettingsCache,
+        };
+        const syncTasks: Array<Promise<void>> = [];
+        let activePatch: Partial<AppState> | null = null;
+
+        for (const targetId of targets) {
+          const targetProfile = s.profiles.find((p) => p.id === targetId);
+          const baseState = buildSettingsPayload({
+            ...s,
+            ...createProfileScopedDefaults(targetProfile),
+            ...applySettingsSnapshot(
+              targetId === s.activeProfileId ? buildSettingsPayload(s) : nextCache[targetId],
+              s,
+            ),
+            activeProfileId: targetId,
+          });
+
+          let nextAddons: InstalledAddon[];
+          if (mode === 'replace') {
+            nextAddons = chosenAddons.map((a) => ({ ...a }));
+          } else {
+            const existing = baseState.addons ?? [];
+            const seenUrls = new Set(existing.map((a) => normalizeManifestUrl(a.manifestUrl).toLowerCase()));
+            const toAdd = chosenAddons.filter((a) => {
+              const norm = normalizeManifestUrl(a.manifestUrl).toLowerCase();
+              if (!norm || seenUrls.has(norm)) return false;
+              seenUrls.add(norm);
+              return true;
+            });
+            nextAddons = [...existing, ...toAdd];
+          }
+
+          const updatedPayload: CloudProfileSettingsPayload = {
+            ...baseState,
+            addons: nextAddons,
+            ...(includePlaylists
+              ? {
+                  playlists: [
+                    ...(baseState.playlists ?? []),
+                    ...(srcSnap.playlists ?? []).filter(
+                      (p) => !(baseState.playlists ?? []).some((e) => e.url === p.url),
+                    ),
+                  ],
+                  epgSources: [
+                    ...(baseState.epgSources ?? []),
+                    ...(srcSnap.epgSources ?? []).filter(
+                      (e) => !(baseState.epgSources ?? []).some((ex) => ex.url === e.url),
+                    ),
+                  ],
+                }
+              : {}),
+            ...(includeWetubeSubs
+              ? {
+                  wetubeSubscriptions: [
+                    ...(baseState.wetubeSubscriptions ?? []),
+                    ...(srcSnap.wetubeSubscriptions ?? []).filter(
+                      (c) =>
+                        !(baseState.wetubeSubscriptions ?? []).some(
+                          (ex) => ex.channelId === c.channelId,
+                        ),
+                    ),
+                  ].slice(0, 120),
+                  wetubePlaylists: [
+                    ...(baseState.wetubePlaylists ?? []),
+                    ...(srcSnap.wetubePlaylists ?? []).filter(
+                      (p) =>
+                        !(baseState.wetubePlaylists ?? []).some(
+                          (ex) => ex.playlistId === p.playlistId,
+                        ),
+                    ),
+                  ].slice(0, 40),
+                }
+              : {}),
           };
-        }),
+
+          nextCache[targetId] = updatedPayload;
+          if (targetId === s.activeProfileId) {
+            activePatch = {
+              addons: updatedPayload.addons,
+              ...(includePlaylists
+                ? { playlists: updatedPayload.playlists, epgSources: updatedPayload.epgSources }
+                : {}),
+              ...(includeWetubeSubs
+                ? {
+                    wetubeSubscriptions: updatedPayload.wetubeSubscriptions,
+                    wetubePlaylists: updatedPayload.wetubePlaylists,
+                  }
+                : {}),
+            };
+          }
+          if (s.cloudUserId && isValidUuid(targetId)) {
+            syncTasks.push(syncProfileSettingsToCloud(targetId, updatedPayload).catch(() => {}));
+          }
+        }
+
+        set({
+          profileSettingsCache: nextCache,
+          ...(activePatch ?? {}),
+        });
+        if (syncTasks.length > 0) {
+          await Promise.all(syncTasks);
+        }
+        return { updatedProfiles: targets.length, copiedAddons: chosenAddons.length };
+      },
 
       selectProfile: (activeProfileId) => {
         const s = get();
-        const cached = s.profileSettingsCache[activeProfileId];
+        if (activeProfileId === s.activeProfileId) {
+          set({ pendingProfilePicker: false });
+          return;
+        }
+        const prevId = s.activeProfileId;
+        const outgoingSnapshot = prevId ? buildSettingsPayload(s) : null;
+        const nextCache: Record<string, Partial<CloudProfileSettingsPayload>> = {
+          ...s.profileSettingsCache,
+          ...(prevId && outgoingSnapshot ? { [prevId]: outgoingSnapshot } : {}),
+        };
+        const nextYtMap: Record<string, YoutubeAccountSession | null> = {
+          ...s.youtubeAccountsByProfile,
+          ...(prevId ? { [prevId]: s.youtubeAccount } : {}),
+        };
+        const targetProfile = s.profiles.find((p) => p.id === activeProfileId);
+        const cached = nextCache[activeProfileId];
         set({
           activeProfileId,
+          profileSettingsCache: nextCache,
+          youtubeAccountsByProfile: nextYtMap,
+          youtubeAccount: nextYtMap[activeProfileId] ?? null,
           pendingProfilePicker: false,
+          selectedTitle: null,
+          selectedActorId: null,
+          selectedActorName: null,
+          librarySearchOpen: false,
           lastProfileByUserId: s.cloudUserId
             ? { ...s.lastProfileByUserId, [s.cloudUserId]: activeProfileId }
             : s.lastProfileByUserId,
-          tasteProfile: cached?.tasteProfile ?? DEFAULT_TASTE_PROFILE,
+          ...createProfileScopedDefaults(targetProfile),
           ...applySettingsSnapshot(cached, s),
         });
         if (s.cloudUserId && isValidUuid(activeProfileId)) {
@@ -1038,14 +1366,26 @@ export const useAppStore = create<AppState>()(
             .then((remoteSettings) => {
               if (!remoteSettings) return;
               const latest = get();
+              const target = latest.profiles.find((p) => p.id === activeProfileId);
+              const mergedTombs = pruneWatchTombstones({
+                ...(latest.watchHistoryTombstones[activeProfileId] ?? {}),
+                ...(remoteSettings.watchHistoryTombstones ?? {}),
+              });
               set({
                 profileSettingsCache: {
                   ...latest.profileSettingsCache,
-                  [activeProfileId]: remoteSettings,
+                  [activeProfileId]: {
+                    ...remoteSettings,
+                    watchHistoryTombstones: mergedTombs,
+                  },
+                },
+                watchHistoryTombstones: {
+                  ...latest.watchHistoryTombstones,
+                  [activeProfileId]: mergedTombs,
                 },
                 ...(latest.activeProfileId === activeProfileId
                   ? {
-                      tasteProfile: remoteSettings.tasteProfile ?? DEFAULT_TASTE_PROFILE,
+                      ...createProfileScopedDefaults(target),
                       ...applySettingsSnapshot(remoteSettings, latest),
                     }
                   : {}),
@@ -1229,10 +1569,18 @@ export const useAppStore = create<AppState>()(
         const fresh = videos.filter((v) => v.videoId && !seen.has(v.videoId));
         if (fresh.length > 0) {
           set({ wetubeHistory: [...fresh, ...current].slice(0, 80) });
+          triggerSettingsCloudSync(get());
         }
         return fresh.length;
       },
-      setYoutubeAccount: (youtubeAccount) => set({ youtubeAccount }),
+      setYoutubeAccount: (youtubeAccount) =>
+        set((s) => ({
+          youtubeAccount,
+          youtubeAccountsByProfile: {
+            ...s.youtubeAccountsByProfile,
+            [s.activeProfileId]: youtubeAccount,
+          },
+        })),
       recordWetubeHistory: (video) => {
         set((s) => ({
           wetubeHistory: [
@@ -1240,8 +1588,12 @@ export const useAppStore = create<AppState>()(
             ...s.wetubeHistory.filter((v) => v.videoId !== video.videoId),
           ].slice(0, 50),
         }));
+        triggerSettingsCloudSync(get());
       },
-      clearWetubeHistory: () => set({ wetubeHistory: [] }),
+      clearWetubeHistory: () => {
+        set({ wetubeHistory: [] });
+        triggerSettingsCloudSync(get());
+      },
       setWetubeSponsorBlock: (wetubeSponsorBlock) => {
         set({ wetubeSponsorBlock });
         triggerSettingsCloudSync(get());
@@ -1641,7 +1993,7 @@ export const useAppStore = create<AppState>()(
           };
         }),
 
-      removeWatchProgress: (mediaId, season, episode) =>
+      removeWatchProgress: (mediaId, season, episode) => {
         set((s) => {
           const pid = s.activeProfileId;
           const existing = s.watchHistory[pid] ?? [];
@@ -1653,24 +2005,38 @@ export const useAppStore = create<AppState>()(
                 (e.episode ?? undefined) === (episode ?? undefined)
               ),
           );
+          const nextTombs = pruneWatchTombstones({
+            ...(s.watchHistoryTombstones[pid] ?? {}),
+            [watchEntryKey(mediaId, season, episode)]: new Date().toISOString(),
+          });
           if (s.cloudUserId && isValidUuid(pid)) {
             void deleteWatchHistoryFromCloud(pid, mediaId, season, episode).catch(() => {});
           }
           return {
             watchHistory: { ...s.watchHistory, [pid]: nextList },
+            watchHistoryTombstones: { ...s.watchHistoryTombstones, [pid]: nextTombs },
           };
-        }),
+        });
+        triggerSettingsCloudSync(get());
+      },
 
-      clearWatchHistory: () =>
+      clearWatchHistory: () => {
         set((s) => {
           const pid = s.activeProfileId;
+          const nextTombs = pruneWatchTombstones({
+            ...(s.watchHistoryTombstones[pid] ?? {}),
+            [WATCH_HISTORY_CLEAR_ALL_KEY]: new Date().toISOString(),
+          });
           if (s.cloudUserId && isValidUuid(pid)) {
             void clearAllWatchHistoryFromCloud(pid).catch(() => {});
           }
           return {
             watchHistory: { ...s.watchHistory, [pid]: [] },
+            watchHistoryTombstones: { ...s.watchHistoryTombstones, [pid]: nextTombs },
           };
-        }),
+        });
+        triggerSettingsCloudSync(get());
+      },
 
       toggleFollowTeam: (teamId) => {
         set((s) => ({
@@ -1722,6 +2088,8 @@ export const useAppStore = create<AppState>()(
         activeProfileId: s.activeProfileId,
         lastAccountEmail: s.lastAccountEmail,
         lastProfileByUserId: s.lastProfileByUserId,
+        profileSettingsCache: s.profileSettingsCache,
+        youtubeAccountsByProfile: s.youtubeAccountsByProfile,
         titleOptimizer: s.titleOptimizer,
         controlCenter: s.controlCenter,
         addons: s.addons,
@@ -1761,6 +2129,7 @@ export const useAppStore = create<AppState>()(
         keySyncMode: s.keySyncMode,
         remoteKeyVault: s.remoteKeyVault,
         watchHistory: s.watchHistory,
+        watchHistoryTombstones: s.watchHistoryTombstones,
         followedTeams: s.followedTeams,
         favoriteSports: s.favoriteSports,
         favoriteLeagues: s.favoriteLeagues,

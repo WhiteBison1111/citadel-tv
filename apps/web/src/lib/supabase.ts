@@ -22,6 +22,7 @@ import type {
   WeTubeChannelRef,
   WeTubeLayoutMode,
   WeTubePlaylistRef,
+  WeTubeVideo,
 } from '@normandy/shared';
 
 const RUNTIME_SUPABASE_KEY = 'citadel:runtime-supabase-v1';
@@ -173,12 +174,14 @@ export interface CloudProfileSettingsPayload {
   enabledPublicLivePresets?: string[];
   wetubeSubscriptions?: WeTubeChannelRef[];
   wetubePlaylists?: WeTubePlaylistRef[];
+  wetubeHistory?: WeTubeVideo[];
   wetubeSponsorBlock?: boolean;
   kidsModeOverride?: boolean;
   wetubeKidsMode?: boolean;
   wetubeAutoplayNext?: boolean;
   wetubeCardScale?: WeTubeCardScale;
   wetubeLayout?: WeTubeLayoutMode;
+  watchHistoryTombstones?: Record<string, string>;
   followedTeams: string[];
   favoriteSports: SportKey[];
   favoriteLeagues: string[];
@@ -282,12 +285,14 @@ export async function syncProfileSettingsToCloud(
         enabledPublicLivePresets: payload.enabledPublicLivePresets,
         wetubeSubscriptions: payload.wetubeSubscriptions,
         wetubePlaylists: payload.wetubePlaylists,
+        wetubeHistory: (payload.wetubeHistory ?? []).slice(0, 50),
         wetubeSponsorBlock: payload.wetubeSponsorBlock,
         kidsModeOverride: payload.kidsModeOverride,
         wetubeKidsMode: payload.wetubeKidsMode,
         wetubeAutoplayNext: payload.wetubeAutoplayNext,
         wetubeCardScale: payload.wetubeCardScale,
         wetubeLayout: payload.wetubeLayout,
+        watchHistoryTombstones: payload.watchHistoryTombstones ?? {},
         keySyncMode: payload.keySyncMode ?? 'local',
         encryptedKeyVault: payload.keySyncMode === 'vault' ? (payload.encryptedKeyVault ?? null) : null,
         syncedByokKeys: payload.keySyncMode === 'rls' ? (payload.syncedByokKeys ?? null) : null,
@@ -402,12 +407,14 @@ interface RawSettingsRow {
     enabledPublicLivePresets?: string[];
     wetubeSubscriptions?: WeTubeChannelRef[];
     wetubePlaylists?: WeTubePlaylistRef[];
+    wetubeHistory?: WeTubeVideo[];
     wetubeSponsorBlock?: boolean;
     kidsModeOverride?: boolean;
     wetubeKidsMode?: boolean;
     wetubeAutoplayNext?: boolean;
     wetubeCardScale?: WeTubeCardScale;
     wetubeLayout?: WeTubeLayoutMode;
+    watchHistoryTombstones?: Record<string, string>;
     keySyncMode?: KeySyncMode;
     encryptedKeyVault?: EncryptedKeyVaultEnvelope | null;
     syncedByokKeys?: SyncedByokKeys | null;
@@ -502,6 +509,15 @@ function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayloa
     }
     if (Array.isArray(row.catalogs_json.wetubePlaylists)) {
       result.wetubePlaylists = row.catalogs_json.wetubePlaylists;
+    }
+    if (Array.isArray(row.catalogs_json.wetubeHistory)) {
+      result.wetubeHistory = row.catalogs_json.wetubeHistory;
+    }
+    if (
+      row.catalogs_json.watchHistoryTombstones &&
+      typeof row.catalogs_json.watchHistoryTombstones === 'object'
+    ) {
+      result.watchHistoryTombstones = row.catalogs_json.watchHistoryTombstones;
     }
     if (typeof row.catalogs_json.wetubeSponsorBlock === 'boolean') {
       result.wetubeSponsorBlock = row.catalogs_json.wetubeSponsorBlock;
