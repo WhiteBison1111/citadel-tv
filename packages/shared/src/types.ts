@@ -403,6 +403,9 @@ export interface ExternalSubtitleTrack {
   lang: string;
   label: string;
   addonName: string;
+  syncScore?: number;
+  matchedRelease?: boolean;
+  isForced?: boolean;
 }
 
 export interface CustomCatalogConfig {

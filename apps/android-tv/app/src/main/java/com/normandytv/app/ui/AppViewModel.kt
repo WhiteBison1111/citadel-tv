@@ -958,8 +958,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(statusBanner = "Stream requires Debrid token (configure on Web/PC)") }
                 return@launch
             }
-            val subs = runCatching { workerApi.fetchSubtitles(_state.value.addons, item.type, streamId) }.getOrDefault(emptyList())
-            val segs = if (baseImdb.startsWith("tt")) runCatching { workerApi.fetchSegments(baseImdb, season, episode) }.getOrNull() else null
+            val subs = runCatching {
+                workerApi.fetchSubtitles(
+                    addons = _state.value.addons,
+                    type = item.type,
+                    id = streamId,
+                    filename = chosen.rawTitle,
+                    title = item.name,
+                    releaseYear = (details?.releaseDate ?: item.releaseInfo)?.take(4),
+                    season = season,
+                    episode = episode,
+                    preferredLanguages = listOf(_state.value.appearance.preferredSubLang),
+                )
+            }.getOrDefault(emptyList())
+            val segs = if (baseImdb.isNotBlank()) runCatching { workerApi.fetchSegments(baseImdb, item.type, season, episode) }.getOrNull() else null
             _state.update {
                 it.copy(
                     statusBanner = null,

@@ -445,6 +445,7 @@ export const VideoPlayerModal: React.FC = () => {
   }>({ audio: [], subtitles: [] });
   const [activeExternalSubId, setActiveExternalSubId] = useState<string | null>(null);
   const [activeEmbeddedSubId, setActiveEmbeddedSubId] = useState<string | null>(null);
+  const userManualSubChoiceRef = useRef(false);
   const [activeAudioTrackId, setActiveAudioTrackId] = useState<string | null>(null);
   const [showAllSubsOverride, setShowAllSubsOverride] = useState(false);
   const [showAllAudioOverride, setShowAllAudioOverride] = useState(false);
@@ -514,7 +515,47 @@ export const VideoPlayerModal: React.FC = () => {
   useEffect(() => {
     setShowAllSubsOverride(false);
     setShowAllAudioOverride(false);
-  }, [activePlayback?.mediaId]);
+    userManualSubChoiceRef.current = false;
+  }, [activePlayback?.mediaId, activePlayback?.season, activePlayback?.episode, activePlayback?.currentStream?.id]);
+
+  // Prefer muxed embedded subtitle (100% frame-synced) when available & matching preferred language
+  useEffect(() => {
+    if (
+      userManualSubChoiceRef.current ||
+      activeEmbeddedSubId ||
+      subtitleStyle.autoEnable === false ||
+      subtitleStyle.language === 'Off' ||
+      preferredSubLangs.length === 0 ||
+      embeddedTracks.subtitles.length === 0
+    ) {
+      return;
+    }
+    const matchingEmbedded = embeddedTracks.subtitles.filter((t) =>
+      matchesPreferredLanguages(t.lang, t.label, preferredSubLangs, false),
+    );
+    const best =
+      matchingEmbedded.find((t) => !/\b(forced|signs|songs)\b/i.test(t.label)) ??
+      matchingEmbedded[0];
+    if (!best) return;
+    setActiveExternalSubId(null);
+    setActiveEmbeddedSubId(best.id);
+    if (moviActive) {
+      void selectMoviSubtitleTrack(best.id);
+    } else if (embeddedMpv && nativeMpvActive) {
+      void getDesktopBridgeInfo()?.mpv?.setSubtitleTrack?.(best.id);
+    } else {
+      void selectPlayerTrack('subtitle', best.id);
+    }
+  }, [
+    embeddedTracks.subtitles,
+    preferredSubLangs,
+    subtitleStyle.autoEnable,
+    subtitleStyle.language,
+    activeEmbeddedSubId,
+    moviActive,
+    embeddedMpv,
+    nativeMpvActive,
+  ]);
 
   const supportsXRay = Boolean(
     activePlayback &&
@@ -1504,7 +1545,7 @@ export const VideoPlayerModal: React.FC = () => {
       // Fetch community IntroDB segment timestamps (Intro / Recap / Outro / Post-Credits) in parallel
       if (!activePlayback.isLive) {
         void fetchMediaSegments({
-          id: activePlayback.mediaId,
+          id: activePlayback.imdbId || activePlayback.mediaId,
           type: activePlayback.mediaType === 'series' ? 'series' : 'movie',
           season: activePlayback.season,
           episode: activePlayback.episode,
@@ -1536,6 +1577,10 @@ export const VideoPlayerModal: React.FC = () => {
           subId,
           {
             filename: activePlayback.currentStream.rawTitle,
+            title: activePlayback.title,
+            releaseYear: activePlayback.releaseYear,
+            season: activePlayback.season,
+            episode: activePlayback.episode,
             preferredLanguages: preferredSubLangs,
           },
         )
@@ -1543,15 +1588,25 @@ export const VideoPlayerModal: React.FC = () => {
             if (cancelled) return;
             setExternalSubs(subs);
             setExternalSubSources(sources);
-            if (preferredSubLangs.length > 0 && subtitleStyle.autoEnable !== false && subtitleStyle.language !== 'Off') {
-              const matching = subs.filter((s) =>
-                matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
-              );
-              // Prefer user-installed subtitle aggregators (e.g. SubSense) over OpenSubtitles fallback
-              const preferredMatch =
-                matching.find((s) => !/opensubtitles v3/i.test(s.addonName)) ?? matching[0];
-              setActiveExternalSubId(preferredMatch?.id ?? null);
-            } else {
+            if (
+              preferredSubLangs.length > 0 &&
+              subtitleStyle.autoEnable !== false &&
+              subtitleStyle.language !== 'Off' &&
+              !userManualSubChoiceRef.current
+            ) {
+              // Keep embedded track if already active (100% muxed/frame-synced)
+              setActiveExternalSubId((prev) => {
+                if (activeEmbeddedSubId) return null;
+                const matching = subs.filter((s) =>
+                  matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
+                );
+                const preferredMatch =
+                  matching.find((s) => !s.isForced && s.matchedRelease) ??
+                  matching.find((s) => !s.isForced) ??
+                  matching[0];
+                return preferredMatch?.id ?? prev ?? null;
+              });
+            } else if (subtitleStyle.language === 'Off') {
               setActiveExternalSubId(null);
             }
           })
@@ -3830,44 +3885,79 @@ export const VideoPlayerModal: React.FC = () => {
           }
         };
 
+        const isSeries = activePlayback.mediaType === 'series';
+        const isSafeIntro = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
+          if (!seg) return false;
+          const segDur = seg.endSec - seg.startSec;
+          if (segDur < 5 || segDur > 210 || seg.startSec > 900) return false;
+          if (seg.confidence !== undefined && seg.confidence < 0.7) return false;
+          if (duration > 0 && (seg.startSec >= duration * 0.38 || seg.endSec >= duration * 0.5)) return false;
+          return true;
+        };
+        const isSafeOutro = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
+          if (!seg) return false;
+          const segDur = seg.endSec - seg.startSec;
+          const maxOutro = isSeries ? 360 : 900;
+          const minFrac = isSeries ? 0.72 : 0.65;
+          if (segDur < 5 || segDur > maxOutro) return false;
+          if (seg.confidence !== undefined && seg.confidence < 0.7) return false;
+          if (duration > 0 && seg.startSec < duration * minFrac) return false;
+          return true;
+        };
+        const isSafeRecap = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
+          if (!seg) return false;
+          const segDur = seg.endSec - seg.startSec;
+          if (segDur < 5 || segDur > 240 || seg.startSec > 600) return false;
+          if (seg.confidence !== undefined && seg.confidence < 0.7) return false;
+          if (duration > 0 && seg.endSec >= duration * 0.4) return false;
+          return true;
+        };
+
         let action: { key: string; label: string; onAction: () => void } | null = null;
         if (
-          segments.recap &&
-          currentTime >= segments.recap.startSec &&
-          currentTime < segments.recap.endSec - 1
+          isSafeRecap(segments.recap) &&
+          currentTime >= segments.recap!.startSec &&
+          currentTime < segments.recap!.endSec - 1
         ) {
-          const endSec = segments.recap.endSec;
-          action = { key: 'recap', label: 'Skip Recap', onAction: () => jumpTo(endSec) };
+          const endSec = Math.min(segments.recap!.endSec, duration > 0 ? duration - 1 : segments.recap!.endSec);
+          action = { key: 'recap', label: `Skip Recap → ${formatTime(endSec)}`, onAction: () => jumpTo(endSec) };
         } else if (
-          segments.intro &&
-          currentTime >= segments.intro.startSec &&
-          currentTime < segments.intro.endSec - 1
+          isSafeIntro(segments.intro) &&
+          currentTime >= segments.intro!.startSec &&
+          currentTime < segments.intro!.endSec - 1
         ) {
-          const endSec = segments.intro.endSec;
-          action = { key: 'intro', label: 'Skip Intro', onAction: () => jumpTo(endSec) };
+          const endSec = Math.min(segments.intro!.endSec, duration > 0 ? duration - 1 : segments.intro!.endSec);
+          action = { key: 'intro', label: `Skip Intro → ${formatTime(endSec)}`, onAction: () => jumpTo(endSec) };
         } else if (
-          segments.outro &&
-          currentTime >= segments.outro.startSec &&
-          currentTime < segments.outro.endSec - 1
+          isSafeOutro(segments.outro) &&
+          currentTime >= segments.outro!.startSec &&
+          currentTime < segments.outro!.endSec - 1
         ) {
           if (segments.postCredits && segments.postCredits.startSec > currentTime) {
             const pcStart = segments.postCredits.startSec;
             action = {
               key: 'post-credits',
-              label: 'Skip to Post-Credits',
+              label: `Skip Outro · Post-Credits → ${formatTime(pcStart)}`,
               onAction: () => jumpTo(pcStart),
+            };
+          } else if (duration > 0 && segments.outro!.endSec < duration - 12) {
+            const outroEnd = Math.min(segments.outro!.endSec, duration - 1);
+            action = {
+              key: 'outro',
+              label: `Skip Outro → ${formatTime(outroEnd)}`,
+              onAction: () => jumpTo(outroEnd),
             };
           } else if (nextEpisode) {
             action = {
               key: 'outro-next',
-              label: 'Skip Credits · Next Episode',
+              label: 'Skip Outro · Next Episode',
               onAction: () => void handlePlayEpisode(nextEpisode.idx),
             };
           } else {
-            const outroEnd = segments.outro.endSec;
+            const outroEnd = Math.min(segments.outro!.endSec, duration > 0 ? duration - 1 : segments.outro!.endSec);
             action = {
               key: 'outro',
-              label: 'Skip Credits',
+              label: `Skip Outro → ${formatTime(outroEnd)}`,
               onAction: () => {
                 if (duration > 0 && outroEnd >= duration - 3) handleClose();
                 else jumpTo(outroEnd);
@@ -4286,6 +4376,7 @@ export const VideoPlayerModal: React.FC = () => {
               <button
                 data-focusable="true"
                 onClick={() => {
+                  userManualSubChoiceRef.current = true;
                   setActiveExternalSubId(null);
                   setActiveEmbeddedSubId(null);
                   setMoviSubtitleCue('');
@@ -4332,6 +4423,7 @@ export const VideoPlayerModal: React.FC = () => {
                         key={`emb-sub-${t.id}`}
                         data-focusable="true"
                         onClick={() => {
+                          userManualSubChoiceRef.current = true;
                           setActiveExternalSubId(null);
                           setActiveEmbeddedSubId(t.id);
                           setMoviSubtitleCue('');
@@ -4396,6 +4488,7 @@ export const VideoPlayerModal: React.FC = () => {
                         key={sub.id}
                         data-focusable="true"
                         onClick={() => {
+                          userManualSubChoiceRef.current = true;
                           setActiveEmbeddedSubId(null);
                           setActiveExternalSubId(sub.id);
                           if (embeddedMpv && nativeMpvActive) {
@@ -4418,6 +4511,11 @@ export const VideoPlayerModal: React.FC = () => {
                           <span className="truncate">{detail || group.language.name}</span>
                           <span className="mt-0.5 flex items-center gap-1 text-[9px] text-zinc-500">
                             <span className="truncate">{sub.addonName}</span>
+                            {sub.matchedRelease && (
+                              <span className="rounded bg-emerald-500/20 px-1 py-px font-bold uppercase text-emerald-300">
+                                Synced
+                              </span>
+                            )}
                             {qualities.map((q) => (
                               <span
                                 key={q}
@@ -4835,7 +4933,14 @@ export const VideoPlayerModal: React.FC = () => {
                 )}
 
                 <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-2">
-                  {duration > 0 && segments?.intro && (
+                  {duration > 0 &&
+                    segments?.intro &&
+                    segments.intro.endSec - segments.intro.startSec >= 5 &&
+                    segments.intro.endSec - segments.intro.startSec <= 210 &&
+                    segments.intro.startSec <= 900 &&
+                    (segments.intro.confidence === undefined || segments.intro.confidence >= 0.7) &&
+                    segments.intro.startSec < duration * 0.38 &&
+                    segments.intro.endSec < duration * 0.5 && (
                     <div
                       className="pointer-events-none absolute inset-y-0 bg-sky-400/50"
                       style={{
@@ -4850,7 +4955,12 @@ export const VideoPlayerModal: React.FC = () => {
                       }}
                     />
                   )}
-                  {duration > 0 && segments?.outro && (
+                  {duration > 0 &&
+                    segments?.outro &&
+                    segments.outro.endSec - segments.outro.startSec >= 5 &&
+                    segments.outro.endSec - segments.outro.startSec <= (activePlayback.mediaType === 'series' ? 360 : 900) &&
+                    (segments.outro.confidence === undefined || segments.outro.confidence >= 0.7) &&
+                    segments.outro.startSec >= duration * (activePlayback.mediaType === 'series' ? 0.72 : 0.65) && (
                     <div
                       className="pointer-events-none absolute inset-y-0 bg-amber-400/55"
                       style={{

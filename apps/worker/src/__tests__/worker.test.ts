@@ -815,6 +815,136 @@ describe('Vision LLM X-Ray & Sports Dual-Adapter Endpoints', () => {
       expect(json.imdbId).toBe('tt4574334');
       expect(json.intro).toEqual({ startSec: 505, endSec: 555, confidence: 1 });
       expect(json.outro).toEqual({ startSec: 2774, endSec: 2852, confidence: 1 });
+
+      // Android TV query alias (?imdbId=...&season=...&episode=...) resolves as series
+      const aliasRes = await app.request(
+        '/api/segments?imdbId=tt4574334&season=1&episode=1',
+        {},
+        {},
+      );
+      expect(aliasRes.status).toBe(200);
+      const aliasJson = (await aliasRes.json()) as {
+        source: string;
+        outro: { startSec: number; endSec: number } | null;
+      };
+      expect(aliasJson.source).toBe('introdb');
+      expect(aliasJson.outro).toEqual({ startSec: 2774, endSec: 2852, confidence: 1 });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('rejects low-confidence and oversized segments on GET /api/segments', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          intro: { start_sec: 10, end_sec: 400, confidence: 1 }, // > 210s rejected
+          recap: { start_sec: 0, end_sec: 30, confidence: 0.4 }, // < 0.7 confidence rejected
+          outro: { start_sec: 2000, end_sec: 2600, confidence: 0.95 }, // > 360s TV outro rejected
+          post_credits: { start_sec: 2610, end_sec: 2640, confidence: 0.9 }, // valid
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+
+    try {
+      const res = await app.request(
+        '/api/segments?id=tt1234567&type=series&season=1&episode=2',
+        {},
+        {},
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as {
+        intro: unknown;
+        recap: unknown;
+        outro: unknown;
+        postCredits: { startSec: number; endSec: number } | null;
+      };
+      expect(json.intro).toBeNull();
+      expect(json.recap).toBeNull();
+      expect(json.outro).toBeNull();
+      expect(json.postCredits).toEqual({ startSec: 2610, endSec: 2640, confidence: 0.9 });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('filters wrong show/movie/episode subtitles and ranks release-matched subs first', async () => {
+    const requestedUrls: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      requestedUrls.push(u);
+      if (u.endsWith('/manifest.json')) {
+        return new Response(
+          JSON.stringify({ id: 'test.subs', name: 'SubSense Test', resources: ['subtitles'] }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/subtitles/series/')) {
+        return new Response(
+          JSON.stringify({
+            subtitles: [
+              // Wrong episode -> must reject
+              { id: 'w1', url: 'https://subs.example/ep5.srt', lang: 'eng', title: 'Severance.S01E05.1080p.ATVP.WEB-DL-NTb.srt' },
+              // Wrong season -> must reject
+              { id: 'w2', url: 'https://subs.example/s2e3.srt', lang: 'eng', title: 'Severance.S02E03.1080p.ATVP.WEB-DL-NTb.srt' },
+              // Wrong IMDb ID -> must reject
+              { id: 'w3', url: 'https://subs.example/tt9999999_sub.srt', lang: 'eng', title: 'Severance.S01E03.WEB-DL.srt' },
+              // Wrong title -> must reject
+              { id: 'w4', url: 'https://subs.example/wrong.srt', lang: 'eng', title: 'Completely.Different.Show.S01E03.WEB-DL.srt' },
+              // Forced track (valid episode, lower rank than full dialogue)
+              { id: 'f1', url: 'https://subs.example/forced.srt', lang: 'eng', title: 'Severance.S01E03.1080p.ATVP.WEB-DL.Forced-NTb.srt' },
+              // Mismatched rip source (BluRay vs WEB-DL stream)
+              { id: 'm1', url: 'https://subs.example/bluray.srt', lang: 'eng', title: 'Severance.S01E03.1080p.BluRay-SPARKS.srt' },
+              // Exact release match -> must rank #1!
+              { id: 'ok1', url: 'https://subs.example/match.srt', lang: 'eng', title: 'Severance.S01E03.1080p.ATVP.WEB-DL-NTb.srt' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return origFetch(input);
+    }) as typeof fetch;
+
+    try {
+      const res = await app.request(
+        '/api/addons/subtitles',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            addons: [{ id: 'sub', name: 'SubSense Test', manifestUrl: 'https://subtest.example/manifest.json', enabled: true }],
+            type: 'series',
+            id: 'tt11280740:1:3',
+            title: 'Severance',
+            releaseYear: '2022',
+            season: 1,
+            episode: 3,
+            filename: 'Severance.S01E03.1080p.ATVP.WEB-DL-NTb.mkv',
+            preferredLanguages: ['English'],
+          }),
+        },
+        {},
+      );
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        subtitles: Array<{ id: string; url: string; matchedRelease?: boolean; isForced?: boolean; syncScore?: number }>;
+      };
+
+      // filename= URL must be queried first!
+      const subReqs = requestedUrls.filter((u) => u.includes('/subtitles/series/'));
+      expect(subReqs[0]).toContain('/filename=');
+
+      const urls = data.subtitles.map((s) => s.url);
+      expect(urls).not.toContain('https://subs.example/ep5.srt');
+      expect(urls).not.toContain('https://subs.example/s2e3.srt');
+      expect(urls).not.toContain('https://subs.example/tt9999999_sub.srt');
+      expect(urls).not.toContain('https://subs.example/wrong.srt');
+
+      expect(data.subtitles[0].url).toBe('https://subs.example/match.srt');
+      expect(data.subtitles[0].matchedRelease).toBe(true);
+      expect(data.subtitles[0].isForced).toBe(false);
     } finally {
       globalThis.fetch = origFetch;
     }

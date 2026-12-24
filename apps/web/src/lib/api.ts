@@ -1503,7 +1503,14 @@ export async function fetchSubtitlesWithMeta(
   addons: InstalledAddon[],
   type: string,
   id: string,
-  options?: { filename?: string; preferredLanguages?: string[] },
+  options?: {
+    filename?: string;
+    title?: string;
+    releaseYear?: string;
+    season?: number;
+    episode?: number;
+    preferredLanguages?: string[];
+  },
 ): Promise<{ subtitles: ExternalSubtitleTrack[]; sources: SubtitleSourceDiagnostic[] }> {
   try {
     const res = await postJson<{
@@ -1516,6 +1523,10 @@ export async function fetchSubtitlesWithMeta(
         type,
         id,
         filename: options?.filename,
+        title: options?.title,
+        releaseYear: options?.releaseYear,
+        season: options?.season,
+        episode: options?.episode,
         preferredLanguages: options?.preferredLanguages,
       },
       undefined,

@@ -522,10 +522,26 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         addons: List<InstalledAddon>,
         type: String,
         id: String,
+        filename: String? = null,
+        title: String? = null,
+        releaseYear: String? = null,
+        season: Int? = null,
+        episode: Int? = null,
+        preferredLanguages: List<String> = emptyList(),
     ): List<ExternalSubtitleTrack> {
         val body = buildJsonObject {
             put("type", if (type.equals("series", true) || type.equals("tv", true)) "series" else "movie")
             put("id", id)
+            filename?.takeIf { it.isNotBlank() }?.let { put("filename", it) }
+            title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
+            releaseYear?.takeIf { it.isNotBlank() }?.let { put("releaseYear", it) }
+            season?.let { put("season", it) }
+            episode?.let { put("episode", it) }
+            if (preferredLanguages.isNotEmpty()) {
+                putJsonArray("preferredLanguages") {
+                    preferredLanguages.filter { it.isNotBlank() && it != "off" }.forEach { add(JsonPrimitive(it)) }
+                }
+            }
             putJsonArray("addons") {
                 addons.filter { it.enabled && it.manifestUrl.isNotBlank() }.forEach { a ->
                     add(
@@ -555,10 +571,11 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         }.getOrDefault(emptyList())
     }
 
-    suspend fun fetchSegments(imdbId: String, season: Int?, episode: Int?): MediaSegments? {
+    suspend fun fetchSegments(id: String, type: String, season: Int?, episode: Int?): MediaSegments? {
+        val normType = if (type.equals("series", true) || type.equals("tv", true)) "series" else "movie"
         val query = buildString {
-            append("/api/segments?imdbId=").append(enc(imdbId))
-            if (season != null && episode != null) {
+            append("/api/segments?id=").append(enc(id)).append("&type=").append(enc(normType))
+            if (normType == "series" && season != null && episode != null) {
                 append("&season=").append(season).append("&episode=").append(episode)
             }
         }

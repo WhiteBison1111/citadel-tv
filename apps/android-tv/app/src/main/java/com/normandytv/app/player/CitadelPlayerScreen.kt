@@ -50,6 +50,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -139,6 +140,8 @@ private data class TrackChoice(
     val trackIndex: Int,
     val selected: Boolean,
     val isOff: Boolean = false,
+    val isExternal: Boolean = false,
+    val isForced: Boolean = false,
 )
 
 private val LANG_ALIASES: Map<String, Set<String>> = mapOf(
@@ -320,8 +323,14 @@ fun CitadelPlayerScreen(
     var audioChoices by remember { mutableStateOf<List<TrackChoice>>(emptyList()) }
     var subChoices by remember { mutableStateOf<List<TrackChoice>>(emptyList()) }
     var skipToast by remember { mutableStateOf<String?>(null) }
+    var dismissedSegmentKey by remember(currentUrl) { mutableStateOf<String?>(null) }
     var skippedSponsorKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var autoSubApplied by remember(currentUrl) { mutableStateOf(false) }
+
+    // Minimal Left/Right quick-seek HUD (shows ONLY seekbar + delta; full settings open on OK/Up/Down/Menu).
+    var quickSeekVisible by remember { mutableStateOf(false) }
+    var quickSeekDeltaSec by remember { mutableIntStateOf(0) }
+    var lastQuickSeekMs by remember { mutableLongStateOf(0L) }
 
     // Thumbnail scrub state (Tier 1 persistent retriever + Tier 2 live ExoPlayer PixelCopy fallback)
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -353,6 +362,7 @@ fun CitadelPlayerScreen(
     val tracksDrawerFocusRequester = remember { FocusRequester() }
     val sourcesDrawerFocusRequester = remember { FocusRequester() }
     val xrayDrawerFocusRequester = remember { FocusRequester() }
+    val skipSegmentFocusRequester = remember { FocusRequester() }
     val retryFocusRequester = remember { FocusRequester() }
 
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
@@ -406,10 +416,11 @@ fun CitadelPlayerScreen(
 
     fun buildMediaItem(url: String): MediaItem {
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
-        val subConfigs = request.externalSubtitles.mapNotNull { sub ->
-            if (sub.url.isBlank()) return@mapNotNull null
+        val subConfigs = request.externalSubtitles.take(16).mapIndexedNotNull { idx, sub ->
+            if (sub.url.isBlank()) return@mapIndexedNotNull null
             val mime = if (sub.url.contains(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                .setId("ext-sub-$idx")
                 .setMimeType(mime)
                 .setLanguage(sub.lang)
                 .setLabel(sub.label)
@@ -420,6 +431,7 @@ fun CitadelPlayerScreen(
     }
 
     fun refreshTrackLists(tracks: Tracks) {
+        val forcedRe = Regex("\\b(forced|signs|songs)\\b", RegexOption.IGNORE_CASE)
         val aList = mutableListOf<TrackChoice>()
         val sList = mutableListOf(
             TrackChoice(
@@ -444,16 +456,21 @@ fun CitadelPlayerScreen(
                 if (group.type == C.TRACK_TYPE_AUDIO) {
                     aList.add(TrackChoice("a-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx)))
                 } else if (group.type == C.TRACK_TYPE_TEXT) {
-                    sList.add(TrackChoice("s-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx)))
+                    val isExt = fmt.id?.startsWith("ext-sub-") == true
+                    val isForced = forcedRe.containsMatchIn(label)
+                    sList.add(TrackChoice("s-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx), isExternal = isExt, isForced = isForced))
                 }
             }
         }
         audioChoices = aList
         subChoices = sList
 
-        // Auto-enable preferred subtitles on all content when turned on
+        // Auto-enable preferred subtitles: strongly prefer 100% frame-synced embedded tracks over external addons.
         if (!autoSubApplied && appearance.subtitlesEnabledByDefault && appearance.preferredSubLang != "off") {
-            val preferredSub = sList.firstOrNull { !it.isOff && matchesLang(it.lang, it.label, appearance.preferredSubLang) }
+            val matching = sList.filter { !it.isOff && matchesLang(it.lang, it.label, appearance.preferredSubLang) }
+            val preferredSub = matching.firstOrNull { !it.isExternal && !it.isForced }
+                ?: matching.firstOrNull { !it.isForced }
+                ?: matching.firstOrNull()
             if (preferredSub != null) {
                 autoSubApplied = true
                 val grp = tracks.groups.getOrNull(preferredSub.groupIndex)?.mediaTrackGroup
@@ -688,11 +705,58 @@ fun CitadelPlayerScreen(
                     scrubMs = -1L
                 }
             }
+            if (quickSeekVisible && System.currentTimeMillis() - lastQuickSeekMs > 2200L) {
+                quickSeekVisible = false
+                quickSeekDeltaSec = 0
+            }
         }
     }
 
-    // Retry focus transfer across several frames so Play/Pause ALWAYS receives focus (never Back).
-    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive) {
+    val activeSkipSegment: Triple<String, String, Double>? = remember(posMs, durMs, request.segments, request.mediaType, dismissedSegmentKey) {
+        val sec = posMs / 1000.0
+        val durSec = durMs / 1000.0
+        val isSeries = request.mediaType.equals("series", true) || request.mediaType.equals("tv", true)
+        fun isSafeIntro(seg: MediaSegment?): Boolean {
+            if (seg == null) return false
+            val d = seg.endSec - seg.startSec
+            if (d < 5.0 || d > 210.0 || seg.startSec > 900.0) return false
+            if (seg.confidence != null && seg.confidence < 0.7) return false
+            if (durSec > 0.0 && (seg.startSec >= durSec * 0.38 || seg.endSec >= durSec * 0.5)) return false
+            return true
+        }
+        fun isSafeOutro(seg: MediaSegment?): Boolean {
+            if (seg == null) return false
+            val d = seg.endSec - seg.startSec
+            val maxOutro = if (isSeries) 360.0 else 900.0
+            val minFrac = if (isSeries) 0.72 else 0.65
+            if (d < 5.0 || d > maxOutro) return false
+            if (seg.confidence != null && seg.confidence < 0.7) return false
+            if (durSec > 0.0 && seg.startSec < durSec * minFrac) return false
+            return true
+        }
+        val intro = request.segments?.intro
+        val outro = request.segments?.outro
+        val postCredits = request.segments?.postCredits
+        val candidate = when {
+            isSafeIntro(intro) && sec >= intro!!.startSec && sec < intro.endSec - 1.0 -> {
+                val target = if (durSec > 0.0) minOf(intro.endSec, durSec - 1.0) else intro.endSec
+                Triple("intro", "Skip Intro · → ${formatMs((target * 1000.0).toLong())}", target)
+            }
+            isSafeOutro(outro) && sec >= outro!!.startSec && sec < outro.endSec - 1.0 -> {
+                if (postCredits != null && postCredits.startSec > sec) {
+                    Triple("post-credits", "Skip Outro · Post-Credits", postCredits.startSec)
+                } else {
+                    val target = if (durSec > 0.0) minOf(outro.endSec, durSec - 1.0) else outro.endSec
+                    Triple("outro", "Skip Outro · → ${formatMs((target * 1000.0).toLong())}", target)
+                }
+            }
+            else -> null
+        }
+        if (candidate != null && candidate.first != dismissedSegmentKey) candidate else null
+    }
+
+    // Retry focus transfer across several frames so Play/Pause (or Skip button when HUD is hidden) receives focus cleanly.
+    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive, activeSkipSegment?.first) {
         if (isOverlayActive) return@LaunchedEffect
         val target = when {
             showTracksDrawer -> tracksDrawerFocusRequester
@@ -700,6 +764,7 @@ fun CitadelPlayerScreen(
             showXRayDrawer -> xrayDrawerFocusRequester
             errorMsg != null -> retryFocusRequester
             controlsVisible -> playPauseFocusRequester
+            activeSkipSegment != null -> skipSegmentFocusRequester
             else -> rootFocusRequester
         }
         repeat(6) {
@@ -712,17 +777,6 @@ fun CitadelPlayerScreen(
         if (skipToast != null) {
             delay(2200L)
             skipToast = null
-        }
-    }
-
-    val activeSkipSegment: Pair<String, MediaSegment>? = remember(posMs, request.segments) {
-        val sec = posMs / 1000.0
-        val intro = request.segments?.intro
-        val outro = request.segments?.outro
-        when {
-            intro != null && sec >= intro.startSec && sec < intro.endSec - 1.0 -> "Skip Intro" to intro
-            outro != null && sec >= outro.startSec && sec < outro.endSec - 1.0 -> "Skip Outro" to outro
-            else -> null
         }
     }
 
@@ -780,20 +834,43 @@ fun CitadelPlayerScreen(
 
                     if (!overlayActive) {
                         when (code) {
+                            AndroidKeyEvent.KEYCODE_BACK -> {
+                                if (activeSkipSegment != null) {
+                                    dismissedSegmentKey = activeSkipSegment.first
+                                    runCatching { rootFocusRequester.requestFocus() }
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
-                                if (!request.isLive) player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                                wakeControls()
+                                if (!request.isLive) {
+                                    val maxPos = if (durMs > 0L) durMs else Long.MAX_VALUE
+                                    val nextPos = (player.currentPosition - 10_000L).coerceIn(0L, maxPos)
+                                    player.seekTo(nextPos)
+                                    posMs = nextPos
+                                    quickSeekDeltaSec = if (quickSeekVisible) quickSeekDeltaSec - 10 else -10
+                                    quickSeekVisible = true
+                                    lastQuickSeekMs = System.currentTimeMillis()
+                                }
                                 return@onPreviewKeyEvent true
                             }
                             AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                if (!request.isLive) player.seekTo(player.currentPosition + 10_000L)
-                                wakeControls()
+                                if (!request.isLive) {
+                                    val maxPos = if (durMs > 0L) durMs else Long.MAX_VALUE
+                                    val nextPos = (player.currentPosition + 10_000L).coerceIn(0L, maxPos)
+                                    player.seekTo(nextPos)
+                                    posMs = nextPos
+                                    quickSeekDeltaSec = if (quickSeekVisible) quickSeekDeltaSec + 10 else 10
+                                    quickSeekVisible = true
+                                    lastQuickSeekMs = System.currentTimeMillis()
+                                }
                                 return@onPreviewKeyEvent true
                             }
                             AndroidKeyEvent.KEYCODE_DPAD_CENTER,
                             AndroidKeyEvent.KEYCODE_ENTER,
                             AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
                             -> {
+                                quickSeekVisible = false
+                                quickSeekDeltaSec = 0
                                 if (player.isPlaying) player.pause() else player.play()
                                 wakeControls()
                                 return@onPreviewKeyEvent true
@@ -802,6 +879,8 @@ fun CitadelPlayerScreen(
                             AndroidKeyEvent.KEYCODE_DPAD_DOWN,
                             AndroidKeyEvent.KEYCODE_MENU,
                             -> {
+                                quickSeekVisible = false
+                                quickSeekDeltaSec = 0
                                 wakeControls()
                                 return@onPreviewKeyEvent true
                             }
@@ -873,18 +952,31 @@ fun CitadelPlayerScreen(
             }
         }
 
-        activeSkipSegment?.let { (label, seg) ->
-            Box(
+        activeSkipSegment?.let { (segKey, label, targetSec) ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 36.dp, bottom = if (controlsVisible) 136.dp else 44.dp),
+                    .padding(end = 36.dp, bottom = if (controlsVisible) 136.dp else 44.dp)
+                    .focusGroup(),
             ) {
                 TvPillButton(
                     label = label,
                     icon = Icons.Rounded.SkipNext,
                     selected = true,
                     accentColor = accentColor,
-                    onClick = { player.seekTo((seg.endSec * 1000.0).toLong()) },
+                    modifier = Modifier.focusRequester(skipSegmentFocusRequester),
+                    onClick = {
+                        player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
+                        dismissedSegmentKey = segKey
+                    },
+                )
+                TvPillButton(
+                    label = "",
+                    icon = Icons.Rounded.Close,
+                    accentColor = CitadelColors.TextSecondary,
+                    onClick = { dismissedSegmentKey = segKey },
                 )
             }
         }
@@ -923,6 +1015,52 @@ fun CitadelPlayerScreen(
                         TvPillButton("Switch Source", accentColor, icon = Icons.Rounded.Layers) { showSourcesDrawer = true }
                     }
                     TvPillButton("Back", accentColor, icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onClose)
+                }
+            }
+        }
+
+        // Minimal Left/Right Quick-Seek bar (no settings/buttons — full controls open ONLY on OK/Up/Down/Menu)
+        AnimatedVisibility(
+            visible = quickSeekVisible && !controlsVisible && !anyDrawerOpen && errorMsg == null && !request.isLive && durMs > 0L,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            val prog = (posMs.toFloat() / durMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+            val deltaLabel = if (quickSeekDeltaSec >= 0) "+${quickSeekDeltaSec}s" else "${quickSeekDeltaSec}s"
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xC8000000))))
+                    .padding(horizontal = 42.dp, vertical = 22.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xD9111118))
+                        .border(1.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(50))
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        "${formatMs(posMs)}  ·  $deltaLabel",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(formatMs(posMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(12.dp))
+                    LinearProgressIndicator(
+                        progress = { prog },
+                        color = accentColor,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                        modifier = Modifier.weight(1f).height(6.dp).clip(CircleShape),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 12.sp)
                 }
             }
         }

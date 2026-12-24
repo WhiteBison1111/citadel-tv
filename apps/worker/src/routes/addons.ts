@@ -552,12 +552,296 @@ async function resolveImdbIdForSubtitles(
   return rawId;
 }
 
+const SUB_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'part', 'movie', 'series', 'film', 'episode', 'season',
+]);
+
+const SUB_TECH_TOKENS = new Set([
+  '1080p', '2160p', '720p', '480p', '360p', '4k', 'uhd', 'fhd', 'hd', 'sd',
+  'hdr', 'hdr10', 'hdr10plus', 'dv', 'dovi', 'dolby', 'vision', 'sdr', '10bit', '8bit',
+  'web', 'dl', 'webdl', 'webrip', 'bluray', 'bdrip', 'brrip', 'remux', 'hdtv', 'dvdrip', 'hdrip', 'cam', 'ts', 'tc',
+  'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'av1', 'xvid', 'mpeg2',
+  'aac', 'ac3', 'eac3', 'ddp', 'dd5', 'ddp5', 'dts', 'dtshd', 'atmos', 'truehd', 'flac', 'mp3', 'opus', 'pcm', 'lpcm',
+  'amzn', 'nf', 'netflix', 'dsnp', 'atvp', 'apple', 'hulu', 'hmax', 'max', 'pcok', 'pmtp', 'stan', 'crav', 'roku', 'it', 'itunes',
+  'eng', 'english', 'spa', 'spanish', 'fre', 'fra', 'french', 'ger', 'deu', 'german', 'ita', 'italian', 'por', 'portuguese',
+  'jpn', 'japanese', 'kor', 'korean', 'zho', 'chi', 'chinese', 'hin', 'hindi', 'ara', 'arabic', 'rus', 'russian', 'dut', 'nld', 'dutch',
+  'pol', 'polish', 'tur', 'turkish', 'ukr', 'ukrainian', 'swe', 'dan', 'nor', 'fin', 'gre', 'heb', 'cze', 'hun', 'ron', 'tha', 'vie', 'ind',
+  'srt', 'vtt', 'ass', 'ssa', 'sub', 'subs', 'subtitle', 'subtitles', 'sdh', 'forced', 'hi', 'cc', 'signs', 'songs',
+  'proper', 'repack', 'rerip', 'internal', 'extended', 'unrated', 'theatrical', 'directors', 'cut', 'edition', 'imax',
+  'subsense', 'opensubtitles', 'subdl', 'subsource', 'yify', 'yts', 'rarbg', 'flux', 'ntb', 'sparks', 'evo', 'tgx', 'psa', 'successfulcrab',
+  'multi', 'dual', 'audio', 'dub', 'dubbed', 'hybrid', 'nf', 'retail', 'complete', 'pack', 'hd',
+]);
+
+const RIP_SOURCE_GROUPS: Array<{ kind: string; re: RegExp }> = [
+  { kind: 'bluray', re: /\b(?:blu-?ray|bdrip|brrip|remux)\b/i },
+  { kind: 'webdl', re: /\b(?:web-?dl|webdl)\b/i },
+  { kind: 'webrip', re: /\b(?:web-?rip|webrip)\b/i },
+  { kind: 'hdtv', re: /\bhdtv\b/i },
+  { kind: 'dvd', re: /\b(?:dvd-?rip|dvdscr|dvd)\b/i },
+];
+
+const PROVIDER_RE = /\b(amzn|nf|netflix|dsnp|atvp|hmax|hulu|pcok|pmtp)\b/i;
+const FORCED_SUB_RE = /\b(forced|signs\s*(?:&|and)?\s*songs|non[- ]?english\s+parts?)\b/i;
+const SDH_SUB_RE = /\b(sdh|hearing\s*impaired|\[hi\]|\(hi\))\b/i;
+
+function normalizeAlphaNum(input: string): string {
+  return input
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function compactAlphaNum(input: string): string {
+  return normalizeAlphaNum(input).replace(/\s+/g, '');
+}
+
+function extractCleanSubtitleFilename(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const extMatch = trimmed.match(/[^\s/\\|\n]+\.(?:mkv|mp4|avi|mov|m4v|webm)/i);
+  if (extMatch) return extMatch[0].slice(0, 180);
+
+  // Pick the most release-like line from multi-line AIOStreams / Debrid titles
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((l) => l.length >= 6);
+  const scored = lines
+    .map((line) => {
+      const cleaned = line
+        .replace(/^\[[^\]]+\]\s*/g, '')
+        .replace(/\|.*$/g, '')
+        .trim();
+      let score = 0;
+      if (/S\d{1,2}\s*E\d{1,3}/i.test(cleaned)) score += 3;
+      if (/\b(?:2160p|1080p|720p|480p|4k)\b/i.test(cleaned)) score += 2;
+      if (/\b(?:web-?dl|webrip|bluray|remux|hdtv|x264|x265|hevc|av1)\b/i.test(cleaned)) score += 3;
+      if (/\b(?:19|20)\d{2}\b/.test(cleaned)) score += 1;
+      if (/[.-]/.test(cleaned)) score += 1;
+      return { cleaned, score };
+    })
+    .sort((a, b) => b.score - a.score);
+  return scored[0] && scored[0].score >= 3 ? scored[0].cleaned.slice(0, 180) : '';
+}
+
+function detectRipSource(text: string): string | null {
+  for (const g of RIP_SOURCE_GROUPS) {
+    if (g.re.test(text)) return g.kind;
+  }
+  return null;
+}
+
+function detectReleaseGroup(text: string): string | null {
+  const withoutExt = text.replace(/\.(?:srt|vtt|ass|ssa|sub|mkv|mp4|avi|mov|m4v|webm)$/i, '').trim();
+  const m = withoutExt.match(/-([A-Za-z0-9]{2,16})(?:\s|$|\[|\()/);
+  if (!m) return null;
+  const g = m[1].toLowerCase();
+  if (/^\d+$/.test(g) || SUB_TECH_TOKENS.has(g)) return null;
+  return g;
+}
+
+function extractEpisodePairs(text: string): Array<{ s: number; e: number }> {
+  const pairs: Array<{ s: number; e: number }> = [];
+  const seRe = /\bS(\d{1,2})\s*[-.]?\s*E(\d{1,3})\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = seRe.exec(text)) !== null) {
+    pairs.push({ s: Number(m[1]), e: Number(m[2]) });
+  }
+  const xRe = /\b(\d{1,2})x(\d{2,3})\b/gi;
+  while ((m = xRe.exec(text)) !== null) {
+    pairs.push({ s: Number(m[1]), e: Number(m[2]) });
+  }
+  return pairs;
+}
+
+function extractSeasonOnlyNumbers(text: string): number[] {
+  const seasons: number[] = [];
+  const re = /\b(?:S(\d{1,2})|Season\s+(\d{1,2}))\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const num = Number(m[1] || m[2]);
+    if (Number.isFinite(num) && num >= 0 && num <= 50) seasons.push(num);
+  }
+  return seasons;
+}
+
+function tokenizeTitleWords(text: string): string[] {
+  return normalizeAlphaNum(text)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !SUB_STOP_WORDS.has(w) && !SUB_TECH_TOKENS.has(w));
+}
+
+function isValidSubtitleForTarget(
+  detail: string,
+  url: string,
+  target: {
+    type: string;
+    imdbId?: string;
+    title?: string;
+    year?: number;
+    season?: number;
+    episode?: number;
+  },
+): boolean {
+  let decodedUrlTail = '';
+  try {
+    decodedUrlTail = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+  } catch {
+    decodedUrlTail = '';
+  }
+  const inspect = `${detail} ${decodedUrlTail}`.trim();
+
+  // Reject junk sample/trailer/teaser subtitle files
+  if (/\b(sample|trailer|teaser)\b/i.test(inspect)) return false;
+
+  // 1. Explicit IMDb ID mismatch -> hard reject
+  if (target.imdbId) {
+    const targetImdbLower = target.imdbId.toLowerCase();
+    const imdbMatches = `${detail} ${url}`.match(/tt\d{6,9}/gi) ?? [];
+    if (imdbMatches.length > 0 && !imdbMatches.some((id) => id.toLowerCase() === targetImdbLower)) {
+      return false;
+    }
+  }
+
+  // 2. Wrong episode / wrong season / season pack check for TV series
+  const isSeries = target.type === 'series' || target.type === 'tv';
+  if (isSeries && target.season !== undefined && target.episode !== undefined) {
+    const pairs = extractEpisodePairs(inspect);
+    if (pairs.length > 0) {
+      const hasExact = pairs.some((p) => p.s === target.season && p.e === target.episode);
+      if (!hasExact) return false;
+    } else {
+      const seasonsOnly = extractSeasonOnlyNumbers(inspect);
+      if (seasonsOnly.length > 0 && !seasonsOnly.includes(target.season)) {
+        return false;
+      }
+      if (/\b(complete\s+season|season\.?pack|s\d{1,2}\.complete)\b/i.test(inspect)) {
+        return false;
+      }
+    }
+  }
+
+  // 3. Explicit wrong year check (allow ±1 year for festival/regional releases)
+  if (target.year && target.year >= 1920 && target.year <= 2035 && detail) {
+    const years = [...detail.matchAll(/(?<!\d)(19[2-9]\d|20[0-3]\d)(?!\d)/g)]
+      .map((m) => Number(m[1]))
+      .filter((y) => y !== 2160 && y !== 1080);
+    if (years.length > 0 && !years.some((y) => Math.abs(y - target.year!) <= 1)) {
+      return false;
+    }
+  }
+
+  // 4. Explicit wrong movie/show title check (only when detail looks like a release name with >= 2 non-tech words)
+  if (target.title && detail) {
+    // Trim leading/trailing language & SxxEyy noise so we compare actual title words
+    const cleanedDetail = detail
+      .replace(/\bS\d{1,2}\s*E\d{1,3}\b.*$/i, '')
+      .replace(/\b(?:19[2-9]\d|20[0-3]\d)\b.*$/i, '')
+      .trim();
+    const targetWords = tokenizeTitleWords(target.title);
+    const detailWords = tokenizeTitleWords(cleanedDetail);
+    if (targetWords.length >= 1 && detailWords.length >= 2) {
+      const targetCompact = compactAlphaNum(target.title);
+      const detailCompact = compactAlphaNum(cleanedDetail);
+      const containsCompact =
+        targetCompact.length >= 4 &&
+        detailCompact.length >= 4 &&
+        (detailCompact.includes(targetCompact) || targetCompact.includes(detailCompact));
+      if (!containsCompact) {
+        const targetSet = new Set(targetWords);
+        const overlap = detailWords.filter((w) => targetSet.has(w)).length;
+        if (overlap === 0) return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function scoreSubtitleSync(
+  detail: string,
+  addonName: string,
+  streamFilename: string,
+  targetSeason?: number,
+  targetEpisode?: number,
+): { score: number; isForced: boolean } {
+  const isForced = FORCED_SUB_RE.test(detail);
+  const isSdh = SDH_SUB_RE.test(detail);
+  let score = 0;
+
+  if (!/opensubtitles\s*v3/i.test(addonName)) {
+    score += 8;
+  }
+
+  if (streamFilename && detail) {
+    const streamStem = compactAlphaNum(streamFilename.replace(/\.(?:mkv|mp4|avi|mov|m4v|webm)$/i, ''));
+    const subStem = compactAlphaNum(detail.replace(/\.(?:srt|vtt|ass|ssa|sub)$/i, ''));
+    if (streamStem.length >= 8 && subStem.length >= 8 && (subStem.includes(streamStem) || streamStem.includes(subStem))) {
+      score += 100;
+    }
+
+    const streamGroup = detectReleaseGroup(streamFilename);
+    const subGroup = detectReleaseGroup(detail);
+    if (streamGroup && subGroup && streamGroup === subGroup) {
+      score += 40;
+    }
+
+    const streamRip = detectRipSource(streamFilename);
+    const subRip = detectRipSource(detail);
+    if (streamRip && subRip) {
+      if (streamRip === subRip || (streamRip === 'webdl' && subRip === 'webrip') || (streamRip === 'webrip' && subRip === 'webdl')) {
+        score += 30;
+      } else {
+        score -= 25;
+      }
+    }
+
+    const streamProv = streamFilename.match(PROVIDER_RE)?.[1]?.toLowerCase();
+    const subProv = detail.match(PROVIDER_RE)?.[1]?.toLowerCase();
+    if (streamProv && subProv && streamProv === subProv) {
+      score += 20;
+    }
+
+    const resRe = /\b(2160p|1080p|720p|480p)\b/i;
+    const streamRes = streamFilename.match(resRe)?.[1]?.toLowerCase();
+    const subRes = detail.match(resRe)?.[1]?.toLowerCase();
+    if (streamRes && subRes && streamRes === subRes) {
+      score += 10;
+    }
+
+    const codecRe = /\b(x265|hevc|h\.?265|x264|h\.?264|av1)\b/i;
+    const streamCodec = streamFilename.match(codecRe)?.[1]?.toLowerCase();
+    const subCodec = detail.match(codecRe)?.[1]?.toLowerCase();
+    if (streamCodec && subCodec && streamCodec === subCodec) {
+      score += 10;
+    }
+  }
+
+  if (targetSeason !== undefined && targetEpisode !== undefined) {
+    const pairs = extractEpisodePairs(detail);
+    if (pairs.some((p) => p.s === targetSeason && p.e === targetEpisode)) {
+      score += 15;
+    }
+  }
+
+  if (isForced) score -= 12;
+  if (isSdh) score -= 4;
+
+  return { score, isForced };
+}
+
 addonRoutes.post('/addons/subtitles', async (c) => {
   const body = await c.req.json<{
     addons?: InstalledAddon[];
     type: string;
     id: string;
     filename?: string;
+    title?: string;
+    releaseYear?: string | number;
+    season?: number;
+    episode?: number;
     preferredLanguages?: string[];
   }>();
 
@@ -619,6 +903,23 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     body.id,
   );
 
+  const idParts = effectiveId.split(':');
+  const targetImdbId = /^tt\d{6,9}$/i.test(idParts[0] || '') ? idParts[0] : undefined;
+  const parsedSeason =
+    typeof body.season === 'number' && Number.isFinite(body.season)
+      ? body.season
+      : idParts.length >= 3 && /^\d+$/.test(idParts[1])
+        ? Number(idParts[1])
+        : undefined;
+  const parsedEpisode =
+    typeof body.episode === 'number' && Number.isFinite(body.episode)
+      ? body.episode
+      : idParts.length >= 3 && /^\d+$/.test(idParts[2])
+        ? Number(idParts[2])
+        : undefined;
+  const rawYearMatch = String(body.releaseYear ?? '').match(/\b(19[2-9]\d|20[0-3]\d)\b/);
+  const targetYear = rawYearMatch ? Number(rawYearMatch[1]) : undefined;
+
   const preferredNormSet = new Set(
     (body.preferredLanguages ?? [])
       .map((l) => formatSubLang(l).toLowerCase())
@@ -643,10 +944,9 @@ addonRoutes.post('/addons/subtitles', async (c) => {
   ).slice(0, 5);
   if (iso2Langs.length === 0) iso2Langs.push('en');
 
-  // Extract a real filename if the caller passed a multi-line AIOStreams title
   const rawFilename = body.filename?.trim() || '';
-  const extractedFileMatch = rawFilename.match(/[^\s/\\|\n]+\.(?:mkv|mp4|avi|mov|m4v|webm)/i);
-  const cleanFilename = extractedFileMatch ? extractedFileMatch[0].slice(0, 160) : '';
+  const cleanFilename = extractCleanSubtitleFilename(rawFilename);
+  const streamCompareText = cleanFilename || rawFilename;
 
   interface StremioSubItem {
     id?: string;
@@ -671,17 +971,21 @@ addonRoutes.post('/addons/subtitles', async (c) => {
       /subsense\.nepiraw\.com$/i.test(target.base.replace(/^https?:\/\//i, '')) ||
       (target.configurationRequired && /subsense/i.test(`${target.name} ${target.base}`));
 
+    // Query filename-matched URLs FIRST so addons return release-synced subtitles by default.
     const urlsToTry: string[] = [];
     if (isBareSubsense) {
       const cfgB64 = btoa(JSON.stringify({ languages: iso2Langs }));
+      if (cleanFilename) {
+        urlsToTry.push(`${target.base}/${cfgB64}/subtitles/${typeEnc}/${idEnc}/filename=${encodeURIComponent(cleanFilename)}.json`);
+      }
       urlsToTry.push(`${target.base}/${cfgB64}/subtitles/${typeEnc}/${idEnc}.json`);
     }
-    urlsToTry.push(baseSubUrl);
     if (cleanFilename) {
       urlsToTry.push(
         `${target.base}/subtitles/${typeEnc}/${idEnc}/filename=${encodeURIComponent(cleanFilename)}.json`,
       );
     }
+    urlsToTry.push(baseSubUrl);
 
     let items: StremioSubItem[] = [];
     let lastError: string | undefined;
@@ -694,36 +998,59 @@ addonRoutes.post('/addons/subtitles', async (c) => {
         }
         const json = (await res.json()) as { subtitles?: StremioSubItem[] };
         if (Array.isArray(json.subtitles) && json.subtitles.length > 0) {
-          items = json.subtitles;
-          lastError = undefined;
-          break;
+          const valid = json.subtitles.filter((s) => {
+            if (!s.url || !isSafeExternalUrl(s.url)) return false;
+            const detail = [s.releaseName, s.label, s.title, s.name].filter(Boolean).join(' ').trim();
+            return isValidSubtitleForTarget(detail, s.url, {
+              type: body.type,
+              imdbId: targetImdbId,
+              title: body.title,
+              year: targetYear,
+              season: parsedSeason,
+              episode: parsedEpisode,
+            });
+          });
+          if (valid.length > 0) {
+            items = valid;
+            lastError = undefined;
+            break;
+          }
         }
       } catch (err) {
         lastError = err instanceof Error ? err.message : 'fetch failed';
       }
     }
 
-    const mapped: ExternalSubtitleTrack[] = items
-      .filter((s) => s.url && isSafeExternalUrl(s.url))
-      .map((s, idx): ExternalSubtitleTrack => {
-        const langLabel = formatSubLang(s.lang);
-        const detail = (s.label || s.releaseName || s.title || s.name || s.source || '').trim();
-        return {
-          id: `${target.name}-${s.id ?? idx}`,
-          url: s.url!,
-          lang: langLabel,
-          label: detail ? `${langLabel} · ${detail} · ${target.name}` : `${langLabel} · ${target.name}`,
-          addonName: target.name,
-        };
-      });
+    const mapped: ExternalSubtitleTrack[] = items.map((s, idx): ExternalSubtitleTrack => {
+      const langLabel = formatSubLang(s.lang);
+      const detail = (s.label || s.releaseName || s.title || s.name || s.source || '').trim();
+      const { score, isForced } = scoreSubtitleSync(
+        detail,
+        target.name,
+        streamCompareText,
+        parsedSeason,
+        parsedEpisode,
+      );
+      return {
+        id: `${target.name}-${s.id ?? idx}`,
+        url: s.url!,
+        lang: langLabel,
+        label: detail ? `${langLabel} · ${detail} · ${target.name}` : `${langLabel} · ${target.name}`,
+        addonName: target.name,
+        syncScore: score,
+        matchedRelease: score >= 30,
+        isForced,
+      };
+    });
 
-    if (preferredNormSet.size > 0) {
-      mapped.sort((a, b) => {
+    mapped.sort((a, b) => {
+      if (preferredNormSet.size > 0) {
         const aHit = preferredNormSet.has(a.lang.toLowerCase()) ? 0 : 1;
         const bHit = preferredNormSet.has(b.lang.toLowerCase()) ? 0 : 1;
-        return aHit - bHit;
-      });
-    }
+        if (aHit !== bHit) return aHit - bHit;
+      }
+      return (b.syncScore ?? 0) - (a.syncScore ?? 0);
+    });
 
     // Keep up to 30 tracks per addon so OpenSubtitles can never crowd out SubSense.
     const tracks = mapped.slice(0, 30);
@@ -760,6 +1087,16 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     });
     if (subtitles.length >= 120) break;
   }
+
+  // Final sort across all addons: preferred language first, then highest release syncScore descending.
+  subtitles.sort((a, b) => {
+    if (preferredNormSet.size > 0) {
+      const aHit = preferredNormSet.has(a.lang.toLowerCase()) ? 0 : 1;
+      const bHit = preferredNormSet.has(b.lang.toLowerCase()) ? 0 : 1;
+      if (aHit !== bHit) return aHit - bHit;
+    }
+    return (b.syncScore ?? 0) - (a.syncScore ?? 0);
+  });
 
   return c.json({ subtitles, sources });
 });

@@ -12,7 +12,9 @@ const EMPTY_SEGMENTS: MediaSegments = {
   source: 'none',
 };
 
-function parseSeg(raw: unknown): MediaTimeSegment | null {
+type SegmentKind = 'intro' | 'outro' | 'recap' | 'postCredits';
+
+function parseSeg(raw: unknown, kind: SegmentKind, isMovie: boolean): MediaTimeSegment | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const startSec =
@@ -27,13 +29,32 @@ function parseSeg(raw: unknown): MediaTimeSegment | null {
       : typeof obj.end_ms === 'number'
         ? obj.end_ms / 1000
         : NaN;
-  if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec + 1) {
+  const confidence = typeof obj.confidence === 'number' ? obj.confidence : undefined;
+  if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec < 0) {
     return null;
   }
+  const dur = endSec - startSec;
+  if (dur <= 1) return null;
+
+  // Reject low-confidence or abnormally long timestamps so extra content is never skipped.
+  if (confidence !== undefined && confidence < 0.7) {
+    return null;
+  }
+  if (kind === 'intro') {
+    if (dur < 5 || dur > 210 || startSec > 900) return null;
+  } else if (kind === 'outro') {
+    const maxOutroDur = isMovie ? 900 : 360;
+    if (dur < 5 || dur > maxOutroDur || startSec < 120) return null;
+  } else if (kind === 'recap') {
+    if (dur < 5 || dur > 240 || startSec > 600) return null;
+  } else if (kind === 'postCredits') {
+    if (startSec < 120 || dur < 3) return null;
+  }
+
   return {
     startSec,
     endSec,
-    confidence: typeof obj.confidence === 'number' ? obj.confidence : undefined,
+    confidence,
   };
 }
 
@@ -74,9 +95,15 @@ async function resolveImdbId(
 }
 
 segmentRoutes.get('/', async (c) => {
-  const rawId = c.req.query('id') || '';
-  const type = (c.req.query('type') || 'movie').toLowerCase();
-  const isMovie = type === 'movie';
+  const rawId = c.req.query('id') || c.req.query('imdbId') || '';
+  const typeParam = (c.req.query('type') || '').toLowerCase();
+  const hasSeasonEpParams = Boolean(c.req.query('season') && c.req.query('episode'));
+  const isMovie =
+    typeParam === 'movie'
+      ? true
+      : typeParam === 'series' || typeParam === 'tv' || hasSeasonEpParams
+        ? false
+        : true;
 
   const parts = rawId.split(':');
   const seasonNum = Math.max(1, Number(c.req.query('season') || (parts.length >= 3 ? parts[parts.length - 2] : 1)) || 1);
@@ -88,7 +115,7 @@ segmentRoutes.get('/', async (c) => {
     return c.json(EMPTY_SEGMENTS);
   }
 
-  const cacheKey = `segments:v1:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
+  const cacheKey = `segments:v2:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
   const cached = await getCachedJson<MediaSegments>(c.env, cacheKey);
   if (cached) {
     return c.json(cached);
@@ -119,10 +146,10 @@ segmentRoutes.get('/', async (c) => {
 
     const normalized: MediaSegments = {
       imdbId,
-      intro: parseSeg(raw.intro),
-      recap: parseSeg(raw.recap),
-      outro: parseSeg(raw.outro),
-      postCredits: parseSeg(raw.post_credits),
+      intro: parseSeg(raw.intro, 'intro', isMovie),
+      recap: parseSeg(raw.recap, 'recap', isMovie),
+      outro: parseSeg(raw.outro, 'outro', isMovie),
+      postCredits: parseSeg(raw.post_credits, 'postCredits', isMovie),
       noIntro: raw.no_intro === true,
       noOutro: raw.no_outro === true,
       source: 'introdb',

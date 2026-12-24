@@ -337,12 +337,15 @@ data class ExternalSubtitleTrack(
 data class MediaSegment(
     val startSec: Double = 0.0,
     val endSec: Double = 0.0,
+    val confidence: Double? = null,
 )
 
 @Serializable
 data class MediaSegments(
     val intro: MediaSegment? = null,
+    val recap: MediaSegment? = null,
     val outro: MediaSegment? = null,
+    val postCredits: MediaSegment? = null,
 )
 
 @Serializable
