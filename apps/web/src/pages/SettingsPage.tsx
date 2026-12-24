@@ -4194,9 +4194,9 @@ export const SettingsPage: React.FC = () => {
 
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-xs">
                 <div>
-                  <div className="font-semibold text-white">Audio Loudness Boost</div>
+                  <div className="font-semibold text-white">Volume Amplifier (Audio Boost)</div>
                   <div className="text-zinc-400">
-                    Levels quiet dialogue &amp; boosts surround downmixes across web, mobile, and desktop
+                    Boosts quiet streams &amp; levels surround downmixes (default +10 dB). Managed here in Settings to keep playback controls clean.
                   </div>
                 </div>
                 <div className="flex gap-1.5">
@@ -4207,7 +4207,7 @@ export const SettingsPage: React.FC = () => {
                       data-focusable="true"
                       onClick={() => setPlayback({ ...playback, audioBoostDb: db })}
                       className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                        (playback.audioBoostDb ?? 6) === db
+                        (playback.audioBoostDb ?? 10) === db
                           ? 'bg-white text-black'
                           : 'bg-white/10 text-zinc-300 hover:text-white'
                       }`}

@@ -52,16 +52,15 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -366,7 +365,6 @@ fun CitadelPlayerScreen(
     val retryFocusRequester = remember { FocusRequester() }
 
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
-    val boostSteps = remember { listOf(0, 4, 6, 10, 14) }
     val aspectLabels = remember { listOf("Fit", "Zoom", "Fill") }
     val resizeModes = remember {
         listOf(
@@ -958,7 +956,7 @@ fun CitadelPlayerScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 36.dp, bottom = if (controlsVisible) 136.dp else 44.dp)
+                    .padding(end = 28.dp, bottom = if (controlsVisible) 108.dp else 36.dp)
                     .focusGroup(),
             ) {
                 TvPillButton(
@@ -966,6 +964,7 @@ fun CitadelPlayerScreen(
                     icon = Icons.Rounded.SkipNext,
                     selected = true,
                     accentColor = accentColor,
+                    compact = true,
                     modifier = Modifier.focusRequester(skipSegmentFocusRequester),
                     onClick = {
                         player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
@@ -976,6 +975,7 @@ fun CitadelPlayerScreen(
                     label = "",
                     icon = Icons.Rounded.Close,
                     accentColor = CitadelColors.TextSecondary,
+                    compact = true,
                     onClick = { dismissedSegmentKey = segKey },
                 )
             }
@@ -1033,34 +1033,34 @@ fun CitadelPlayerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xC8000000))))
-                    .padding(horizontal = 42.dp, vertical = 22.dp),
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xD9111118))
                         .border(1.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(50))
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
                         "${formatMs(posMs)}  ·  $deltaLabel",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(formatMs(posMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(12.dp))
+                    Text(formatMs(posMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(10.dp))
                     LinearProgressIndicator(
                         progress = { prog },
                         color = accentColor,
                         trackColor = Color.White.copy(alpha = 0.25f),
-                        modifier = Modifier.weight(1f).height(6.dp).clip(CircleShape),
+                        modifier = Modifier.weight(1f).height(4.dp).clip(CircleShape),
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 11.sp)
                 }
             }
         }
@@ -1078,14 +1078,14 @@ fun CitadelPlayerScreen(
                         .fillMaxWidth()
                         .align(Alignment.TopStart)
                         .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
-                        .padding(horizontal = 32.dp, vertical = 22.dp),
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
                 ) {
-                    TvPillButton("Back", accentColor, icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onClose)
-                    Spacer(Modifier.width(16.dp))
+                    TvPillButton("Back", accentColor, icon = Icons.AutoMirrored.Rounded.ArrowBack, compact = true, onClick = onClose)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(request.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(request.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         request.subtitle?.takeIf { it.isNotBlank() }?.let {
-                            Text(it, color = CitadelColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(it, color = CitadelColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (request.isLive) {
@@ -1093,9 +1093,9 @@ fun CitadelPlayerScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(Color(0xFFDC2626))
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
                         ) {
-                            Text("LIVE", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                            Text("LIVE", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp)
                         }
                     }
                 }
@@ -1106,7 +1106,7 @@ fun CitadelPlayerScreen(
                         .fillMaxWidth()
                         .align(Alignment.BottomStart)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE000000))))
-                        .padding(horizontal = 32.dp, vertical = 20.dp),
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
                 ) {
                     // Thumbnail preview bubble while scrubbing with D-pad on the seekbar
                     if (!request.isLive && durMs > 0L && isScrubFocused && scrubMs >= 0L) {
@@ -1241,25 +1241,25 @@ fun CitadelPlayerScreen(
                                     false
                                 }
                                 .focusable()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                         ) {
-                            Text(formatMs(displayPos), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.width(12.dp))
+                            Text(formatMs(displayPos), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(10.dp))
                             LinearProgressIndicator(
                                 progress = { prog },
                                 color = accentColor,
                                 trackColor = Color.White.copy(alpha = 0.22f),
-                                modifier = Modifier.weight(1f).height(if (isScrubFocused) 8.dp else 5.dp).clip(CircleShape),
+                                modifier = Modifier.weight(1f).height(if (isScrubFocused) 6.dp else 4.dp).clip(CircleShape),
                             )
-                            Spacer(Modifier.width(12.dp))
-                            Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 12.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 11.sp)
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                     }
 
                     // Synchronous horizontalScroll Row so Play/Pause is ALWAYS composed on frame 1!
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1267,7 +1267,7 @@ fun CitadelPlayerScreen(
                             .focusGroup(),
                     ) {
                         if (!request.isLive) {
-                            TvPillButton("-10s", accentColor, icon = Icons.Rounded.FastRewind) {
+                            TvPillButton("", accentColor, icon = Icons.Rounded.Replay10, compact = true) {
                                 player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
                                 wakeControls()
                             }
@@ -1277,6 +1277,7 @@ fun CitadelPlayerScreen(
                             icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             selected = true,
                             accentColor = accentColor,
+                            compact = true,
                             modifier = Modifier.focusRequester(playPauseFocusRequester),
                             onClick = {
                                 if (player.isPlaying) player.pause() else player.play()
@@ -1284,53 +1285,53 @@ fun CitadelPlayerScreen(
                             },
                         )
                         if (!request.isLive) {
-                            TvPillButton("+10s", accentColor, icon = Icons.Rounded.FastForward) {
+                            TvPillButton("", accentColor, icon = Icons.Rounded.Forward10, compact = true) {
                                 player.seekTo(player.currentPosition + 10_000L)
                                 wakeControls()
                             }
                         } else {
-                            TvPillButton("Sync Live", accentColor, icon = Icons.Rounded.Refresh) {
+                            TvPillButton("Sync Live", accentColor, icon = Icons.Rounded.Refresh, compact = true) {
                                 player.seekToDefaultPosition()
                                 player.play()
                                 wakeControls()
                             }
                         }
-                        TvPillButton(
-                            label = if (appearance.audioBoostDb > 0) "Boost +${appearance.audioBoostDb}dB" else "Boost Off",
-                            icon = Icons.Rounded.VolumeUp,
-                            selected = appearance.audioBoostDb > 0,
-                            accentColor = CitadelColors.Emerald,
-                            onClick = {
-                                val nextIdx = (boostSteps.indexOf(appearance.audioBoostDb) + 1) % boostSteps.size
-                                val nextDb = boostSteps[nextIdx]
-                                onUpdateAppearance { it.copy(audioBoostDb = nextDb) }
-                                wakeControls()
-                            },
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp)
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(Color.White.copy(alpha = 0.16f)),
                         )
-                        TvPillButton(aspectLabels[aspectModeIdx], accentColor, icon = Icons.Rounded.AspectRatio) {
+                        TvPillButton(aspectLabels[aspectModeIdx], accentColor, icon = Icons.Rounded.AspectRatio, compact = true) {
                             aspectModeIdx = (aspectModeIdx + 1) % resizeModes.size
                             wakeControls()
                         }
                         if (!request.isLive) {
-                            TvPillButton("${speeds[speedIdx]}x", accentColor, icon = Icons.Rounded.Speed) {
+                            TvPillButton(
+                                label = if (speeds[speedIdx] == 1.0f) "1x" else "${speeds[speedIdx]}x",
+                                accentColor = accentColor,
+                                icon = Icons.Rounded.Speed,
+                                compact = true,
+                            ) {
                                 speedIdx = (speedIdx + 1) % speeds.size
                                 player.setPlaybackSpeed(speeds[speedIdx])
                                 wakeControls()
                             }
                         }
                         if (supportsXRay) {
-                            TvPillButton("X-Ray", Color(0xFFA78BFA), icon = Icons.Rounded.AutoAwesome) {
+                            TvPillButton("X-Ray", Color(0xFFA78BFA), icon = Icons.Rounded.AutoAwesome, compact = true) {
                                 launchXRay()
                             }
                         }
-                        TvPillButton("Audio / Subs", accentColor, icon = Icons.Rounded.ClosedCaption) {
+                        TvPillButton("Audio / Subs", accentColor, icon = Icons.Rounded.ClosedCaption, compact = true) {
                             showTracksDrawer = true
                             showSourcesDrawer = false
                             showXRayDrawer = false
                             wakeControls()
                         }
                         if (request.streams.size > 1) {
-                            TvPillButton("Sources (${request.streams.size})", accentColor, icon = Icons.Rounded.Layers) {
+                            TvPillButton("Sources (${request.streams.size})", accentColor, icon = Icons.Rounded.Layers, compact = true) {
                                 showSourcesDrawer = true
                                 showTracksDrawer = false
                                 showXRayDrawer = false

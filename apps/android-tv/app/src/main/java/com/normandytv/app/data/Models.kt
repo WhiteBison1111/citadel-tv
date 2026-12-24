@@ -67,7 +67,7 @@ data class AppearancePrefs(
     val subtitleBgColor: String = "#000000",
     val subtitleFont: String = "sans",
     val subtitleEdge: String = "shadow",
-    val audioBoostDb: Int = 6,
+    val audioBoostDb: Int = 10,
     val autoPlayBestStream: Boolean = true,
     val autoSkipIntro: Boolean = false,
     val autoSkipOutro: Boolean = false,

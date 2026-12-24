@@ -383,7 +383,7 @@ const DEFAULT_PLAYBACK: PlaybackSettings = {
   preferredAudioLang: 'device',
   onlyShowPreferredAudioLanguages: true,
   includeOriginalAudio: true,
-  audioBoostDb: 6,
+  audioBoostDb: 10,
   autoPlayNextEpisode: true,
   preferCachedDebrid: true,
   xrayAutoOnPause: true,
@@ -2383,6 +2383,38 @@ export const useAppStore = create<AppState>()(
         favoriteReplaySports: s.favoriteReplaySports,
         replaySportSort: s.replaySportSort,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        try {
+          if (typeof window === 'undefined' || !window.localStorage) return;
+          const flag = 'citadel_audio_boost_v10_migrated';
+          if (window.localStorage.getItem(flag) === '1') return;
+          let migrated = false;
+          if (state.playback.audioBoostDb === undefined || state.playback.audioBoostDb === 6) {
+            state.playback = { ...state.playback, audioBoostDb: 10 };
+            migrated = true;
+          }
+          const cache = state.profileSettingsCache ?? {};
+          for (const [k, snap] of Object.entries(cache)) {
+            if (snap?.playback && (snap.playback.audioBoostDb === undefined || snap.playback.audioBoostDb === 6)) {
+              cache[k] = {
+                ...snap,
+                playback: { ...snap.playback, audioBoostDb: 10 },
+              };
+              migrated = true;
+            }
+          }
+          if (migrated) {
+            useAppStore.setState({
+              playback: { ...state.playback },
+              profileSettingsCache: { ...cache },
+            });
+          }
+          window.localStorage.setItem(flag, '1');
+        } catch {
+          // ignore storage errors in restricted contexts/tests
+        }
+      },
     },
   ),
 );

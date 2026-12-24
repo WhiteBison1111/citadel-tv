@@ -188,11 +188,12 @@ fun TvPillButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     selected: Boolean = false,
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
+        targetValue = if (focused) (if (compact) 1.03f else 1.04f) else 1f,
         animationSpec = tween(durationMillis = 110),
         label = "pillScale",
     )
@@ -219,24 +220,37 @@ fun TvPillButton(
             .clip(shape)
             .background(bg)
             .border(
-                width = if (focused) 2.5.dp else 1.dp,
+                width = if (focused) (if (compact) 2.dp else 2.5.dp) else 1.dp,
                 color = if (focused) accentColor else if (selected) Color.Transparent else CitadelColors.Border,
                 shape = shape,
             )
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .focusable()
-            .padding(horizontal = if (label.isBlank()) 10.dp else 16.dp, vertical = 9.dp),
+            .padding(
+                horizontal = when {
+                    label.isBlank() && compact -> 8.dp
+                    label.isBlank() -> 10.dp
+                    compact -> 11.dp
+                    else -> 16.dp
+                },
+                vertical = if (compact) 6.dp else 9.dp,
+            ),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = label.ifBlank { null }, tint = fg, modifier = Modifier.size(16.dp))
-            if (label.isNotBlank()) Spacer(Modifier.width(6.dp))
+            Icon(
+                icon,
+                contentDescription = label.ifBlank { null },
+                tint = fg,
+                modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+            )
+            if (label.isNotBlank()) Spacer(Modifier.width(if (compact) 5.dp else 6.dp))
         }
         if (label.isNotBlank()) {
             Text(
                 text = label,
                 color = fg,
-                fontSize = 13.sp,
+                fontSize = if (compact) 11.5.sp else 13.sp,
                 fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

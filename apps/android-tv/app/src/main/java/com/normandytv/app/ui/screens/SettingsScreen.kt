@@ -433,7 +433,7 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
-                            Text("Audio Loudness Boost (Quiet Source Fix)", color = CitadelColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Volume Amplifier (Audio Boost · Default +10 dB)", color = CitadelColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(0 to "Off", 4 to "+4 dB", 6 to "+6 dB", 10 to "+10 dB", 14 to "+14 dB").forEach { (db, label) ->

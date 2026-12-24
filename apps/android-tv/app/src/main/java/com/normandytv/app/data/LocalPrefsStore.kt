@@ -18,7 +18,16 @@ class LocalPrefsStore(context: Context) {
     fun getSupabase(): SupabaseConfig = decode("supabase") ?: SupabaseConfig()
     fun saveSupabase(cfg: SupabaseConfig) = encode("supabase", cfg)
 
-    fun getAppearance(): AppearancePrefs = decode("appearance") ?: AppearancePrefs()
+    fun getAppearance(): AppearancePrefs {
+        val loaded = decode<AppearancePrefs>("appearance") ?: AppearancePrefs()
+        if (!prefs.getBoolean("audio_boost_v10_migrated", false)) {
+            val upgraded = if (loaded.audioBoostDb == 6) loaded.copy(audioBoostDb = 10) else loaded
+            if (upgraded != loaded) saveAppearance(upgraded)
+            prefs.edit().putBoolean("audio_boost_v10_migrated", true).apply()
+            return upgraded
+        }
+        return loaded
+    }
     fun saveAppearance(prefsVal: AppearancePrefs) = encode("appearance", prefsVal)
 
     fun getActiveProfileId(): String = prefs.getString("active_profile_id", "default") ?: "default"

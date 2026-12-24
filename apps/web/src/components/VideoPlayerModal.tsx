@@ -279,7 +279,7 @@ export const VideoPlayerModal: React.FC = () => {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const audioSourceConnectedRef = useRef(false);
-  const audioBoostDb = playback.audioBoostDb ?? 6;
+  const audioBoostDb = playback.audioBoostDb ?? 10;
 
   const [isPaused, setIsPaused] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -4732,31 +4732,31 @@ export const VideoPlayerModal: React.FC = () => {
       {/* Top Close Button when X-Ray is hidden */}
       {(!supportsXRay || !showXRay) && (
         <div
-          className={`absolute left-4 right-4 top-[max(1rem,env(safe-area-inset-top))] z-20 flex items-center justify-between transition-opacity duration-300 sm:left-6 sm:right-6 ${
+          className={`absolute left-0 right-0 top-0 z-20 flex items-start justify-between bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 pb-6 pt-[max(0.75rem,env(safe-area-inset-top))] transition-opacity duration-300 sm:px-5 ${
             shouldShowHud ? 'opacity-100' : 'hidden'
           }`}
         >
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-white">Citadel TV</span>
-              <span className="h-1.5 w-1.5 rounded-full accent-dot" />
+          <div className="min-w-0 pr-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-white/90">Citadel TV</span>
+              <span className="h-1 w-1 rounded-full accent-dot" />
               {activePlayback.currentStream.badges.resolution && (
                 <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                   {activePlayback.currentStream.badges.resolution}
                 </span>
               )}
               {moviActive && (
-                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
                   {moviSoftwareDecode?.software ? 'WebCodecs · CPU' : 'WebCodecs · GPU'}
                 </span>
               )}
               {embeddedMpv && nativeMpvActive && (
-                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
                   MPV D3D11
                 </span>
               )}
               {transmuxBridgeActive && (
-                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
                   {activeEncoderLabel ? `Local HLS · ${activeEncoderLabel}` : 'Audio Bridge'}
                 </span>
               )}
@@ -4769,34 +4769,36 @@ export const VideoPlayerModal: React.FC = () => {
                       targetExternal,
                       playableStreamUrl || activePlayback.currentStream.url!,
                     )}
-                    className="inline-flex items-center gap-1 rounded-full accent-bg px-2.5 py-0.5 text-[10px] font-bold shadow-pill"
+                    className="inline-flex items-center gap-1 rounded-full accent-bg px-2 py-0.5 text-[10px] font-bold shadow-pill"
                   >
                     <ExternalLink className="h-3 w-3" />
                     <span>Open in {targetExternal.toUpperCase()}</span>
                   </a>
                 )}
               {activePlayback.isLive && (
-                <span className="rounded-full bg-rose-500/80 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                <span className="rounded-full bg-rose-500/85 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
                   LIVE
                 </span>
               )}
             </div>
-            <div className="mt-0.5 text-sm font-medium text-zinc-200">{displayTitle}</div>
+            <div className="mt-0.5 line-clamp-1 text-xs font-medium text-zinc-200 sm:text-sm">{displayTitle}</div>
           </div>
 
           <button
             data-focusable="true"
             onClick={handleClose}
-            className="rounded-full bg-zinc-900/80 border border-white/15 p-2.5 text-white hover:bg-white hover:text-black"
+            title="Close Player (Esc)"
+            aria-label="Close Player"
+            className="shrink-0 rounded-full border border-white/15 bg-zinc-900/80 p-2 text-white transition hover:bg-white hover:text-black"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {/* Bottom Transport Bar */}
       <div
-        className={`absolute bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-10 transition-opacity duration-300 sm:px-6 ${
+        className={`absolute bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-3.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] pt-7 transition-opacity duration-300 sm:px-5 ${
           shouldShowHud ? 'opacity-100' : 'hidden'
         }`}
       >
@@ -4830,8 +4832,8 @@ export const VideoPlayerModal: React.FC = () => {
           };
 
           return (
-            <div className="mb-3 flex items-center gap-3">
-              <span className="w-12 font-mono text-xs text-zinc-300">{formatTime(displaySec)}</span>
+            <div className="mb-2 flex items-center gap-2.5">
+              <span className="w-11 font-mono text-[11px] text-zinc-300">{formatTime(displaySec)}</span>
               <div
                 ref={trackRef}
                 role="slider"
@@ -4892,7 +4894,7 @@ export const VideoPlayerModal: React.FC = () => {
                   setIsScrubbing(false);
                   setScrubSec(null);
                 }}
-                className="group relative flex h-6 flex-1 cursor-pointer touch-none items-center select-none focus:outline-none"
+                className="group relative flex h-5 flex-1 cursor-pointer touch-none items-center select-none focus:outline-none"
               >
                 {playback.showSeekPreview !== false ? (
                   <SeekPreviewCard
@@ -4988,49 +4990,50 @@ export const VideoPlayerModal: React.FC = () => {
                 </div>
 
                 <div
-                  className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full accent-bg shadow-pill ring-2 ring-black/40 transition-transform group-hover:scale-110"
+                  className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full accent-bg shadow-pill ring-2 ring-black/40 transition-transform group-hover:scale-110"
                   style={{ left: `${progressPct}%` }}
                 />
               </div>
-              <span className="w-12 text-right font-mono text-xs text-zinc-400">
+              <span className="w-11 text-right font-mono text-[11px] text-zinc-400">
                 {formatTime(duration)}
               </span>
             </div>
           );
         })()}
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               data-focusable="true"
               onClick={() => seekBy(-stepSec)}
-              className="rounded-full bg-white/10 p-2.5 text-white hover:bg-white/20"
+              className="rounded-full bg-white/10 p-2 text-white transition hover:bg-white/20"
               title={`Back ${stepSec}s`}
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-3.5 w-3.5" />
             </button>
             <button
               data-focusable="true"
               onClick={togglePlayPause}
-              className="flex h-11 w-11 items-center justify-center rounded-full accent-bg shadow-pill"
+              className="flex h-9 w-9 items-center justify-center rounded-full accent-bg shadow-pill transition hover:brightness-110"
+              aria-label={isPaused ? 'Play' : 'Pause'}
             >
               {isPaused ? (
-                <Play className="h-5 w-5 fill-current" />
+                <Play className="h-4 w-4 fill-current" />
               ) : (
-                <Pause className="h-5 w-5 fill-current" />
+                <Pause className="h-4 w-4 fill-current" />
               )}
             </button>
             <button
               data-focusable="true"
               onClick={() => seekBy(stepSec)}
-              className="rounded-full bg-white/10 p-2.5 text-white hover:bg-white/20"
+              className="rounded-full bg-white/10 p-2 text-white transition hover:bg-white/20"
               title={`Forward ${stepSec}s`}
             >
-              <RotateCw className="h-4 w-4" />
+              <RotateCw className="h-3.5 w-3.5" />
             </button>
 
             {!nativeAndroid && (
-              <div className="ml-1 flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/80 px-3 py-1.5">
+              <div className="ml-0.5 flex items-center gap-1.5 rounded-full border border-white/10 bg-zinc-900/75 px-2.5 py-1">
                 <button
                   data-focusable="true"
                   onClick={() => setPlayerAudio(playerVolume, !playerMuted)}
@@ -5038,9 +5041,9 @@ export const VideoPlayerModal: React.FC = () => {
                   title={playerMuted ? 'Unmute' : 'Mute'}
                 >
                   {playerMuted || playerVolume === 0 ? (
-                    <VolumeX className="h-4 w-4 text-rose-300" />
+                    <VolumeX className="h-3.5 w-3.5 text-rose-300" />
                   ) : (
-                    <Volume2 className="h-4 w-4" />
+                    <Volume2 className="h-3.5 w-3.5" />
                   )}
                 </button>
                 <input
@@ -5054,13 +5057,13 @@ export const VideoPlayerModal: React.FC = () => {
                     setPlayerAudio(vol, vol === 0);
                   }}
                   aria-label="Volume"
-                  className="h-1 w-20 cursor-pointer"
+                  className="h-1 w-16 cursor-pointer"
                 />
               </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {/* Speed Cycle */}
             {!nativeAndroid && !activePlayback.isLive && (
               <button
@@ -5069,7 +5072,7 @@ export const VideoPlayerModal: React.FC = () => {
                   const idx = SPEEDS.indexOf(playbackSpeed as (typeof SPEEDS)[number]);
                   setPlaybackSpeed(SPEEDS[(idx + 1) % SPEEDS.length]);
                 }}
-                className="flex items-center gap-1 rounded-full bg-zinc-900/90 border border-white/15 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
+                className="flex items-center gap-1 rounded-full border border-white/15 bg-zinc-900/80 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/15"
                 title="Playback Speed"
               >
                 <Gauge className="h-3.5 w-3.5" />
@@ -5085,7 +5088,7 @@ export const VideoPlayerModal: React.FC = () => {
                   const idx = ASPECT_CYCLE.indexOf(aspectMode);
                   setAspectMode(ASPECT_CYCLE[(idx + 1) % ASPECT_CYCLE.length]);
                 }}
-                className="flex items-center gap-1 rounded-full bg-zinc-900/90 border border-white/15 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
+                className="flex items-center gap-1 rounded-full border border-white/15 bg-zinc-900/80 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/15"
                 title="Video Fit / Aspect"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
@@ -5101,10 +5104,10 @@ export const VideoPlayerModal: React.FC = () => {
                 const idx = cycle.indexOf(sleepMinutes);
                 setSleepMinutes(cycle[(idx + 1) % cycle.length]);
               }}
-              className={`flex items-center gap-1 rounded-full border px-3 py-2 text-xs font-semibold transition ${
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition ${
                 sleepMinutes !== null
                   ? 'accent-bg border-transparent'
-                  : 'bg-zinc-900/90 border-white/15 text-zinc-200 hover:bg-white/15'
+                  : 'border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15'
               }`}
               title="Sleep Timer"
             >
@@ -5112,27 +5115,7 @@ export const VideoPlayerModal: React.FC = () => {
               <span>{sleepMinutes !== null ? `${sleepMinutes}m` : 'Sleep'}</span>
             </button>
 
-            {/* PiP Button */}
-            {!nativeAndroid &&
-              !embeddedMpv &&
-              !moviActive &&
-              typeof document !== 'undefined' &&
-              document.pictureInPictureEnabled && (
-              <button
-                data-focusable="true"
-                onClick={() => {
-                  if (document.pictureInPictureElement) {
-                    void document.exitPictureInPicture().catch(() => {});
-                  } else {
-                    void videoRef.current?.requestPictureInPicture().catch(() => {});
-                  }
-                }}
-                className="rounded-full bg-zinc-900/90 border border-white/15 p-2 text-zinc-200 hover:bg-white/15"
-                title="Picture-in-Picture"
-              >
-                <PictureInPicture2 className="h-3.5 w-3.5" />
-              </button>
-            )}
+            <span className="mx-0.5 hidden h-4 w-px bg-white/15 sm:inline-block" />
 
             {/* One-Click Native MPV Launcher inside legacy Electron Desktop App */}
             {!nativeAndroid &&
@@ -5165,36 +5148,19 @@ export const VideoPlayerModal: React.FC = () => {
                       setPlaybackError({ message: mpvRes.error || 'Native MPV failed to start.' });
                     }
                   }}
-                  className="rounded-full bg-emerald-500/20 border border-emerald-400/35 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+                  className="rounded-full border border-emerald-400/35 bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/30"
                   title="Launch this stream in built-in GPU Native MPV player"
                 >
                   Native MPV
                 </button>
               )}
 
-            {/* Fullscreen Button */}
-            {!nativeAndroid && (
-              <button
-                data-focusable="true"
-                onClick={toggleFullscreen}
-                className="rounded-full bg-zinc-900/90 border border-white/15 p-2 text-zinc-200 hover:bg-white/15"
-                title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
-                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-              >
-                {isFullscreen ? (
-                  <Minimize className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-
             {nextEpisode && (
               <button
                 data-focusable="true"
                 disabled={loadingNextEp}
                 onClick={() => void handlePlayEpisode(nextEpisode.idx)}
-                className="flex items-center gap-1.5 rounded-full accent-bg px-3.5 py-2 text-xs font-bold"
+                className="flex items-center gap-1.5 rounded-full accent-bg px-2.5 py-1.5 text-[11px] font-bold"
               >
                 <SkipForward className="h-3.5 w-3.5" />
                 <span>Next Ep</span>
@@ -5209,10 +5175,10 @@ export const VideoPlayerModal: React.FC = () => {
                   setShowVersions(false);
                   setShowSubtitlesDrawer(false);
                 }}
-                className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition ${
                   showEpisodesDrawer
                     ? 'accent-bg'
-                    : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+                    : 'border border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15'
                 }`}
               >
                 <ListVideo className="h-3.5 w-3.5" />
@@ -5236,10 +5202,10 @@ export const VideoPlayerModal: React.FC = () => {
                     );
                   }
                 }}
-                className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition ${
                   showXRay
                     ? 'accent-bg'
-                    : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+                    : 'border border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15'
                 }`}
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -5255,10 +5221,10 @@ export const VideoPlayerModal: React.FC = () => {
                   setShowVersions(false);
                   setShowEpisodesDrawer(false);
                 }}
-                className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition ${
                   showSubtitlesDrawer
                     ? 'accent-bg'
-                    : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+                    : 'border border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15'
                 }`}
               >
                 <Subtitles className="h-3.5 w-3.5" />
@@ -5273,7 +5239,7 @@ export const VideoPlayerModal: React.FC = () => {
                 onClick={() => void handleSyncToLiveEdge()}
                 disabled={syncingLiveEdge}
                 title="Refresh stream to the latest live edge (reduces latency)"
-                className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60"
+                className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingLiveEdge ? 'animate-spin' : ''}`} />
                 <span>Sync Live</span>
@@ -5287,24 +5253,55 @@ export const VideoPlayerModal: React.FC = () => {
                 setShowSubtitlesDrawer(false);
                 setShowEpisodesDrawer(false);
               }}
-              className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition ${
                 showVersions
                   ? 'accent-bg'
-                  : 'bg-zinc-900/90 border border-white/15 text-zinc-200 hover:bg-white/15'
+                  : 'border border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15'
               }`}
             >
               <Layers className="h-3.5 w-3.5" />
-              <span>Versions ({activePlayback.versions.length})</span>
+              <span>Sources ({activePlayback.versions.length})</span>
             </button>
 
-            <button
-              data-focusable="true"
-              onClick={handleClose}
-              className="flex items-center gap-1.5 rounded-full bg-zinc-900/90 border border-white/15 px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
-            >
-              <X className="h-3.5 w-3.5" />
-              <span>Exit</span>
-            </button>
+            {/* PiP Button */}
+            {!nativeAndroid &&
+              !embeddedMpv &&
+              !moviActive &&
+              typeof document !== 'undefined' &&
+              document.pictureInPictureEnabled && (
+              <button
+                data-focusable="true"
+                onClick={() => {
+                  if (document.pictureInPictureElement) {
+                    void document.exitPictureInPicture().catch(() => {});
+                  } else {
+                    void videoRef.current?.requestPictureInPicture().catch(() => {});
+                  }
+                }}
+                className="rounded-full border border-white/15 bg-zinc-900/80 p-1.5 text-zinc-200 transition hover:bg-white/15"
+                title="Picture-in-Picture"
+                aria-label="Picture-in-Picture"
+              >
+                <PictureInPicture2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {/* Fullscreen Button */}
+            {!nativeAndroid && (
+              <button
+                data-focusable="true"
+                onClick={toggleFullscreen}
+                className="rounded-full border border-white/15 bg-zinc-900/80 p-1.5 text-zinc-200 transition hover:bg-white/15"
+                title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+              >
+                {isFullscreen ? (
+                  <Minimize className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>
