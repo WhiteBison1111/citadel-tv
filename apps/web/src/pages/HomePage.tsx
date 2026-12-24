@@ -1335,6 +1335,15 @@ export const HomePage: React.FC = () => {
     isKidsProfile,
   ]);
 
+  const searchMovieResults = useMemo(
+    () => mergedSearchResults.filter((item) => item.type !== 'series'),
+    [mergedSearchResults],
+  );
+  const searchSeriesResults = useMemo(
+    () => mergedSearchResults.filter((item) => item.type === 'series'),
+    [mergedSearchResults],
+  );
+
   // Fetch Worker TMDB Discover when a genre category is selected
   useEffect(() => {
     if (activeGenreId === 'all') {
@@ -2606,8 +2615,33 @@ export const HomePage: React.FC = () => {
               </p>
             </div>
           ) : (
-            <div className={`grid ${gapClass} ${gridColsClass}`}>
-              {mergedSearchResults.map((item) => renderMediaCard(item, 'search-result'))}
+            <div className="space-y-8">
+              {searchMediaFilter !== 'series' && searchMovieResults.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <h3 className="text-base font-bold text-white">Movies</h3>
+                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">
+                      {searchMovieResults.length}
+                    </span>
+                  </div>
+                  <div className={`grid ${gapClass} ${gridColsClass}`}>
+                    {searchMovieResults.map((item) => renderMediaCard(item, 'search-movie'))}
+                  </div>
+                </div>
+              )}
+              {searchMediaFilter !== 'movie' && searchSeriesResults.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <h3 className="text-base font-bold text-white">TV Series</h3>
+                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">
+                      {searchSeriesResults.length}
+                    </span>
+                  </div>
+                  <div className={`grid ${gapClass} ${gridColsClass}`}>
+                    {searchSeriesResults.map((item) => renderMediaCard(item, 'search-series'))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

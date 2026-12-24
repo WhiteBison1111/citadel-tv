@@ -80,6 +80,10 @@ fun SearchScreen(
     onQueryChange: (String) -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
 ) {
+    var filter by remember { mutableStateOf("all") }
+    val movies = remember(state.searchResults) { state.searchResults.filter { !it.isSeries } }
+    val series = remember(state.searchResults) { state.searchResults.filter { it.isSeries } }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -104,7 +108,15 @@ fun SearchScreen(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(0.65f),
         )
-        Spacer(Modifier.height(18.dp))
+        if (state.searchResults.isNotEmpty() && !state.searchLoading) {
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
+                TvPillButton("All (${state.searchResults.size})", accentColor, selected = filter == "all") { filter = "all" }
+                TvPillButton("Movies (${movies.size})", accentColor, selected = filter == "movie") { filter = "movie" }
+                TvPillButton("TV Series (${series.size})", accentColor, selected = filter == "series") { filter = "series" }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
         when {
             state.searchLoading -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = accentColor)
@@ -114,14 +126,60 @@ fun SearchScreen(
                 color = CitadelColors.TextSecondary,
                 fontSize = 13.sp,
             )
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(142.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            filter == "all" -> LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(20.dp),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
             ) {
-                items(state.searchResults, key = { it.id }) { item ->
-                    TvPosterCard(item, 142.dp, accentColor) { onOpenDetail(item) }
+                if (movies.isNotEmpty()) {
+                    item(key = "search-movies") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TvSectionHeader("Movies", badge = "${movies.size}")
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(end = 24.dp, top = 4.dp, bottom = 4.dp),
+                            ) {
+                                items(movies, key = { "m-${it.id}" }) { item ->
+                                    TvPosterCard(item, 142.dp, accentColor) { onOpenDetail(item) }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (series.isNotEmpty()) {
+                    item(key = "search-series") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TvSectionHeader("TV Series", badge = "${series.size}")
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(end = 24.dp, top = 4.dp, bottom = 4.dp),
+                            ) {
+                                items(series, key = { "s-${it.id}" }) { item ->
+                                    TvPosterCard(item, 142.dp, accentColor) { onOpenDetail(item) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                val filtered = if (filter == "movie") movies else series
+                if (filtered.isEmpty()) {
+                    Text(
+                        if (filter == "movie") "No movies matched \"${state.searchQuery}\"." else "No TV series matched \"${state.searchQuery}\".",
+                        color = CitadelColors.TextSecondary,
+                        fontSize = 13.sp,
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(142.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
+                    ) {
+                        items(filtered, key = { it.id }) { item ->
+                            TvPosterCard(item, 142.dp, accentColor) { onOpenDetail(item) }
+                        }
+                    }
                 }
             }
         }
