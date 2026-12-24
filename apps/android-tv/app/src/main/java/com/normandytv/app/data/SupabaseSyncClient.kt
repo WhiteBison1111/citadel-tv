@@ -289,6 +289,8 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 kidsModeOverride = appearanceObj?.get("kidsModeOverride")?.jsonPrimitive?.booleanOrNull ?: curApp.kidsModeOverride,
                 wetubeKidsMode = appearanceObj?.get("wetubeKidsMode")?.jsonPrimitive?.booleanOrNull ?: curApp.wetubeKidsMode,
                 wetubeSponsorBlock = playbackObj?.get("wetubeSponsorBlock")?.jsonPrimitive?.booleanOrNull ?: curApp.wetubeSponsorBlock,
+                autoPlayNextEpisode = playbackObj?.get("autoPlayNextEpisode")?.jsonPrimitive?.booleanOrNull ?: curApp.autoPlayNextEpisode,
+                autoPlayCountdownSec = playbackObj?.get("autoPlayCountdownSec")?.jsonPrimitive?.intOrNull ?: curApp.autoPlayCountdownSec,
                 audioBoostDb = playbackObj?.get("audioBoostDb")?.jsonPrimitive?.intOrNull ?: curApp.audioBoostDb,
                 onlyShowPreferredAudio = playbackObj?.get("onlyShowPreferredAudioLanguages")?.jsonPrimitive?.booleanOrNull ?: curApp.onlyShowPreferredAudio,
                 includeOriginalAudio = playbackObj?.get("includeOriginalAudio")?.jsonPrimitive?.booleanOrNull ?: curApp.includeOriginalAudio,
@@ -302,7 +304,13 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             store.savePlaylists(settingsRow.playlists)
         }
         if (watchlist.isNotEmpty()) store.saveWatchlist(watchlist)
-        if (history.isNotEmpty()) store.saveWatchHistory(history)
+        val (dedupedHistory, supersededRemote) = dedupeWatchHistory(history)
+        if (supersededRemote.isNotEmpty()) {
+            for (old in supersededRemote) {
+                runCatching { deleteWatchProgress(old.mediaId, old.season, old.episode) }
+            }
+        }
+        if (dedupedHistory.isNotEmpty()) store.saveWatchHistory(dedupedHistory)
         if (favSports.isNotEmpty()) store.saveFavoriteSports(favSports)
         if (favLeagues.isNotEmpty()) store.saveFavoriteLeagues(favLeagues)
         if (favChannels.isNotEmpty()) store.saveFavoriteChannels(favChannels)
@@ -311,7 +319,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         CloudSnapshot(
             profiles = profiles,
             activeSettings = settingsRow,
-            watchHistory = history,
+            watchHistory = dedupedHistory,
             syncedByokKeys = syncedKeys,
             watchlist = watchlist,
             favoriteSports = favSports,

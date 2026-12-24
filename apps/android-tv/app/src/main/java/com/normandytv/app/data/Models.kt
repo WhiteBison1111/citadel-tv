@@ -69,6 +69,8 @@ data class AppearancePrefs(
     val subtitleEdge: String = "shadow",
     val audioBoostDb: Int = 10,
     val autoPlayBestStream: Boolean = true,
+    val autoPlayNextEpisode: Boolean = true,
+    val autoPlayCountdownSec: Int = 10,
     val autoSkipIntro: Boolean = false,
     val autoSkipOutro: Boolean = false,
     val autoHideInvalidSportsLinks: Boolean = true,
@@ -662,6 +664,8 @@ data class PlaybackRequest(
     val imdbId: String? = null,
     val originalLanguage: String? = null,
     val cast: List<CastMember> = emptyList(),
+    val nextEpisode: EpisodeItem? = null,
+    val nextEpisodePrefetched: Boolean = false,
 )
 
 @Serializable
@@ -737,3 +741,78 @@ data class RecommendationsResult(
     val aiProvider: String? = null,
     val tasteSummary: String? = null,
 )
+
+fun normalizeWatchTitle(title: String): String =
+    title.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+fun canonicalWatchMediaId(mediaId: String): String {
+    val trimmed = mediaId.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.lowercase().startsWith("tmdb:")) {
+        val parts = trimmed.split(":")
+        return if (parts.size >= 2) "tmdb:${parts[1].trim()}" else trimmed.lowercase()
+    }
+    return trimmed.substringBefore(":").trim().ifEmpty { trimmed }
+}
+
+fun isSeriesWatchType(mediaType: String): Boolean {
+    val t = mediaType.trim().lowercase()
+    return t == "series" || t == "tv"
+}
+
+fun isSameWatchShow(a: WatchHistoryEntry, b: WatchHistoryEntry): Boolean {
+    val aSeries = isSeriesWatchType(a.mediaType)
+    val bSeries = isSeriesWatchType(b.mediaType)
+    if (aSeries != bSeries) return false
+    val aBase = canonicalWatchMediaId(a.mediaId)
+    val bBase = canonicalWatchMediaId(b.mediaId)
+    if (aBase.isNotEmpty() && bBase.isNotEmpty() && aBase == bBase) return true
+    if (aSeries) {
+        val aTitle = normalizeWatchTitle(a.title)
+        val bTitle = normalizeWatchTitle(b.title)
+        if (aTitle.isNotEmpty() && bTitle.isNotEmpty() && aTitle == bTitle) return true
+    }
+    return false
+}
+
+/**
+ * Collapses duplicate Continue Watching rows for the same movie/series
+ * (e.g. a bare `X-Men` entry alongside `X-Men S4E14`, or older episodes alongside newer ones).
+ */
+fun dedupeWatchHistory(entries: List<WatchHistoryEntry>): Pair<List<WatchHistoryEntry>, List<WatchHistoryEntry>> {
+    val groups = mutableListOf<MutableList<WatchHistoryEntry>>()
+    for (entry in entries) {
+        val match = groups.firstOrNull { isSameWatchShow(it.first(), entry) }
+        if (match != null) {
+            match.add(entry)
+        } else {
+            groups.add(mutableListOf(entry))
+        }
+    }
+    val kept = mutableListOf<WatchHistoryEntry>()
+    val superseded = mutableListOf<WatchHistoryEntry>()
+    val comparator = Comparator<WatchHistoryEntry> { a, b ->
+        val isSeries = isSeriesWatchType(a.mediaType) || isSeriesWatchType(b.mediaType)
+        if (isSeries) {
+            val aHasSE = a.season != null && a.episode != null
+            val bHasSE = b.season != null && b.episode != null
+            if (aHasSE != bHasSE) return@Comparator if (aHasSE) -1 else 1
+        }
+        val tsCmp = b.updatedAt.compareTo(a.updatedAt)
+        if (tsCmp != 0) return@Comparator tsCmp
+        val sCmp = (b.season ?: 0).compareTo(a.season ?: 0)
+        if (sCmp != 0) return@Comparator sCmp
+        val eCmp = (b.episode ?: 0).compareTo(a.episode ?: 0)
+        if (eCmp != 0) return@Comparator eCmp
+        b.positionSec.compareTo(a.positionSec)
+    }
+    for (group in groups) {
+        val sorted = group.sortedWith(comparator)
+        kept.add(sorted.first())
+        if (sorted.size > 1) {
+            superseded.addAll(sorted.drop(1))
+        }
+    }
+    kept.sortByDescending { it.updatedAt }
+    return kept to superseded
+}

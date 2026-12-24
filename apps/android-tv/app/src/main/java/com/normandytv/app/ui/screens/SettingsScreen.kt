@@ -456,6 +456,13 @@ fun SettingsScreen(
                                 }
                                 item {
                                     TvPillButton(
+                                        label = "Auto-Play Next Episode: ${if (state.appearance.autoPlayNextEpisode) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.autoPlayNextEpisode,
+                                    ) { onUpdateAppearance { it.copy(autoPlayNextEpisode = !it.autoPlayNextEpisode) } }
+                                }
+                                item {
+                                    TvPillButton(
                                         label = "Auto-Skip Intro: ${if (state.appearance.autoSkipIntro) "ON" else "OFF"}",
                                         accentColor = accentColor,
                                         selected = state.appearance.autoSkipIntro,

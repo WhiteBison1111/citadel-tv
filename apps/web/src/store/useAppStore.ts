@@ -10,7 +10,9 @@ import {
   DEFAULT_TITLE_OPTIMIZER_CONFIG,
   WATCH_HISTORY_CLEAR_ALL_KEY,
   decryptKeyVault,
+  dedupeWatchHistory,
   encryptKeyVault,
+  isSameWatchShow,
   mergeSyncedByokKeys,
   mergeWatchHistoryWithTombstones,
   normalizeManifestUrl,
@@ -2221,17 +2223,27 @@ export const useAppStore = create<AppState>()(
         set((s) => {
           const pid = s.activeProfileId;
           const existing = s.watchHistory[pid] ?? [];
-          const filtered = existing.filter(
-            (e) =>
-              !(
-                e.mediaId === entry.mediaId &&
-                e.season === entry.season &&
-                e.episode === entry.episode
-              ),
-          );
-          const nextList = [entry, ...filtered].slice(0, 40);
+          const superseded = existing.filter((e) => isSameWatchShow(e, entry));
+          const remaining = existing.filter((e) => !isSameWatchShow(e, entry));
+          const nextList = [entry, ...remaining].slice(0, 40);
           if (s.cloudUserId) {
             void syncWatchHistoryToCloud(pid, entry);
+            if (isValidUuid(pid)) {
+              for (const old of superseded) {
+                if (
+                  old.mediaId !== entry.mediaId ||
+                  (old.season ?? undefined) !== (entry.season ?? undefined) ||
+                  (old.episode ?? undefined) !== (entry.episode ?? undefined)
+                ) {
+                  void deleteWatchHistoryFromCloud(
+                    pid,
+                    old.mediaId,
+                    old.season,
+                    old.episode,
+                  ).catch(() => {});
+                }
+              }
+            }
           }
           return {
             watchHistory: { ...s.watchHistory, [pid]: nextList },
@@ -2242,20 +2254,46 @@ export const useAppStore = create<AppState>()(
         set((s) => {
           const pid = s.activeProfileId;
           const existing = s.watchHistory[pid] ?? [];
-          const nextList = existing.filter(
+          const target = existing.find(
             (e) =>
-              !(
-                e.mediaId === mediaId &&
-                (e.season ?? undefined) === (season ?? undefined) &&
-                (e.episode ?? undefined) === (episode ?? undefined)
-              ),
+              e.mediaId === mediaId &&
+              (e.season ?? undefined) === (season ?? undefined) &&
+              (e.episode ?? undefined) === (episode ?? undefined),
           );
+          const toRemove = existing.filter((e) =>
+            target
+              ? isSameWatchShow(e, target)
+              : e.mediaId === mediaId &&
+                (e.season ?? undefined) === (season ?? undefined) &&
+                (e.episode ?? undefined) === (episode ?? undefined),
+          );
+          const removeKeySet = new Set(
+            toRemove.map((e) => watchEntryKey(e.mediaId, e.season, e.episode)),
+          );
+          const nextList = existing.filter(
+            (e) => !removeKeySet.has(watchEntryKey(e.mediaId, e.season, e.episode)),
+          );
+          const nowIso = new Date().toISOString();
+          const tombUpdates: Record<string, string> = {
+            [watchEntryKey(mediaId, season, episode)]: nowIso,
+          };
+          for (const rem of toRemove) {
+            tombUpdates[watchEntryKey(rem.mediaId, rem.season, rem.episode)] = nowIso;
+          }
           const nextTombs = pruneWatchTombstones({
             ...(s.watchHistoryTombstones[pid] ?? {}),
-            [watchEntryKey(mediaId, season, episode)]: new Date().toISOString(),
+            ...tombUpdates,
           });
           if (s.cloudUserId && isValidUuid(pid)) {
-            void deleteWatchHistoryFromCloud(pid, mediaId, season, episode).catch(() => {});
+            if (toRemove.length > 0) {
+              for (const rem of toRemove) {
+                void deleteWatchHistoryFromCloud(pid, rem.mediaId, rem.season, rem.episode).catch(
+                  () => {},
+                );
+              }
+            } else {
+              void deleteWatchHistoryFromCloud(pid, mediaId, season, episode).catch(() => {});
+            }
           }
           return {
             watchHistory: { ...s.watchHistory, [pid]: nextList },
@@ -2387,30 +2425,51 @@ export const useAppStore = create<AppState>()(
         if (!state) return;
         try {
           if (typeof window === 'undefined' || !window.localStorage) return;
+          const patch: Partial<typeof state> = {};
+          let changed = false;
+
+          // Deduplicate any stale Continue Watching entries already in localStorage
+          const rawHistory = state.watchHistory ?? {};
+          const nextHistory: Record<string, WatchHistoryEntry[]> = {};
+          let historyDeduped = false;
+          for (const [pid, entries] of Object.entries(rawHistory)) {
+            const { kept, superseded } = dedupeWatchHistory(entries ?? []);
+            nextHistory[pid] = kept;
+            if (superseded.length > 0) historyDeduped = true;
+          }
+          if (historyDeduped) {
+            patch.watchHistory = nextHistory;
+            changed = true;
+          }
+
           const flag = 'citadel_audio_boost_v10_migrated';
-          if (window.localStorage.getItem(flag) === '1') return;
-          let migrated = false;
-          if (state.playback.audioBoostDb === undefined || state.playback.audioBoostDb === 6) {
-            state.playback = { ...state.playback, audioBoostDb: 10 };
-            migrated = true;
-          }
-          const cache = state.profileSettingsCache ?? {};
-          for (const [k, snap] of Object.entries(cache)) {
-            if (snap?.playback && (snap.playback.audioBoostDb === undefined || snap.playback.audioBoostDb === 6)) {
-              cache[k] = {
-                ...snap,
-                playback: { ...snap.playback, audioBoostDb: 10 },
-              };
-              migrated = true;
+          if (window.localStorage.getItem(flag) !== '1') {
+            if (state.playback.audioBoostDb === undefined || state.playback.audioBoostDb === 6) {
+              patch.playback = { ...state.playback, audioBoostDb: 10 };
+              changed = true;
             }
+            const cache = state.profileSettingsCache ?? {};
+            let cacheChanged = false;
+            const nextCache = { ...cache };
+            for (const [k, snap] of Object.entries(cache)) {
+              if (snap?.playback && (snap.playback.audioBoostDb === undefined || snap.playback.audioBoostDb === 6)) {
+                nextCache[k] = {
+                  ...snap,
+                  playback: { ...snap.playback, audioBoostDb: 10 },
+                };
+                cacheChanged = true;
+              }
+            }
+            if (cacheChanged) {
+              patch.profileSettingsCache = nextCache;
+              changed = true;
+            }
+            window.localStorage.setItem(flag, '1');
           }
-          if (migrated) {
-            useAppStore.setState({
-              playback: { ...state.playback },
-              profileSettingsCache: { ...cache },
-            });
+
+          if (changed) {
+            useAppStore.setState(patch);
           }
-          window.localStorage.setItem(flag, '1');
         } catch {
           // ignore storage errors in restricted contexts/tests
         }

@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -299,11 +300,17 @@ fun CitadelPlayerScreen(
     onAnalyzeXRay: suspend (positionSec: Int, frameBase64: String?) -> XRayResult?,
     onLoadActor: suspend (actorId: Int) -> ActorProfile?,
     onOpenFullActorProfile: (actorId: Int) -> Unit,
+    onPrefetchNextEpisode: () -> Unit = {},
+    onPlayNextEpisode: () -> Unit = {},
     onSwitchSource: (ResolvedStream) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentRequest by rememberUpdatedState(request)
+    val currentAppearance by rememberUpdatedState(appearance)
+    val currentOnPrefetchNext by rememberUpdatedState(onPrefetchNextEpisode)
+    val currentOnPlayNext by rememberUpdatedState(onPlayNextEpisode)
     var currentUrl by remember(request.url) { mutableStateOf(request.url) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -325,6 +332,12 @@ fun CitadelPlayerScreen(
     var dismissedSegmentKey by remember(currentUrl) { mutableStateOf<String?>(null) }
     var skippedSponsorKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var autoSubApplied by remember(currentUrl) { mutableStateOf(false) }
+
+    // Autoplay next episode & 3–5 min background prefetch state
+    var prefetchTriggered by remember(currentUrl) { mutableStateOf(false) }
+    var upNextCountdown by remember(currentUrl) { mutableStateOf<Int?>(null) }
+    var upNextDismissed by remember(currentUrl) { mutableStateOf(false) }
+    var transitioningToNext by remember(currentUrl) { mutableStateOf(false) }
 
     // Minimal Left/Right quick-seek HUD (shows ONLY seekbar + delta; full settings open on OK/Up/Down/Menu).
     var quickSeekVisible by remember { mutableStateOf(false) }
@@ -362,6 +375,7 @@ fun CitadelPlayerScreen(
     val sourcesDrawerFocusRequester = remember { FocusRequester() }
     val xrayDrawerFocusRequester = remember { FocusRequester() }
     val skipSegmentFocusRequester = remember { FocusRequester() }
+    val upNextFocusRequester = remember { FocusRequester() }
     val retryFocusRequester = remember { FocusRequester() }
 
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
@@ -642,8 +656,14 @@ fun CitadelPlayerScreen(
                 if (playbackState == Player.STATE_READY) {
                     applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
                 }
-                if (playbackState == Player.STATE_ENDED && !request.isLive) {
-                    onProgressSave(0, (player.duration / 1000L).toInt().coerceAtLeast(0))
+                if (playbackState == Player.STATE_ENDED && !currentRequest.isLive) {
+                    if (currentAppearance.autoPlayNextEpisode && currentRequest.nextEpisode != null && !upNextDismissed && !transitioningToNext) {
+                        transitioningToNext = true
+                        upNextCountdown = null
+                        currentOnPlayNext()
+                    } else if (!transitioningToNext) {
+                        onProgressSave(0, (player.duration / 1000L).toInt().coerceAtLeast(0))
+                    }
                 }
             }
 
@@ -664,7 +684,7 @@ fun CitadelPlayerScreen(
         onDispose {
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
             val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
-            if (!request.isLive && posSec > 10) {
+            if (!currentRequest.isLive && !transitioningToNext && posSec > 10) {
                 onProgressSave(posSec, durSec)
             }
             runCatching { enhancerRef?.release() }
@@ -694,8 +714,42 @@ fun CitadelPlayerScreen(
                 }
             }
             tick++
-            if (tick % 30 == 0 && !request.isLive && posMs > 10_000L && durMs > 0L) {
+            if (tick % 30 == 0 && !currentRequest.isLive && posMs > 10_000L && durMs > 0L) {
                 onProgressSave((posMs / 1000L).toInt(), (durMs / 1000L).toInt())
+            }
+            // Prefetch next episode streams & metadata with 3–5 minutes remaining
+            val liveReq = currentRequest
+            val liveApp = currentAppearance
+            if (!prefetchTriggered && !liveReq.isLive && liveReq.nextEpisode != null && durMs > 90_000L) {
+                val durSecLong = durMs / 1000L
+                val posSecLong = posMs / 1000L
+                val leadSec = if (durSecLong >= 1200L) {
+                    (durSecLong * 12L / 100L).coerceIn(240L, 300L)
+                } else {
+                    (durSecLong * 25L / 100L).coerceAtLeast(120L)
+                }
+                val nearEnd = (durSecLong - posSecLong) <= leadSec
+                val outroSeg = liveReq.segments?.outro
+                val nearOutro = outroSeg != null && posSecLong >= (outroSeg.startSec.toLong() - leadSec).coerceAtLeast(30L)
+                if (nearEnd || nearOutro) {
+                    prefetchTriggered = true
+                    currentOnPrefetchNext()
+                }
+            }
+            // Autoplay Up Next countdown at credits start (or last 20s fallback when no outro segment exists)
+            if (liveApp.autoPlayNextEpisode && !liveReq.isLive && liveReq.nextEpisode != null && !upNextDismissed && !transitioningToNext && upNextCountdown == null) {
+                val durSecD = durMs / 1000.0
+                val isSeries = liveReq.mediaType.equals("series", true) || liveReq.mediaType.equals("tv", true)
+                val outroSeg = liveReq.segments?.outro
+                val validOutro = outroSeg != null && durSecD > 0.0 &&
+                    (outroSeg.confidence == null || outroSeg.confidence >= 0.7) &&
+                    (outroSeg.endSec - outroSeg.startSec) in 5.0..(if (isSeries) 360.0 else 900.0) &&
+                    outroSeg.startSec >= durSecD * (if (isSeries) 0.72 else 0.65)
+                val inCredits = validOutro && posSec >= outroSeg!!.startSec && posSec < durSecD - 1.0
+                val nearEndFallback = !validOutro && durMs > 60_000L && posMs > 10_000L && (durMs - posMs) <= 20_000L
+                if (inCredits || nearEndFallback) {
+                    upNextCountdown = liveApp.autoPlayCountdownSec.coerceIn(5, 30)
+                }
             }
             if (controlsVisible && isPlaying && !showTracksDrawer && !showSourcesDrawer && !showXRayDrawer && !isScrubFocused && errorMsg == null) {
                 if (System.currentTimeMillis() - lastInteractionMs > 6500L) {
@@ -753,8 +807,22 @@ fun CitadelPlayerScreen(
         if (candidate != null && candidate.first != dismissedSegmentKey) candidate else null
     }
 
-    // Retry focus transfer across several frames so Play/Pause (or Skip button when HUD is hidden) receives focus cleanly.
-    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive, activeSkipSegment?.first) {
+    // Retry focus transfer across several frames so Play/Pause (or Skip/Up Next button when HUD is hidden) receives focus cleanly.
+    val anyDrawerOpen = showTracksDrawer || showSourcesDrawer || showXRayDrawer
+    LaunchedEffect(upNextCountdown, isOverlayActive, anyDrawerOpen, errorMsg) {
+        val count = upNextCountdown ?: return@LaunchedEffect
+        if (isOverlayActive || anyDrawerOpen || errorMsg != null || transitioningToNext) return@LaunchedEffect
+        if (count <= 0) {
+            transitioningToNext = true
+            upNextCountdown = null
+            currentOnPlayNext()
+            return@LaunchedEffect
+        }
+        delay(1000L)
+        upNextCountdown = (upNextCountdown ?: 1) - 1
+    }
+
+    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive, activeSkipSegment?.first, upNextCountdown != null) {
         if (isOverlayActive) return@LaunchedEffect
         val target = when {
             showTracksDrawer -> tracksDrawerFocusRequester
@@ -762,6 +830,7 @@ fun CitadelPlayerScreen(
             showXRayDrawer -> xrayDrawerFocusRequester
             errorMsg != null -> retryFocusRequester
             controlsVisible -> playPauseFocusRequester
+            upNextCountdown != null -> upNextFocusRequester
             activeSkipSegment != null -> skipSegmentFocusRequester
             else -> rootFocusRequester
         }
@@ -796,7 +865,6 @@ fun CitadelPlayerScreen(
     }
     val hiddenSubCount = (subChoices.size - filteredSubs.size).coerceAtLeast(0)
 
-    val anyDrawerOpen = showTracksDrawer || showSourcesDrawer || showXRayDrawer
     val overlayActive = controlsVisible || anyDrawerOpen || errorMsg != null
 
     Box(
@@ -833,6 +901,12 @@ fun CitadelPlayerScreen(
                     if (!overlayActive) {
                         when (code) {
                             AndroidKeyEvent.KEYCODE_BACK -> {
+                                if (upNextCountdown != null) {
+                                    upNextCountdown = null
+                                    upNextDismissed = true
+                                    runCatching { rootFocusRequester.requestFocus() }
+                                    return@onPreviewKeyEvent true
+                                }
                                 if (activeSkipSegment != null) {
                                     dismissedSegmentKey = activeSkipSegment.first
                                     runCatching { rootFocusRequester.requestFocus() }
@@ -950,34 +1024,122 @@ fun CitadelPlayerScreen(
             }
         }
 
-        activeSkipSegment?.let { (segKey, label, targetSec) ->
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        if (upNextCountdown == null) {
+            activeSkipSegment?.let { (segKey, label, targetSec) ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 28.dp, bottom = if (controlsVisible) 108.dp else 36.dp)
+                        .focusGroup(),
+                ) {
+                    TvPillButton(
+                        label = label,
+                        icon = Icons.Rounded.SkipNext,
+                        selected = true,
+                        accentColor = accentColor,
+                        compact = true,
+                        modifier = Modifier.focusRequester(skipSegmentFocusRequester),
+                        onClick = {
+                            player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
+                            dismissedSegmentKey = segKey
+                        },
+                    )
+                    TvPillButton(
+                        label = "",
+                        icon = Icons.Rounded.Close,
+                        accentColor = CitadelColors.TextSecondary,
+                        compact = true,
+                        onClick = { dismissedSegmentKey = segKey },
+                    )
+                }
+            }
+        }
+
+        val nextEpCard = request.nextEpisode
+        val countDisplay = upNextCountdown
+        if (nextEpCard != null && countDisplay != null && errorMsg == null && !anyDrawerOpen) {
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 28.dp, bottom = if (controlsVisible) 108.dp else 36.dp)
+                    .width(300.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xEB111118))
+                    .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .padding(14.dp)
                     .focusGroup(),
             ) {
-                TvPillButton(
-                    label = label,
-                    icon = Icons.Rounded.SkipNext,
-                    selected = true,
-                    accentColor = accentColor,
-                    compact = true,
-                    modifier = Modifier.focusRequester(skipSegmentFocusRequester),
-                    onClick = {
-                        player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
-                        dismissedSegmentKey = segKey
-                    },
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "UP NEXT IN ${countDisplay}s",
+                        color = accentColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                    if (request.nextEpisodePrefetched) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x3310B981))
+                                .border(1.dp, Color(0x6634D399), RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text("Ready", color = Color(0xFF6EE7B7), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "S${"%02d".format(nextEpCard.season)}E${"%02d".format(nextEpCard.episode)}${if (nextEpCard.name.isNotBlank()) " · ${nextEpCard.name}" else ""}",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                TvPillButton(
-                    label = "",
-                    icon = Icons.Rounded.Close,
-                    accentColor = CitadelColors.TextSecondary,
-                    compact = true,
-                    onClick = { dismissedSegmentKey = segKey },
-                )
+                nextEpCard.overview?.takeIf { it.isNotBlank() }?.let { ov ->
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        ov,
+                        color = CitadelColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvPillButton(
+                        label = "Play Next",
+                        icon = Icons.Rounded.SkipNext,
+                        selected = true,
+                        accentColor = accentColor,
+                        compact = true,
+                        modifier = Modifier.focusRequester(upNextFocusRequester).weight(1f),
+                        onClick = {
+                            transitioningToNext = true
+                            upNextCountdown = null
+                            currentOnPlayNext()
+                        },
+                    )
+                    TvPillButton(
+                        label = "Cancel",
+                        accentColor = CitadelColors.TextSecondary,
+                        compact = true,
+                        onClick = {
+                            upNextCountdown = null
+                            upNextDismissed = true
+                            runCatching { rootFocusRequester.requestFocus() }
+                        },
+                    )
+                }
             }
         }
 
@@ -1317,6 +1479,13 @@ fun CitadelPlayerScreen(
                                 speedIdx = (speedIdx + 1) % speeds.size
                                 player.setPlaybackSpeed(speeds[speedIdx])
                                 wakeControls()
+                            }
+                        }
+                        if (request.nextEpisode != null) {
+                            TvPillButton("Next Ep", accentColor, icon = Icons.Rounded.SkipNext, compact = true) {
+                                transitioningToNext = true
+                                upNextCountdown = null
+                                currentOnPlayNext()
                             }
                         }
                         if (supportsXRay) {

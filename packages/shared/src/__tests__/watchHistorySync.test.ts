@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   WATCH_HISTORY_CLEAR_ALL_KEY,
+  dedupeWatchHistory,
   mergeWatchHistoryWithTombstones,
   pruneWatchTombstones,
   watchEntryKey,
@@ -75,5 +76,103 @@ describe('watchHistorySync', () => {
     expect(pruned[WATCH_HISTORY_CLEAR_ALL_KEY]).toBe('2026-12-01T00:00:00.000Z');
     expect(pruned['tt11:0:0']).toBeDefined();
     expect(pruned['tt0:0:0']).toBeUndefined();
+  });
+
+  it('collapses bare series entry and episode entry across tmdb/imdb IDs to the latest episode', () => {
+    const bareRemote: WatchHistoryEntry = {
+      mediaId: 'tmdb:4574',
+      mediaType: 'series',
+      title: 'X-Men',
+      positionSec: 400,
+      durationSec: 1320,
+      updatedAt: '2026-12-24T18:00:00.000Z',
+    };
+    const epLocal: WatchHistoryEntry = {
+      mediaId: 'tt0103584',
+      mediaType: 'series',
+      title: 'X-Men',
+      season: 4,
+      episode: 14,
+      positionSec: 180,
+      durationSec: 1320,
+      updatedAt: '2026-12-24T17:00:00.000Z',
+    };
+
+    const deduped = dedupeWatchHistory([bareRemote, epLocal]);
+    expect(deduped.kept).toHaveLength(1);
+    expect(deduped.kept[0].mediaId).toBe('tt0103584');
+    expect(deduped.kept[0].season).toBe(4);
+    expect(deduped.kept[0].episode).toBe(14);
+    expect(deduped.superseded).toEqual([bareRemote]);
+
+    const merged = mergeWatchHistoryWithTombstones([epLocal], [bareRemote], {}, {});
+    expect(merged.merged).toHaveLength(1);
+    expect(merged.merged[0].season).toBe(4);
+    expect(merged.merged[0].episode).toBe(14);
+    expect(merged.remoteDeleteKeys).toEqual([
+      { mediaId: 'tmdb:4574', season: undefined, episode: undefined },
+    ]);
+  });
+
+  it('keeps only the latest watched episode for a series and schedules older remote episodes for deletion', () => {
+    const oldEp: WatchHistoryEntry = {
+      mediaId: 'tt0103584',
+      mediaType: 'series',
+      title: 'X-Men',
+      season: 4,
+      episode: 14,
+      positionSec: 1200,
+      durationSec: 1320,
+      updatedAt: '2026-12-24T16:00:00.000Z',
+    };
+    const newEp: WatchHistoryEntry = {
+      mediaId: 'tt0103584',
+      mediaType: 'series',
+      title: 'X-Men',
+      season: 4,
+      episode: 15,
+      positionSec: 60,
+      durationSec: 1320,
+      updatedAt: '2026-12-24T17:00:00.000Z',
+    };
+    const res = mergeWatchHistoryWithTombstones([newEp], [oldEp], {}, {});
+    expect(res.merged).toHaveLength(1);
+    expect(res.merged[0].episode).toBe(15);
+    expect(res.remoteDeleteKeys).toEqual([{ mediaId: 'tt0103584', season: 4, episode: 14 }]);
+    expect(res.uploadCandidates.map((e) => e.episode)).toEqual([15]);
+  });
+
+  it('does not collapse distinct shows or distinct movies', () => {
+    const showA: WatchHistoryEntry = {
+      mediaId: 'tt0103584',
+      mediaType: 'series',
+      title: 'X-Men',
+      season: 4,
+      episode: 14,
+      positionSec: 120,
+      durationSec: 1320,
+      updatedAt: '2026-12-24T17:00:00.000Z',
+    };
+    const showB: WatchHistoryEntry = {
+      mediaId: 'tt0999999',
+      mediaType: 'series',
+      title: 'X-Men 97',
+      season: 1,
+      episode: 3,
+      positionSec: 90,
+      durationSec: 1800,
+      updatedAt: '2026-12-24T18:00:00.000Z',
+    };
+    const movie: WatchHistoryEntry = {
+      mediaId: 'tt0120903',
+      mediaType: 'movie',
+      title: 'X-Men',
+      positionSec: 500,
+      durationSec: 6200,
+      updatedAt: '2026-12-24T15:00:00.000Z',
+    };
+    const { kept, superseded } = dedupeWatchHistory([showA, showB, movie]);
+    expect(kept).toHaveLength(3);
+    expect(superseded).toHaveLength(0);
   });
 });

@@ -23,6 +23,7 @@ import {
   KIDS_SAFE_GENRE_IDS,
   STREAMING_SERVICE_CATALOGS,
   STUDIO_CATALOGS,
+  dedupeWatchHistory,
   formatMediaTypeLabel,
   getGenreCategoryById,
   isKidsSafeTitle,
@@ -39,6 +40,7 @@ import {
   type StudioCatalogShelf,
   type StremioMeta,
   type StremioMetaPreview,
+  type StremioVideoEpisode,
   type WatchHistoryEntry,
 } from '@normandy/shared';
 import { useAppStore } from '../store/useAppStore';
@@ -64,6 +66,7 @@ import {
   fetchKidsCatalogs,
   fetchPersonalizedRecommendations,
   fetchPopularCatalog,
+  fetchSeasonDetails,
   fetchStreamingServiceShelves,
   fetchStreamsForTitle,
   fetchStudioShelves,
@@ -285,7 +288,10 @@ export const HomePage: React.FC = () => {
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const isActualKidsProfile = activeProfile?.type === 'kids';
   const isKidsProfile = isActualKidsProfile || kidsModeOverride;
-  const profileHistory = watchHistory[activeProfileId] ?? [];
+  const profileHistory = useMemo(
+    () => dedupeWatchHistory(watchHistory[activeProfileId] ?? []).kept,
+    [watchHistory, activeProfileId],
+  );
   const showForYouShelves = appearance.showForYouShelves !== false;
   const enableAiForYouRows = appearance.enableAiForYouRows !== false;
 
@@ -1560,14 +1566,70 @@ export const HomePage: React.FC = () => {
         }
       }
 
-      const epList = resolvedMeta.videos ?? [];
+      let epList: StremioVideoEpisode[] = [...(resolvedMeta.videos ?? [])];
+      if (resolvedMeta.type === 'series' && epList.length === 0) {
+        const fallbackSeason = resumeEntry?.season ?? 1;
+        const tmdbSeason = await fetchSeasonDetails(resolvedMeta.id, fallbackSeason).catch(() => null);
+        if (tmdbSeason?.episodes?.length) {
+          epList = tmdbSeason.episodes.map((te) => ({
+            id: `${addonLookupId}:${te.seasonNumber}:${te.episodeNumber}`,
+            title: te.name || `Episode ${te.episodeNumber}`,
+            season: te.seasonNumber,
+            episode: te.episodeNumber,
+            overview: te.overview,
+            thumbnail: te.stillPath,
+            released: te.airDate,
+          }));
+          const isLastInSeason =
+            resumeEntry?.episode !== undefined &&
+            resumeEntry.episode >= Math.max(...tmdbSeason.episodes.map((te) => te.episodeNumber));
+          if (isLastInSeason) {
+            const nextSeasonData = await fetchSeasonDetails(resolvedMeta.id, fallbackSeason + 1).catch(
+              () => null,
+            );
+            if (nextSeasonData?.episodes?.length) {
+              epList.push(
+                ...nextSeasonData.episodes.map((te) => ({
+                  id: `${addonLookupId}:${te.seasonNumber}:${te.episodeNumber}`,
+                  title: te.name || `Episode ${te.episodeNumber}`,
+                  season: te.seasonNumber,
+                  episode: te.episodeNumber,
+                  overview: te.overview,
+                  thumbnail: te.stillPath,
+                  released: te.airDate,
+                })),
+              );
+            }
+          }
+        }
+      }
+      if (resolvedMeta.type === 'series' && epList.length > 0) {
+        const keepSpecials =
+          resumeEntry?.season === 0 || epList.every((v) => (v.season ?? 1) === 0);
+        epList = epList
+          .filter((v) => keepSpecials || (v.season ?? 1) > 0)
+          .sort(
+            (a, b) =>
+              (a.season ?? 1) - (b.season ?? 1) || (a.episode ?? 0) - (b.episode ?? 0),
+          );
+      }
+
       let resolvedEpIdx = episodeIdx;
       if (resumeEntry && resumeEntry.season !== undefined && epList.length > 0) {
         const foundIdx = epList.findIndex(
           (v) => v.season === resumeEntry.season && v.episode === resumeEntry.episode,
         );
         if (foundIdx >= 0) resolvedEpIdx = foundIdx;
+      } else if (resolvedMeta.type === 'series' && resolvedMeta.videos?.length && epList.length > 0) {
+        const requestedEp = resolvedMeta.videos[episodeIdx];
+        if (requestedEp) {
+          const foundIdx = epList.findIndex(
+            (v) => v.season === requestedEp.season && v.episode === requestedEp.episode,
+          );
+          if (foundIdx >= 0) resolvedEpIdx = foundIdx;
+        }
       }
+      if (resolvedEpIdx >= epList.length) resolvedEpIdx = 0;
 
       const ep = epList[resolvedEpIdx];
       let rawStreams: ResolvedStream[] = explicitStream
@@ -1641,9 +1703,18 @@ export const HomePage: React.FC = () => {
         releaseYear: resolvedMeta.releaseInfo,
         poster: resolvedMeta.poster,
         backdrop: ep?.thumbnail || resolvedMeta.background || resolvedMeta.poster,
-        season: ep?.season ?? resumeEntry?.season,
-        episode: ep?.episode ?? resumeEntry?.episode,
-        episodeTitle: ep?.title ?? resumeEntry?.episodeTitle,
+        season:
+          resolvedMeta.type === 'series'
+            ? (ep?.season ?? resumeEntry?.season ?? 1)
+            : undefined,
+        episode:
+          resolvedMeta.type === 'series'
+            ? (ep?.episode ?? resumeEntry?.episode ?? 1)
+            : undefined,
+        episodeTitle:
+          resolvedMeta.type === 'series'
+            ? (ep?.title ?? resumeEntry?.episodeTitle)
+            : undefined,
         currentStream: chosen,
         versions: availableStreams,
         cast: finalCast,

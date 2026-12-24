@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -123,26 +124,30 @@ class MainActivity : ComponentActivity() {
                     val activePlayback = state.activePlayback
                     val actorOverlayOpen = state.selectedActor != null || state.actorLoading
                     if (activePlayback != null) {
-                        CitadelPlayerScreen(
-                            request = activePlayback,
-                            appearance = state.appearance,
-                            accentColor = accent,
-                            isOverlayActive = actorOverlayOpen,
-                            onUpdateAppearance = { vm.updateAppearance(it) },
-                            onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },
-                            onAnalyzeXRay = { pos, b64 -> vm.runXRay(activePlayback, pos, b64) },
-                            onLoadActor = { vm.loadActorForXRay(it) },
-                            onOpenFullActorProfile = { id -> vm.openActorFromPlayer(id) },
-                            onSwitchSource = { stream ->
-                                val match = state.selectedMatch
-                                val title = state.selectedTitle
-                                when {
-                                    title != null -> vm.playMedia(title, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, 0, stream)
-                                    match != null -> vm.playSportsStream(match, stream)
-                                }
-                            },
-                            onClose = { vm.handleBack() },
-                        )
+                        key(activePlayback.mediaId, activePlayback.season, activePlayback.episode, activePlayback.url) {
+                            CitadelPlayerScreen(
+                                request = activePlayback,
+                                appearance = state.appearance,
+                                accentColor = accent,
+                                isOverlayActive = actorOverlayOpen,
+                                onUpdateAppearance = { vm.updateAppearance(it) },
+                                onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },
+                                onAnalyzeXRay = { pos, b64 -> vm.runXRay(activePlayback, pos, b64) },
+                                onLoadActor = { vm.loadActorForXRay(it) },
+                                onOpenFullActorProfile = { id -> vm.openActorFromPlayer(id) },
+                                onPrefetchNextEpisode = { vm.prefetchNextEpisode(activePlayback) },
+                                onPlayNextEpisode = { vm.playNextEpisode(activePlayback) },
+                                onSwitchSource = { stream ->
+                                    val match = state.selectedMatch
+                                    val title = state.selectedTitle
+                                    when {
+                                        title != null -> vm.playMedia(title, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, 0, stream)
+                                        match != null -> vm.playSportsStream(match, stream)
+                                    }
+                                },
+                                onClose = { vm.handleBack() },
+                            )
+                        }
                     } else if (state.selectedTitle != null) {
                         // Full-screen Title Detail without NavRail so clicking any movie/show focuses Play cleanly.
                         TitleDetailScreen(

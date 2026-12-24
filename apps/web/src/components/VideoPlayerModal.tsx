@@ -1940,14 +1940,19 @@ export const VideoPlayerModal: React.FC = () => {
     return () => clearTimeout(timer);
   }, [sleepMinutes, closePlayback]);
 
-  // Pre-load next episode streams & metadata when only a few minutes remain (<= 180s or near credits)
+  // Pre-load next episode streams & metadata with 3–5 minutes remaining (or before credits)
   useEffect(() => {
-    if (!activePlayback || activePlayback.isLive || !nextEpisode || duration <= 120) {
+    if (!activePlayback || activePlayback.isLive || !nextEpisode || duration <= 90) {
       return;
     }
-    const nearEnd = duration - currentTime <= 180;
+    const prefetchLeadSec =
+      duration >= 1200
+        ? Math.min(300, Math.max(240, Math.round(duration * 0.12))) // 4–5 min remaining on 20m+ episodes
+        : Math.max(120, Math.round(duration * 0.25)); // 2–3 min remaining on shorter episodes
+    const nearEnd = duration - currentTime <= prefetchLeadSec;
     const nearOutro =
-      segments?.outro != null && currentTime >= Math.max(30, segments.outro.startSec - 120);
+      segments?.outro != null &&
+      currentTime >= Math.max(30, segments.outro.startSec - prefetchLeadSec);
     if (!nearEnd && !nearOutro) return;
 
     if (
@@ -2112,6 +2117,21 @@ export const VideoPlayerModal: React.FC = () => {
         const pre = preloadedNextRef.current;
         preloadedNextRef.current = null;
         destroyPreloadVideo();
+        if (activePlayback.mediaType !== 'wetube') {
+          recordWatchProgress({
+            mediaId: activePlayback.mediaId,
+            mediaType: 'series',
+            title: activePlayback.title,
+            poster: activePlayback.poster,
+            backdrop: targetEp.thumbnail || activePlayback.backdrop,
+            season: targetEp.season ?? activePlayback.season ?? 1,
+            episode: targetEp.episode ?? episodeIdx + 1,
+            episodeTitle: targetEp.title,
+            positionSec: 1,
+            durationSec: 0,
+            updatedAt: new Date().toISOString(),
+          });
+        }
         startPlayback({
           ...activePlayback,
           season: targetEp.season,
@@ -2177,6 +2197,21 @@ export const VideoPlayerModal: React.FC = () => {
         if (!chosen) return;
 
         destroyPreloadVideo();
+        if (activePlayback.mediaType !== 'wetube') {
+          recordWatchProgress({
+            mediaId: activePlayback.mediaId,
+            mediaType: 'series',
+            title: activePlayback.title,
+            poster: activePlayback.poster,
+            backdrop: targetEp.thumbnail || activePlayback.backdrop,
+            season: targetEp.season ?? activePlayback.season ?? 1,
+            episode: targetEp.episode ?? episodeIdx + 1,
+            episodeTitle: targetEp.title,
+            positionSec: 1,
+            durationSec: 0,
+            updatedAt: new Date().toISOString(),
+          });
+        }
         startPlayback({
           ...activePlayback,
           season: targetEp.season,
@@ -2200,11 +2235,40 @@ export const VideoPlayerModal: React.FC = () => {
       addons,
       titleOptimizer,
       playback,
+      recordWatchProgress,
       startPlayback,
       segments?.imdbId,
       destroyPreloadVideo,
     ],
   );
+
+  // MPV / Movi end-of-episode autoplay fallback (since canvas/IPC engines don't fire <video> onEnded)
+  useEffect(() => {
+    if (
+      !activePlayback ||
+      activePlayback.isLive ||
+      !nextEpisode ||
+      playback.autoPlayNextEpisode === false ||
+      upNextDismissed ||
+      loadingNextEp ||
+      upNextCountdown !== null
+    ) {
+      return;
+    }
+    if (duration > 30 && currentTime >= duration - 1.5) {
+      void handlePlayEpisode(nextEpisode.idx);
+    }
+  }, [
+    activePlayback,
+    nextEpisode,
+    playback.autoPlayNextEpisode,
+    upNextDismissed,
+    loadingNextEp,
+    upNextCountdown,
+    duration,
+    currentTime,
+    handlePlayEpisode,
+  ]);
 
   // Up Next countdown tick
   useEffect(() => {

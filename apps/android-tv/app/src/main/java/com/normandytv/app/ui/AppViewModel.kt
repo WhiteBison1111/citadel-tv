@@ -43,6 +43,10 @@ import com.normandytv.app.data.WeTubeVideo
 import com.normandytv.app.data.WorkerApiClient
 import com.normandytv.app.data.WorkedWithCoStar
 import com.normandytv.app.data.XRayResult
+import com.normandytv.app.data.canonicalWatchMediaId
+import com.normandytv.app.data.dedupeWatchHistory
+import com.normandytv.app.data.isSameWatchShow
+import com.normandytv.app.data.normalizeWatchTitle
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -158,7 +162,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             addons = store.getAddons(),
             playlists = store.getPlaylists(),
             watchlist = store.getWatchlist(),
-            watchHistory = store.getWatchHistory(),
+            watchHistory = dedupeWatchHistory(store.getWatchHistory()).first,
             favoriteChannels = store.getFavoriteChannels(),
             favoriteSports = initialFavSports,
             sportsSport = initialSport,
@@ -434,7 +438,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         addons = store.getAddons(),
                         playlists = store.getPlaylists(),
                         watchlist = store.getWatchlist(),
-                        watchHistory = store.getWatchHistory(),
+                        watchHistory = dedupeWatchHistory(store.getWatchHistory()).first,
                         favoriteChannels = store.getFavoriteChannels(),
                         favoriteSports = favSports,
                         favoriteLeagues = store.getFavoriteLeagues(),
@@ -931,8 +935,157 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(addons = next) }
     }
 
-    fun playMedia(item: MediaItem, season: Int? = null, episode: Int? = null, episodeTitle: String? = null, resumeSec: Int = 0, explicitStream: ResolvedStream? = null) {
+    private var prefetchedNextKey: String? = null
+    private var prefetchedNextRequest: PlaybackRequest? = null
+    private var prefetchingKey: String? = null
+
+    private suspend fun resolveNextEpisode(mediaId: String, currentSeason: Int, currentEpisode: Int): EpisodeItem? {
+        val currentSeasonEps = _state.value.seasonEpisodes
+            .takeIf { it.isNotEmpty() && it.first().season == currentSeason }
+            ?: runCatching { workerApi.fetchSeasonEpisodes(mediaId, currentSeason) }.getOrDefault(emptyList())
+        val nextInSeason = currentSeasonEps
+            .sortedBy { it.episode }
+            .firstOrNull { it.episode > currentEpisode }
+        if (nextInSeason != null) return nextInSeason
+        val nextSeasonEps = runCatching { workerApi.fetchSeasonEpisodes(mediaId, currentSeason + 1) }.getOrDefault(emptyList())
+        return nextSeasonEps.sortedBy { it.episode }.firstOrNull()
+    }
+
+    private fun attachNextEpisodeAsync(mediaId: String, season: Int, episode: Int) {
         viewModelScope.launch {
+            val nextEp = resolveNextEpisode(mediaId, season, episode) ?: return@launch
+            _state.update { s ->
+                val active = s.activePlayback ?: return@update s
+                if (active.mediaId == mediaId && active.season == season && active.episode == episode) {
+                    s.copy(activePlayback = active.copy(nextEpisode = nextEp))
+                } else {
+                    s
+                }
+            }
+        }
+    }
+
+    fun prefetchNextEpisode(req: PlaybackRequest) {
+        val nextEp = req.nextEpisode ?: return
+        val key = "${req.mediaId}:${nextEp.season}:${nextEp.episode}"
+        if (prefetchedNextKey == key || prefetchingKey == key) return
+        prefetchingKey = key
+        viewModelScope.launch {
+            try {
+                val baseImdb = req.imdbId?.takeIf { it.isNotBlank() } ?: req.mediaId
+                val streamId = "$baseImdb:${nextEp.season}:${nextEp.episode}"
+                val streams = runCatching {
+                    workerApi.fetchStreamsForTitle(_state.value.addons, req.mediaType, streamId)
+                }.getOrDefault(emptyList())
+                val chosen = streams.firstOrNull { !it.url.isNullOrBlank() } ?: streams.firstOrNull() ?: return@launch
+                val directUrl = if (!chosen.url.isNullOrBlank()) {
+                    chosen.url
+                } else {
+                    runCatching { workerApi.resolveDebridUrl(chosen) }.getOrNull()
+                }
+                if (directUrl.isNullOrBlank()) return@launch
+                val subs = runCatching {
+                    workerApi.fetchSubtitles(
+                        addons = _state.value.addons,
+                        type = req.mediaType,
+                        id = streamId,
+                        filename = chosen.rawTitle,
+                        title = req.title,
+                        season = nextEp.season,
+                        episode = nextEp.episode,
+                        preferredLanguages = listOf(_state.value.appearance.preferredSubLang),
+                    )
+                }.getOrDefault(emptyList())
+                val segs = if (baseImdb.isNotBlank()) {
+                    runCatching { workerApi.fetchSegments(baseImdb, req.mediaType, nextEp.season, nextEp.episode) }.getOrNull()
+                } else null
+                val built = PlaybackRequest(
+                    mediaId = req.mediaId,
+                    mediaType = req.mediaType,
+                    title = req.title,
+                    subtitle = "S${"%02d".format(nextEp.season)}E${"%02d".format(nextEp.episode)}${if (nextEp.name.isNotBlank()) " · ${nextEp.name}" else ""}",
+                    poster = req.poster,
+                    backdrop = nextEp.thumbnail ?: req.backdrop,
+                    season = nextEp.season,
+                    episode = nextEp.episode,
+                    episodeTitle = nextEp.name,
+                    url = directUrl,
+                    startPositionSec = 0,
+                    externalSubtitles = subs,
+                    streams = streams,
+                    segments = segs,
+                    imdbId = baseImdb,
+                    originalLanguage = req.originalLanguage,
+                    cast = req.cast,
+                )
+                prefetchedNextRequest = built
+                prefetchedNextKey = key
+                _state.update { s ->
+                    val active = s.activePlayback ?: return@update s
+                    if (active.mediaId == req.mediaId && active.season == req.season && active.episode == req.episode) {
+                        s.copy(activePlayback = active.copy(nextEpisodePrefetched = true))
+                    } else {
+                        s
+                    }
+                }
+            } finally {
+                if (prefetchingKey == key) prefetchingKey = null
+            }
+        }
+    }
+
+    fun playNextEpisode(req: PlaybackRequest) {
+        val nextEp = req.nextEpisode ?: return
+        val key = "${req.mediaId}:${nextEp.season}:${nextEp.episode}"
+        val cached = if (prefetchedNextKey == key) prefetchedNextRequest else null
+        prefetchedNextKey = null
+        prefetchedNextRequest = null
+        prefetchingKey = null
+        if (cached != null) {
+            _state.update { it.copy(activePlayback = cached, statusBanner = null) }
+            saveWatchProgress(cached, 1, 0)
+            attachNextEpisodeAsync(cached.mediaId, nextEp.season, nextEp.episode)
+        } else {
+            val item = MediaItem(
+                id = req.mediaId,
+                type = req.mediaType,
+                name = req.title,
+                poster = req.poster,
+                background = req.backdrop,
+                imdbId = req.imdbId,
+            )
+            playMedia(item, nextEp.season, nextEp.episode, nextEp.name, 0)
+        }
+    }
+
+    fun playMedia(item: MediaItem, season: Int? = null, episode: Int? = null, episodeTitle: String? = null, resumeSec: Int = 0, explicitStream: ResolvedStream? = null) {
+        prefetchedNextKey = null
+        prefetchedNextRequest = null
+        prefetchingKey = null
+        viewModelScope.launch {
+            var resolvedSeason = season
+            var resolvedEpisode = episode
+            var resolvedEpisodeTitle = episodeTitle
+            var resolvedResumeSec = resumeSec
+            if (item.isSeries && (resolvedSeason == null || resolvedEpisode == null)) {
+                val baseId = canonicalWatchMediaId(item.id)
+                val normTitle = normalizeWatchTitle(item.name)
+                val existingEp = _state.value.watchHistory.firstOrNull { h ->
+                    h.season != null && h.episode != null && (
+                        canonicalWatchMediaId(h.mediaId) == baseId ||
+                            (normTitle.isNotEmpty() && normalizeWatchTitle(h.title) == normTitle)
+                        )
+                }
+                if (existingEp != null) {
+                    resolvedSeason = existingEp.season
+                    resolvedEpisode = existingEp.episode
+                    resolvedEpisodeTitle = existingEp.episodeTitle
+                    if (resolvedResumeSec == 0) resolvedResumeSec = existingEp.positionSec
+                } else {
+                    resolvedSeason = 1
+                    resolvedEpisode = 1
+                }
+            }
             _state.update { it.copy(statusBanner = "Finding best stream for ${item.name}...") }
             val details = _state.value.selectedDetails?.takeIf {
                 it.id == item.id || (!it.imdbId.isNullOrBlank() && it.imdbId == item.imdbId)
@@ -942,7 +1095,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (initialCast.isNotEmpty()) {
                 creditsCache["${item.type}:${item.id}"] = initialCast
             }
-            val streamId = if (season != null && episode != null) "$baseImdb:$season:$episode" else baseImdb
+            val streamId = if (resolvedSeason != null && resolvedEpisode != null) "$baseImdb:$resolvedSeason:$resolvedEpisode" else baseImdb
             val streams = if (explicitStream != null) {
                 listOf(explicitStream) + _state.value.titleStreams
             } else {
@@ -966,12 +1119,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     filename = chosen.rawTitle,
                     title = item.name,
                     releaseYear = (details?.releaseDate ?: item.releaseInfo)?.take(4),
-                    season = season,
-                    episode = episode,
+                    season = resolvedSeason,
+                    episode = resolvedEpisode,
                     preferredLanguages = listOf(_state.value.appearance.preferredSubLang),
                 )
             }.getOrDefault(emptyList())
-            val segs = if (baseImdb.isNotBlank()) runCatching { workerApi.fetchSegments(baseImdb, item.type, season, episode) }.getOrNull() else null
+            val segs = if (baseImdb.isNotBlank()) runCatching { workerApi.fetchSegments(baseImdb, item.type, resolvedSeason, resolvedEpisode) }.getOrNull() else null
             _state.update {
                 it.copy(
                     statusBanner = null,
@@ -979,14 +1132,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         mediaId = item.id,
                         mediaType = item.type,
                         title = item.name,
-                        subtitle = if (season != null && episode != null) "S${"%02d".format(season)}E${"%02d".format(episode)}${if (!episodeTitle.isNullOrBlank()) " · $episodeTitle" else ""}" else chosen.addonName,
+                        subtitle = if (resolvedSeason != null && resolvedEpisode != null) "S${"%02d".format(resolvedSeason)}E${"%02d".format(resolvedEpisode)}${if (!resolvedEpisodeTitle.isNullOrBlank()) " · $resolvedEpisodeTitle" else ""}" else chosen.addonName,
                         poster = item.poster,
                         backdrop = item.background,
-                        season = season,
-                        episode = episode,
-                        episodeTitle = episodeTitle,
+                        season = resolvedSeason,
+                        episode = resolvedEpisode,
+                        episodeTitle = resolvedEpisodeTitle,
                         url = directUrl,
-                        startPositionSec = resumeSec,
+                        startPositionSec = resolvedResumeSec,
                         externalSubtitles = subs,
                         streams = streams,
                         segments = segs,
@@ -995,6 +1148,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         cast = initialCast,
                     ),
                 )
+            }
+            if (item.isSeries && resolvedSeason != null && resolvedEpisode != null) {
+                attachNextEpisodeAsync(item.id, resolvedSeason, resolvedEpisode)
             }
             // Prefetch cast credits in background when started from Continue Watching / Hero quick-play
             if (initialCast.isEmpty()) {
@@ -1038,22 +1194,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             durationSec = durationSec,
             updatedAt = Instant.now().toString(),
         )
-        val filtered = _state.value.watchHistory.filterNot {
-            it.mediaId == entry.mediaId && it.season == entry.season && it.episode == entry.episode
-        }
+        val superseded = _state.value.watchHistory.filter { isSameWatchShow(it, entry) }
+        val filtered = _state.value.watchHistory.filterNot { isSameWatchShow(it, entry) }
         val next = (listOf(entry) + filtered).take(60)
         store.saveWatchHistory(next)
         _state.update { it.copy(watchHistory = next) }
-        viewModelScope.launch { supabaseSync.upsertWatchProgress(entry) }
+        viewModelScope.launch {
+            supabaseSync.upsertWatchProgress(entry)
+            for (old in superseded) {
+                if (old.mediaId != entry.mediaId || old.season != entry.season || old.episode != entry.episode) {
+                    runCatching { supabaseSync.deleteWatchProgress(old.mediaId, old.season, old.episode) }
+                }
+            }
+        }
     }
 
     fun removeWatchHistory(entry: WatchHistoryEntry) {
-        val next = _state.value.watchHistory.filterNot {
-            it.mediaId == entry.mediaId && it.season == entry.season && it.episode == entry.episode
-        }
+        val removed = _state.value.watchHistory.filter { isSameWatchShow(it, entry) }
+        val next = _state.value.watchHistory.filterNot { isSameWatchShow(it, entry) }
         store.saveWatchHistory(next)
         _state.update { it.copy(watchHistory = next, cwMenuEntry = null) }
-        viewModelScope.launch { supabaseSync.deleteWatchProgress(entry.mediaId, entry.season, entry.episode) }
+        viewModelScope.launch {
+            if (removed.isNotEmpty()) {
+                for (old in removed) {
+                    runCatching { supabaseSync.deleteWatchProgress(old.mediaId, old.season, old.episode) }
+                }
+            } else {
+                supabaseSync.deleteWatchProgress(entry.mediaId, entry.season, entry.episode)
+            }
+        }
     }
 
     fun clearAllWatchHistory() {
