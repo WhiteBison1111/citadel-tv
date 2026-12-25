@@ -2696,10 +2696,17 @@ export const VideoPlayerModal: React.FC = () => {
         case 'Escape':
           if (zoomPickMode) {
             setZoomPickMode(false);
+          } else if (showXRay) {
+            setShowXRay(false);
           } else if (showVersions || showSubtitlesDrawer || showEpisodesDrawer) {
             setShowVersions(false);
             setShowSubtitlesDrawer(false);
             setShowEpisodesDrawer(false);
+          } else if (upNextCountdown !== null) {
+            setUpNextCountdown(null);
+            setUpNextDismissed(true);
+          } else if (controlsVisible && !isPaused && !playbackError) {
+            setControlsVisible(false);
           } else {
             handleClose();
           }
@@ -2725,6 +2732,11 @@ export const VideoPlayerModal: React.FC = () => {
     showVersions,
     showSubtitlesDrawer,
     showEpisodesDrawer,
+    showXRay,
+    upNextCountdown,
+    controlsVisible,
+    isPaused,
+    playbackError,
     zoomPickMode,
     handleClose,
   ]);

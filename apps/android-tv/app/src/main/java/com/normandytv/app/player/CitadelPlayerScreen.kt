@@ -17,6 +17,7 @@ import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -927,6 +928,37 @@ fun CitadelPlayerScreen(
 
     val overlayActive = controlsVisible || anyDrawerOpen || errorMsg != null
 
+    fun handlePlayerBack() {
+        when {
+            showXRayDrawer -> {
+                if (selectedXRayActor != null) selectedXRayActor = null else showXRayDrawer = false
+            }
+            showTracksDrawer -> showTracksDrawer = false
+            showSourcesDrawer -> showSourcesDrawer = false
+            controlsVisible && errorMsg == null -> {
+                controlsVisible = false
+                scrubMs = -1L
+                quickSeekVisible = false
+                quickSeekDeltaSec = 0
+                runCatching { rootFocusRequester.requestFocus() }
+            }
+            upNextCountdown != null -> {
+                upNextCountdown = null
+                upNextDismissed = true
+                runCatching { rootFocusRequester.requestFocus() }
+            }
+            activeSkipSegment != null -> {
+                dismissedSegmentKey = activeSkipSegment.first
+                runCatching { rootFocusRequester.requestFocus() }
+            }
+            else -> onClose()
+        }
+    }
+
+    BackHandler(enabled = !isOverlayActive) {
+        handlePlayerBack()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -961,17 +993,12 @@ fun CitadelPlayerScreen(
                     if (!overlayActive) {
                         when (code) {
                             AndroidKeyEvent.KEYCODE_BACK -> {
-                                if (upNextCountdown != null) {
-                                    upNextCountdown = null
-                                    upNextDismissed = true
-                                    runCatching { rootFocusRequester.requestFocus() }
-                                    return@onPreviewKeyEvent true
-                                }
-                                if (activeSkipSegment != null) {
-                                    dismissedSegmentKey = activeSkipSegment.first
-                                    runCatching { rootFocusRequester.requestFocus() }
-                                    return@onPreviewKeyEvent true
-                                }
+                                // Let BackHandler consume KEYCODE_BACK once without falling through to wakeControls().
+                                return@onPreviewKeyEvent false
+                            }
+                            AndroidKeyEvent.KEYCODE_ESCAPE -> {
+                                handlePlayerBack()
+                                return@onPreviewKeyEvent true
                             }
                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
                                 if (!request.isLive) {
@@ -1018,19 +1045,9 @@ fun CitadelPlayerScreen(
                             }
                             else -> wakeControls()
                         }
-                    } else if (code == AndroidKeyEvent.KEYCODE_BACK) {
-                        if (showXRayDrawer) {
-                            if (selectedXRayActor != null) selectedXRayActor = null else showXRayDrawer = false
-                            return@onPreviewKeyEvent true
-                        }
-                        if (showTracksDrawer) {
-                            showTracksDrawer = false
-                            return@onPreviewKeyEvent true
-                        }
-                        if (showSourcesDrawer) {
-                            showSourcesDrawer = false
-                            return@onPreviewKeyEvent true
-                        }
+                    } else if (code == AndroidKeyEvent.KEYCODE_ESCAPE) {
+                        handlePlayerBack()
+                        return@onPreviewKeyEvent true
                     }
                 }
                 false
