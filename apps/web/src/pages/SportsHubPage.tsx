@@ -2668,6 +2668,10 @@ export const SportsHubPage: React.FC = () => {
                                   : health?.status === 'blocked'
                                     ? ` · ${health.reason || 'Blocked'}`
                                     : ''}
+                              {(health?.height !== undefined && health.height < 720) ||
+                              /^(?:sd|576p|540p|480p|360p|240p)$/i.test(health?.detectedResolution || st.badges.resolution || '')
+                                ? ` · Below 720p (${health?.detectedResolution || st.badges.resolution || 'SD'})`
+                                : ''}
                             </div>
                           </div>
 
@@ -2675,9 +2679,9 @@ export const SportsHubPage: React.FC = () => {
                             <div className="text-[10px] font-medium text-zinc-300">
                               {st.sourceName}
                             </div>
-                            {st.badges.resolution && (
+                            {(health?.detectedResolution || st.badges.resolution) && (
                               <span className="mt-0.5 inline-block rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                {st.badges.resolution}
+                                {health?.detectedResolution || st.badges.resolution}
                               </span>
                             )}
                           </div>

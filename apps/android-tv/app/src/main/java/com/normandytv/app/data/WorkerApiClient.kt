@@ -969,6 +969,8 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                 status = o["status"].str() ?: "unknown",
                 latencyMs = o["latencyMs"].intVal(),
                 reason = o["reason"].str(),
+                height = o["height"].intVal(),
+                detectedResolution = o["detectedResolution"].str(),
             )
         }
         map

@@ -80,21 +80,79 @@ private val SPORTS_CATEGORIES = listOf(
 private const val MAX_APPROVED_SPORTS_STREAMS = 25
 
 private val RES_4K_RE = Regex("\\b(?:4k|2160p|uhd|3840x2160)\\b", RegexOption.IGNORE_CASE)
-private val RES_1080_RE = Regex("\\b(?:1080p?|fhd|1920x1080)\\b", RegexOption.IGNORE_CASE)
-private val RES_720_RE = Regex("\\b(?:720p?|hd|1280x720)\\b", RegexOption.IGNORE_CASE)
-private val RES_SD_RE = Regex("\\b(?:sd|540p|480p|360p)\\b", RegexOption.IGNORE_CASE)
+private val RES_1440_RE = Regex("\\b(?:1440p|2560x1440)\\b", RegexOption.IGNORE_CASE)
+private val RES_1080_RE = Regex("\\b(?:1080[pi]?|fhd|1920x1080)\\b", RegexOption.IGNORE_CASE)
+private val RES_720_RE = Regex("\\b(?:720[pi]?|1280x720)\\b", RegexOption.IGNORE_CASE)
+private val RES_HD_RE = Regex("\\bhd\\b", RegexOption.IGNORE_CASE)
+private val RES_DIM_RE = Regex("\\b(\\d{3,4})x(\\d{3,4})\\b", RegexOption.IGNORE_CASE)
+private val RES_576_RE = Regex("\\b576[pi]?\\b", RegexOption.IGNORE_CASE)
+private val RES_540_RE = Regex("\\b540[pi]?\\b", RegexOption.IGNORE_CASE)
+private val RES_480_RE = Regex("\\b480[pi]?\\b", RegexOption.IGNORE_CASE)
+private val RES_360_RE = Regex("\\b360[pi]?\\b", RegexOption.IGNORE_CASE)
+private val RES_240_RE = Regex("\\b240[pi]?\\b", RegexOption.IGNORE_CASE)
+private val RES_SD_RE = Regex("\\b(?:sd|lq|low[\\s._-]?quality|low[\\s._-]?res)\\b", RegexOption.IGNORE_CASE)
+private val LOW_BITRATE_RE = Regex("(?:~?\\s*(?:0\\.\\d+|1\\.[0-5])\\s*mbps|\\b[2-9]\\d{2}\\s*kbps\\b)", RegexOption.IGNORE_CASE)
 private val FPS_HIGH_RE = Regex("\\b(?:50|60)\\s?fps\\b|\\b1080p?(?:50|60)\\b|\\b720p?(?:50|60)\\b", RegexOption.IGNORE_CASE)
 
-private fun sportsQualityScore(stream: ResolvedStream, latencyMs: Int?): Int {
-    val combined = listOfNotNull(stream.badges.resolution, stream.cleanTitle, stream.rawTitle, stream.subtitle).joinToString(" ")
-    var score = when {
-        RES_4K_RE.containsMatchIn(combined) -> 40
-        RES_1080_RE.containsMatchIn(combined) -> 30
-        RES_720_RE.containsMatchIn(combined) -> 20
-        RES_SD_RE.containsMatchIn(combined) -> 0
-        else -> 10
+private fun detectSportsHeight(
+    stream: ResolvedStream,
+    health: com.normandytv.app.data.StreamHealthInfo?,
+): Int? {
+    val probed = health?.height
+    if (probed != null && probed > 0) return probed
+    val combined = listOfNotNull(
+        health?.detectedResolution,
+        stream.badges.resolution,
+        stream.cleanTitle,
+        stream.rawTitle,
+        stream.subtitle,
+    ).joinToString(" ")
+    if (combined.isBlank()) return null
+    if (RES_4K_RE.containsMatchIn(combined)) return 2160
+    if (RES_1440_RE.containsMatchIn(combined)) return 1440
+    if (RES_1080_RE.containsMatchIn(combined)) return 1080
+    if (RES_720_RE.containsMatchIn(combined)) return 720
+    val dim = RES_DIM_RE.find(combined)
+    if (dim != null) {
+        val h = dim.groupValues[2].toIntOrNull()
+        if (h != null && h in 180..4320) return h
     }
+    if (RES_576_RE.containsMatchIn(combined)) return 576
+    if (RES_540_RE.containsMatchIn(combined)) return 540
+    if (RES_480_RE.containsMatchIn(combined)) return 480
+    if (RES_360_RE.containsMatchIn(combined)) return 360
+    if (RES_240_RE.containsMatchIn(combined)) return 240
+    if (RES_HD_RE.containsMatchIn(combined)) return 720
+    if (RES_SD_RE.containsMatchIn(combined)) return 480
+    return null
+}
+
+private fun isBelow720pSportsStream(
+    stream: ResolvedStream,
+    health: com.normandytv.app.data.StreamHealthInfo?,
+): Boolean {
+    val h = detectSportsHeight(stream, health)
+    if (h != null && h < 720) return true
+    val combined = listOfNotNull(stream.cleanTitle, stream.rawTitle, stream.subtitle).joinToString(" ")
+    if (h == null && LOW_BITRATE_RE.containsMatchIn(combined)) return true
+    return false
+}
+
+private fun sportsQualityScore(
+    stream: ResolvedStream,
+    health: com.normandytv.app.data.StreamHealthInfo?,
+): Int {
+    val h = detectSportsHeight(stream, health)
+    var score = when {
+        h == null -> 8
+        h >= 2160 -> 44
+        h >= 1080 -> 40
+        h >= 720 -> 22
+        else -> -100
+    }
+    val combined = listOfNotNull(stream.badges.resolution, stream.cleanTitle, stream.rawTitle, stream.subtitle).joinToString(" ")
     if (FPS_HIGH_RE.containsMatchIn(combined)) score += 5
+    val latencyMs = health?.latencyMs
     if (latencyMs != null && latencyMs > 2500) score -= 15
     return score
 }
@@ -363,16 +421,26 @@ fun SportsMatchHubOverlay(
         val good = mutableListOf<ResolvedStream>()
         val bad = mutableListOf<ResolvedStream>()
         state.selectedMatchStreams.forEach { s ->
-            val st = s.url?.let { healthMap[it]?.status }
-            if (st == "dead" || st == "blocked" || st == "timeout") bad.add(s) else good.add(s)
+            val h = s.url?.let { healthMap[it] }
+            val st = h?.status
+            if (st == "dead" || st == "blocked" || st == "timeout" || isBelow720pSportsStream(s, h)) {
+                bad.add(s)
+            } else {
+                good.add(s)
+            }
         }
-        val sortedGood = good.sortedWith(
+        val confirmedHd = good.filter { s ->
+            val h = detectSportsHeight(s, s.url?.let { healthMap[it] })
+            h != null && h >= 720
+        }
+        val pool = if (confirmedHd.size >= 10) confirmedHd else good
+        val sortedGood = pool.sortedWith(
             compareBy<ResolvedStream> { s -> if (s.url?.let { healthMap[it]?.status } == "ok") 0 else 1 }
-                .thenByDescending { s -> sportsQualityScore(s, s.url?.let { healthMap[it]?.latencyMs }) }
+                .thenByDescending { s -> sportsQualityScore(s, s.url?.let { healthMap[it] }) }
                 .thenBy { s -> s.url?.let { healthMap[it]?.latencyMs } ?: 9999 },
         )
         val invalidOrder = mapOf("blocked" to 0, "timeout" to 1, "dead" to 2)
-        val sortedBad = bad.sortedBy { s -> invalidOrder[s.url?.let { healthMap[it]?.status }] ?: 2 }
+        val sortedBad = bad.sortedBy { s -> invalidOrder[s.url?.let { healthMap[it]?.status }] ?: 3 }
         Triple(sortedGood.take(MAX_APPROVED_SPORTS_STREAMS), sortedBad, sortedGood.size)
     }
 
@@ -504,7 +572,9 @@ fun SportsMatchHubOverlay(
                         val shown = if (showInvalid) workingStreams + invalidStreams else workingStreams
                         itemsIndexed(shown, key = { idx, it -> "$idx-${it.id}-${it.url.orEmpty()}" }) { idx, s ->
                             val health = s.url?.let { healthMap[it] }
-                            val isBad = health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout"
+                            val isLowQ = isBelow720pSportsStream(s, health)
+                            val isBad = health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout" || isLowQ
+                            val resLabel = health?.detectedResolution ?: s.badges.resolution
                             TvFocusableCard(
                                 accentColor = if (isBad) CitadelColors.Rose else accentColor,
                                 modifier = if (idx == 0) Modifier.focusRequester(firstStreamFocusRequester) else Modifier,
@@ -519,7 +589,7 @@ fun SportsMatchHubOverlay(
                                         Text(s.cleanTitle.ifBlank { s.rawTitle }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val meta = listOfNotNull(
                                             s.addonName.takeIf { it.isNotBlank() },
-                                            s.badges.resolution,
+                                            resLabel,
                                             s.subtitle?.takeIf { it.isNotBlank() },
                                         ).joinToString(" · ")
                                         if (meta.isNotBlank()) {
@@ -527,24 +597,25 @@ fun SportsMatchHubOverlay(
                                         }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (!s.badges.resolution.isNullOrBlank()) {
+                                        if (!resLabel.isNullOrBlank()) {
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .background(Color(0x26FFFFFF))
                                                     .padding(horizontal = 7.dp, vertical = 3.dp),
                                             ) {
-                                                Text(s.badges.resolution!!, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                                Text(resLabel, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
-                                        when (health?.status) {
-                                            "ok" -> Text(
+                                        when {
+                                            isLowQ -> Text("Below 720p", color = CitadelColors.Rose, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            health?.status == "ok" -> Text(
                                                 if (health.latencyMs != null) "● ${health.latencyMs}ms" else "● LIVE",
                                                 color = CitadelColors.Emerald,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                             )
-                                            "dead", "blocked", "timeout" -> Text(
+                                            health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout" -> Text(
                                                 health.reason ?: "Invalid",
                                                 color = CitadelColors.Rose,
                                                 fontSize = 10.sp,

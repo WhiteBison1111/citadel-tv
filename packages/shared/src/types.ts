@@ -706,6 +706,10 @@ export interface StreamProbeResult {
   reason?: string;
   /** True when inferred from another failed link on the exact same host. */
   inferred?: boolean;
+  /** Max vertical resolution detected from HLS master playlist RESOLUTION=WxH. */
+  height?: number;
+  /** Formatted label for probed resolution (e.g. '4K', '1080p', '720p', '480p'). */
+  detectedResolution?: string;
 }
 
 export type HeroStyle = 'cinematic' | 'compact' | 'hidden';

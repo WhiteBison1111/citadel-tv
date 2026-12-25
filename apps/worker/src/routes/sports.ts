@@ -4,6 +4,7 @@ import {
   SPORT_LEAGUES,
   buildXtreamM3uUrl,
   extractM3uHeaderEpgUrls,
+  isBelow720pStream,
   isBlockedDrmOrDashStream,
   matchStreamsForGame,
   optimizeTitle,
@@ -1088,6 +1089,9 @@ sportsRoutes.post('/streams', async (c) => {
                 ? `${s.name} · ${s.title}`
                 : s.title || s.name || meta.name;
             const optimized = optimizeTitle(combinedLabel, optConfig);
+            if (isBelow720pStream(combinedLabel, optimized.extractedBadges.resolution)) {
+              continue;
+            }
             const cleanTitle = optimized.cleanTitle || meta.name;
             const dedupeKey = `${cleanTitle.toLowerCase()}|${optimized.extractedBadges.resolution ?? ''}|${s.url}`;
             if (seenStreamKeys.has(dedupeKey)) continue;
@@ -1145,7 +1149,8 @@ sportsRoutes.post('/streams', async (c) => {
         name: ch.name,
         title: ch.cleanName,
         description: ch.groupTitle,
-      }),
+      }) &&
+      !isBelow720pStream(`${ch.name} ${ch.cleanName}`, ch.badges?.resolution),
   );
 
   if (body.includeFallback !== false && c.env.DB) {
@@ -1241,6 +1246,27 @@ function isHtmlBody(text: string, contentType: string): boolean {
   return lead.startsWith('<!doctype') || lead.startsWith('<html') || lead.startsWith('<script');
 }
 
+function extractMaxHlsHeight(masterPlaylistText: string): number | undefined {
+  let maxHeight: number | undefined;
+  const re = /RESOLUTION\s*=\s*\d+\s*x\s*(\d+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masterPlaylistText)) !== null) {
+    const h = Number.parseInt(m[1], 10);
+    if (Number.isFinite(h) && h >= 180 && h <= 4320) {
+      if (maxHeight === undefined || h > maxHeight) maxHeight = h;
+    }
+  }
+  return maxHeight;
+}
+
+function formatHeightLabel(height: number): string {
+  if (height >= 2160) return '4K';
+  if (height >= 1440) return '1440p';
+  if (height >= 1080) return '1080p';
+  if (height >= 720) return '720p';
+  return `${height}p`;
+}
+
 async function probeSingleStreamUrl(
   env: WorkerEnv,
   rawUrl: string,
@@ -1250,16 +1276,23 @@ async function probeSingleStreamUrl(
     return { url: rawUrl, status: 'blocked', reason: 'Unsafe URL' };
   }
 
-  const cacheKey = `sports:probe:v1:${rawUrl}`;
+  const cacheKey = `sports:probe:v2:${rawUrl}`;
   if (!force) {
     const cached = await getCachedJson<StreamProbeResult>(env, cacheKey);
     if (cached) return cached;
   }
 
+  let detectedHeight: number | undefined;
+  let detectedResolution: string | undefined;
+
   const start = Date.now();
   const finish = async (result: StreamProbeResult): Promise<StreamProbeResult> => {
-    await setCachedJson(env, cacheKey, result, result.status === 'ok' ? 60 : 45);
-    return result;
+    const withRes: StreamProbeResult =
+      detectedHeight !== undefined && result.height === undefined
+        ? { ...result, height: detectedHeight, detectedResolution }
+        : result;
+    await setCachedJson(env, cacheKey, withRes, withRes.status === 'ok' ? 60 : 45);
+    return withRes;
   };
 
   try {
@@ -1313,6 +1346,10 @@ async function probeSingleStreamUrl(
         }
 
         if (isMaster) {
+          detectedHeight = extractMaxHlsHeight(bodyText);
+          if (detectedHeight !== undefined) {
+            detectedResolution = formatHeightLabel(detectedHeight);
+          }
           // Hop 2: fetch first child media playlist (catches fake-200 -> 400/404 feeds like Kaizu/DaddyLive)
           const child = await fetchSafeExternal(firstUri, {
             method: 'GET',

@@ -45,13 +45,15 @@ function escapeRegExp(value: string): string {
 export function extractBadgesFromTitle(raw: string): ExtractedTitleBadges {
   const badges: ExtractedTitleBadges = {};
 
-  if (/\b(2160p|4k|uhd)\b/i.test(raw)) {
+  if (/\b(2160p|4k|uhd|3840x2160)\b/i.test(raw)) {
     badges.resolution = '4K';
-  } else if (/\b(1080p|fhd)\b/i.test(raw)) {
+  } else if (/\b(1080[pi]?|fhd|1920x1080)\b/i.test(raw)) {
     badges.resolution = '1080p';
-  } else if (/\b(720p|hd)\b/i.test(raw)) {
+  } else if (/\b(720[pi]?|1280x720)\b/i.test(raw)) {
+    badges.resolution = '720p';
+  } else if (/\bhd\b/i.test(raw)) {
     badges.resolution = 'HD';
-  } else if (/\b(480p|sd)\b/i.test(raw)) {
+  } else if (/\b(576[pi]?|540[pi]?|480[pi]?|360[pi]?|240[pi]?|960x540|854x480|720x576|640x360|426x240|sd)\b/i.test(raw)) {
     badges.resolution = 'SD';
   }
 

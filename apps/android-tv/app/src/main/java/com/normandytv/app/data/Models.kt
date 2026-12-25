@@ -510,6 +510,8 @@ data class StreamHealthInfo(
     val status: String = "unknown",
     val latencyMs: Int? = null,
     val reason: String? = null,
+    val height: Int? = null,
+    val detectedResolution: String? = null,
 )
 
 @Serializable

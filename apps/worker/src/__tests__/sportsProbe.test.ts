@@ -104,4 +104,62 @@ describe('POST /api/sports/probe-streams', () => {
     expect(byUrl['https://waf.test/live.m3u8']).toMatchObject({ status: 'blocked', reason: 'HTTP 403' });
     expect(byUrl['http://127.0.0.1/internal.m3u8']).toMatchObject({ status: 'blocked', reason: 'Unsafe URL' });
   });
+
+  it('extracts max HLS master-playlist resolution (height & detectedResolution)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://hd.test/master.m3u8') {
+          return new Response(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480\n480.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080\n1080.m3u8\n',
+            { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } },
+          );
+        }
+        if (url === 'https://low.test/master.m3u8') {
+          return new Response(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=854x480\n480.m3u8\n',
+            { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } },
+          );
+        }
+        if (url.endsWith('480.m3u8') || url.endsWith('1080.m3u8')) {
+          return new Response('#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n', {
+            status: 200,
+            headers: { 'Content-Type': 'application/vnd.apple.mpegurl' },
+          });
+        }
+        if (url.endsWith('seg0.ts')) {
+          return new Response(new Uint8Array([0x47]), { status: 206 });
+        }
+        return new Response('Not Found', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/sports/probe-streams',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          urls: ['https://hd.test/master.m3u8', 'https://low.test/master.m3u8'],
+        }),
+      },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      results: Array<{ url: string; status: string; height?: number; detectedResolution?: string }>;
+    };
+    const byUrl = Object.fromEntries(data.results.map((r) => [r.url, r]));
+    expect(byUrl['https://hd.test/master.m3u8']).toMatchObject({
+      status: 'ok',
+      height: 1080,
+      detectedResolution: '1080p',
+    });
+    expect(byUrl['https://low.test/master.m3u8']).toMatchObject({
+      status: 'ok',
+      height: 480,
+      detectedResolution: '480p',
+    });
+  });
 });

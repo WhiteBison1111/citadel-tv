@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_APPROVED_SPORTS_STREAMS,
   getSportsStreamQualityScore,
+  isBelow720pStream,
   rankAndTrimSportsStreams,
   type MatchedSportStream,
   type StreamProbeResult,
@@ -21,10 +22,32 @@ function makeStream(id: string, title: string, resolution?: string, score = 100)
   };
 }
 
-describe('sportsMatcher ranking & top-25 trim', () => {
-  it('ranks verified 1080p 60fps above 720p and 480p, and lower latency first within same quality', () => {
+describe('sportsMatcher ranking, 720p minimum & top-25 trim', () => {
+  it('detects below-720p labels, dimensions, CAM rips, low bitrate, and probed heights', () => {
+    expect(isBelow720pStream('ESPN SD', 'SD')).toBe(true);
+    expect(isBelow720pStream('ESPN 540p')).toBe(true);
+    expect(isBelow720pStream('ESPN 576p')).toBe(true);
+    expect(isBelow720pStream('ESPN 480p')).toBe(true);
+    expect(isBelow720pStream('ESPN 360p')).toBe(true);
+    expect(isBelow720pStream('Feed 960x540')).toBe(true);
+    expect(isBelow720pStream('Feed 854x480')).toBe(true);
+    expect(isBelow720pStream('Movie HDCAM')).toBe(true);
+    expect(isBelow720pStream('Movie HDTS')).toBe(true);
+    expect(isBelow720pStream('Feed ~0.9 Mbps')).toBe(true);
+    expect(isBelow720pStream('ESPN Live', undefined, 480)).toBe(true);
+
+    expect(isBelow720pStream('ESPN 720p', '720p')).toBe(false);
+    expect(isBelow720pStream('ESPN 1080p', '1080p')).toBe(false);
+    expect(isBelow720pStream('Feed 1920x1080')).toBe(false);
+    expect(isBelow720pStream('ESPN 4K', '4K')).toBe(false);
+    expect(isBelow720pStream('ESPN Live', undefined, 1080)).toBe(false);
+  });
+
+  it('excludes sub-720p and probed height < 720 streams, preferring 1080p and lowest latency', () => {
     const streams = [
       makeStream('sd', 'ESPN SD 480p', '480p'),
+      makeStream('probed-low', 'Mystery Feed', undefined),
+      makeStream('dim-low', 'Feed 960x540', undefined),
       makeStream('hd', 'ESPN 720p', '720p'),
       makeStream('fhd-slow', 'ESPN 1080p', '1080p'),
       makeStream('fhd-fast', 'ESPN 1080p', '1080p'),
@@ -33,6 +56,14 @@ describe('sportsMatcher ranking & top-25 trim', () => {
     ];
     const health: Record<string, StreamProbeResult> = {
       'https://example.com/sd.m3u8': { url: 'https://example.com/sd.m3u8', status: 'ok', latencyMs: 90 },
+      'https://example.com/probed-low.m3u8': {
+        url: 'https://example.com/probed-low.m3u8',
+        status: 'ok',
+        latencyMs: 80,
+        height: 480,
+        detectedResolution: '480p',
+      },
+      'https://example.com/dim-low.m3u8': { url: 'https://example.com/dim-low.m3u8', status: 'ok', latencyMs: 70 },
       'https://example.com/hd.m3u8': { url: 'https://example.com/hd.m3u8', status: 'ok', latencyMs: 150 },
       'https://example.com/fhd-slow.m3u8': { url: 'https://example.com/fhd-slow.m3u8', status: 'ok', latencyMs: 950 },
       'https://example.com/fhd-fast.m3u8': { url: 'https://example.com/fhd-fast.m3u8', status: 'ok', latencyMs: 180 },
@@ -45,9 +76,12 @@ describe('sportsMatcher ranking & top-25 trim', () => {
       'fhd-fast',
       'fhd-slow',
       'hd',
-      'sd',
       'unprobed-4k',
     ]);
+    expect(ranked.lowQualityCount).toBe(3);
+    expect(ranked.invalid.map((s) => s.id)).toContain('sd');
+    expect(ranked.invalid.map((s) => s.id)).toContain('probed-low');
+    expect(ranked.invalid.map((s) => s.id)).toContain('dim-low');
   });
 
   it('penalizes sluggish streams (>2500ms) below snappy 1080p feeds', () => {
@@ -60,8 +94,8 @@ describe('sportsMatcher ranking & top-25 trim', () => {
       'https://example.com/fhd-snappy.m3u8': { url: 'https://example.com/fhd-snappy.m3u8', status: 'ok', latencyMs: 200 },
     };
 
-    expect(getSportsStreamQualityScore(streams[0], 3200)).toBe(25);
-    expect(getSportsStreamQualityScore(streams[1], 200)).toBe(30);
+    expect(getSportsStreamQualityScore(streams[0], health[streams[0].url])).toBe(29);
+    expect(getSportsStreamQualityScore(streams[1], health[streams[1].url])).toBe(40);
     const ranked = rankAndTrimSportsStreams(streams, health);
     expect(ranked.approved.map((s) => s.id)).toEqual(['fhd-snappy', 'uhd-sluggish']);
   });

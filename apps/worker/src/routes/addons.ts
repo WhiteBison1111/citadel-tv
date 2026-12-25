@@ -4,6 +4,7 @@ import {
   detectAudioTag,
   detectStreamLanguages,
   extractFileSize,
+  isBelow720pStream,
   isBlockedDrmOrDashStream,
   normalizeManifestUrl,
   optimizeTitle,
@@ -272,12 +273,18 @@ addonRoutes.post('/addons/streams', async (c) => {
     }),
   );
 
-  const streams: ResolvedStream[] = [];
+  const rawStreams: ResolvedStream[] = [];
   for (const r of results) {
     if (r.status === 'fulfilled') {
-      streams.push(...r.value);
+      rawStreams.push(...r.value);
     }
   }
+
+  // Enforce 720p minimum for VOD streams whenever at least one >= 720p/unlabelled stream exists.
+  const hdOrBetter = rawStreams.filter(
+    (s) => !isBelow720pStream(`${s.rawTitle} ${s.subtitle ?? ''}`, s.badges.resolution),
+  );
+  const streams = hdOrBetter.length > 0 ? hdOrBetter : rawStreams;
 
   return c.json({ streams });
 });

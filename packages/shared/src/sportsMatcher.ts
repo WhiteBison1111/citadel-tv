@@ -1,22 +1,30 @@
 import type { M3UChannel, MatchedSportStream, SportMatch, StreamProbeResult } from './types.js';
+import { detectStreamHeight, isBelow720pStream } from './streamFilters.js';
 
 export const MAX_APPROVED_SPORTS_STREAMS = 25;
 
 export function getSportsStreamQualityScore(
   stream: Pick<MatchedSportStream, 'badges' | 'cleanTitle' | 'channelName' | 'subtitle'>,
-  latencyMs?: number,
+  healthOrLatency?: Pick<StreamProbeResult, 'latencyMs' | 'height' | 'detectedResolution'> | number,
 ): number {
+  const latencyMs =
+    typeof healthOrLatency === 'number' ? healthOrLatency : healthOrLatency?.latencyMs;
+  const probedHeight =
+    typeof healthOrLatency === 'object' ? healthOrLatency?.height : undefined;
+  const detectedRes =
+    typeof healthOrLatency === 'object' ? healthOrLatency?.detectedResolution : undefined;
+
   const combined = `${stream.badges?.resolution ?? ''} ${stream.cleanTitle ?? ''} ${stream.channelName ?? ''} ${stream.subtitle ?? ''}`.toLowerCase();
-  let score = 10;
-  if (/\b(?:4k|2160p|uhd|3840x2160)\b/.test(combined)) {
-    score = 40;
-  } else if (/\b(?:1080p?|fhd|1920x1080)\b/.test(combined)) {
-    score = 30;
-  } else if (/\b(?:720p?|hd|1280x720)\b/.test(combined)) {
-    score = 20;
-  } else if (/\b(?:sd|540p|480p|360p)\b/.test(combined)) {
-    score = 0;
+  const height = detectStreamHeight(combined, detectedRes ?? stream.badges?.resolution, probedHeight);
+
+  let score = 8;
+  if (height !== undefined) {
+    if (height >= 2160) score = 44;
+    else if (height >= 1080) score = 40;
+    else if (height >= 720) score = 22;
+    else score = -100;
   }
+
   if (/\b(?:50|60)\s?fps\b|\b1080p?(?:50|60)\b|\b720p?(?:50|60)\b/.test(combined)) {
     score += 5;
   }
@@ -32,6 +40,7 @@ export interface RankedSportsStreams {
   totalApprovedCount: number;
   verifiedCount: number;
   invalidCount: number;
+  lowQualityCount: number;
 }
 
 export function rankAndTrimSportsStreams(
@@ -42,25 +51,42 @@ export function rankAndTrimSportsStreams(
   const maxApproved = options?.maxApproved ?? MAX_APPROVED_SPORTS_STREAMS;
   const approvedAll: MatchedSportStream[] = [];
   const invalid: MatchedSportStream[] = [];
+  let lowQualityCount = 0;
 
   for (const st of streams) {
-    const status = st.url ? streamHealth[st.url]?.status : undefined;
+    const health = st.url ? streamHealth[st.url] : undefined;
+    const status = health?.status;
     if (status === 'dead' || status === 'blocked' || status === 'timeout') {
       invalid.push(st);
-    } else {
-      approvedAll.push(st);
+      continue;
     }
+    const combined = `${st.cleanTitle ?? ''} ${st.channelName ?? ''} ${st.subtitle ?? ''}`;
+    if (isBelow720pStream(combined, health?.detectedResolution ?? st.badges?.resolution, health?.height)) {
+      lowQualityCount++;
+      invalid.push(st);
+      continue;
+    }
+    approvedAll.push(st);
   }
 
-  approvedAll.sort((a, b) => {
+  // If we have plenty of confirmed >= 720p streams, drop unlabelled unknown-res streams so every slot is guaranteed >= 720p.
+  const confirmedHd = approvedAll.filter((st) => {
+    const health = st.url ? streamHealth[st.url] : undefined;
+    const combined = `${st.cleanTitle ?? ''} ${st.channelName ?? ''} ${st.subtitle ?? ''}`;
+    const h = detectStreamHeight(combined, health?.detectedResolution ?? st.badges?.resolution, health?.height);
+    return h !== undefined && h >= 720;
+  });
+  const pool = confirmedHd.length >= 10 ? confirmedHd : approvedAll;
+
+  pool.sort((a, b) => {
     const ha = a.url ? streamHealth[a.url] : undefined;
     const hb = b.url ? streamHealth[b.url] : undefined;
     const verifiedA = ha?.status === 'ok' ? 0 : 1;
     const verifiedB = hb?.status === 'ok' ? 0 : 1;
     if (verifiedA !== verifiedB) return verifiedA - verifiedB;
 
-    const qA = getSportsStreamQualityScore(a, ha?.latencyMs);
-    const qB = getSportsStreamQualityScore(b, hb?.latencyMs);
+    const qA = getSportsStreamQualityScore(a, ha);
+    const qB = getSportsStreamQualityScore(b, hb);
     if (qA !== qB) return qB - qA;
 
     if (verifiedA === 0) {
@@ -74,12 +100,12 @@ export function rankAndTrimSportsStreams(
 
   const invalidOrder: Record<string, number> = { blocked: 0, timeout: 1, dead: 2 };
   invalid.sort((a, b) => {
-    const sa = (a.url ? streamHealth[a.url]?.status : undefined) ?? 'dead';
-    const sb = (b.url ? streamHealth[b.url]?.status : undefined) ?? 'dead';
-    return (invalidOrder[sa] ?? 2) - (invalidOrder[sb] ?? 2);
+    const sa = (a.url ? streamHealth[a.url]?.status : undefined) ?? 'low';
+    const sb = (b.url ? streamHealth[b.url]?.status : undefined) ?? 'low';
+    return (invalidOrder[sa] ?? 3) - (invalidOrder[sb] ?? 3);
   });
 
-  const approved = approvedAll.slice(0, Math.max(0, maxApproved));
+  const approved = pool.slice(0, Math.max(0, maxApproved));
   const verifiedCount = approved.filter(
     (st) => st.url && streamHealth[st.url]?.status === 'ok',
   ).length;
@@ -87,9 +113,10 @@ export function rankAndTrimSportsStreams(
   return {
     approved,
     invalid,
-    totalApprovedCount: approvedAll.length,
+    totalApprovedCount: pool.length,
     verifiedCount,
     invalidCount: invalid.length,
+    lowQualityCount,
   };
 }
 
