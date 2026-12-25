@@ -39,8 +39,9 @@ jobs:
 
       - name: Compute Version
         run: |
-          VERSION_CODE=$((100 + ${{ github.run_number }}))
-          VERSION_NAME="2.1.${{ github.run_number }}"
+          PATCH=$((${{ github.run_number }} + 5))
+          VERSION_CODE=$((100 + PATCH))
+          VERSION_NAME="2.1.${PATCH}"
           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
 

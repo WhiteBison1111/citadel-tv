@@ -238,7 +238,7 @@ fun HomeScreen(
                             )
                         }
                         LazyRow(
-                            contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(
@@ -535,7 +535,7 @@ fun HomeScreen(
                                     }
                                 }
                                 LazyRow(
-                                    contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+                                    contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     items(shelf.items, key = { "fy-${shelf.id}-${it.id}" }) { item ->
@@ -587,7 +587,7 @@ fun HomeScreen(
                             )
                         }
                         LazyRow(
-                            contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(shelf.items, key = { "${shelf.key}-${it.id}" }) { item ->
@@ -1071,7 +1071,7 @@ private fun ExpandedHubShelf(
             }
         }
         LazyRow(
-            contentPadding = PaddingValues(start = 6.dp, end = 28.dp, top = 6.dp, bottom = 8.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(shelf.items, key = { "${shelf.key}-${it.id}" }) { item ->

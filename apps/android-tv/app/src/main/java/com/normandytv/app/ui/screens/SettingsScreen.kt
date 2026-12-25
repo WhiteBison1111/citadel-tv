@@ -166,7 +166,10 @@ fun SettingsScreen(
                 "browsing" -> {
                     item {
                         SettingsCard("Accent Theme") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(ACCENT_OPTIONS) { a ->
                                     TvPillButton(
                                         a.replaceFirstChar { it.uppercase() },
@@ -201,7 +204,10 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Navigation Tabs & Clock") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item {
                                     TvPillButton(
                                         label = "Sports Tab: ${if (state.appearance.showSportsTab) "ON" else "OFF"}",
@@ -372,16 +378,19 @@ fun SettingsScreen(
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(12.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item(key = "test_worker") {
-                                    TvPillButton("Test Worker Connection", accentColor, icon = Icons.Rounded.Refresh, onClick = onTestWorker)
+                                    TvPillButton("Test Worker Connection", accentColor, icon = Icons.Rounded.Refresh, compact = true, onClick = onTestWorker)
                                 }
                                 item(key = "sync_keys_qr") {
-                                    TvPillButton("Sync Keys via Phone QR", CitadelColors.Emerald, icon = Icons.Rounded.QrCode2, selected = true, onClick = onOpenQrSetup)
+                                    TvPillButton("Sync Keys via Phone QR", CitadelColors.Emerald, icon = Icons.Rounded.QrCode2, selected = true, compact = true, onClick = onOpenQrSetup)
                                 }
                                 if (state.supabase.isSignedIn) {
                                     item(key = "sync_now") {
-                                        TvPillButton("Sync Now", accentColor, icon = Icons.Rounded.CloudSync, onClick = onSyncCloud)
+                                        TvPillButton("Sync Now", accentColor, icon = Icons.Rounded.CloudSync, compact = true, onClick = onSyncCloud)
                                     }
                                 }
                             }
@@ -411,7 +420,10 @@ fun SettingsScreen(
                 "playback" -> {
                     item {
                         SettingsCard("Preferred Audio Language") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(AUDIO_LANG_OPTIONS, key = { it.first }) { (code, label) ->
                                     TvPillButton(label, accentColor, selected = state.appearance.preferredAudioLang == code) {
                                         onUpdateAppearance { it.copy(preferredAudioLang = code) }
@@ -422,7 +434,10 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Audio Language & Loudness") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item {
                                     TvPillButton(
                                         label = "Only Show Preferred: ${if (state.appearance.onlyShowPreferredAudio) "ON" else "OFF"}",
@@ -452,7 +467,10 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Stream Selection & Auto-Skip") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item {
                                     TvPillButton(
                                         label = "Auto-Play Best Stream: ${if (state.appearance.autoPlayBestStream) "ON" else "OFF"}",
@@ -538,7 +556,10 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Subtitle Defaults & Filtering") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item {
                                     TvPillButton(
                                         label = "Auto-Enable Subs: ${if (state.appearance.subtitlesEnabledByDefault) "ON" else "OFF"}",
@@ -558,7 +579,10 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Preferred Subtitle Language") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(SUB_LANG_OPTIONS, key = { it.first }) { (code, label) ->
                                     TvPillButton(label, accentColor, selected = state.appearance.preferredSubLang == code) {
                                         onUpdateAppearance { it.copy(preferredSubLang = code) }
@@ -580,7 +604,10 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Text Color & Font") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(
                                     listOf(
                                         "#ffffff" to "White",
@@ -599,7 +626,10 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(
                                     listOf(
                                         "sans" to "Sans",
@@ -634,7 +664,10 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(listOf("shadow" to "Shadow", "outline" to "Outline", "none" to "No Edge"), key = { it.first }) { (id, label) ->
                                     TvPillButton(label, accentColor, selected = state.appearance.subtitleEdge == id) {
                                         onUpdateAppearance { it.copy(subtitleEdge = id) }
@@ -648,12 +681,16 @@ fun SettingsScreen(
                 "protection" -> {
                     item {
                         SettingsCard("Spoiler Protection") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item(key = "blur_unwatched") {
                                     TvPillButton(
                                         label = "Blur Unwatched Thumbnails: ${if (state.appearance.blurUnwatchedEpisodes) "ON" else "OFF"}",
                                         accentColor = accentColor,
                                         selected = state.appearance.blurUnwatchedEpisodes,
+                                        compact = true,
                                     ) { onUpdateAppearance { it.copy(blurUnwatchedEpisodes = !it.blurUnwatchedEpisodes) } }
                                 }
                                 item(key = "hide_desc") {
@@ -661,6 +698,7 @@ fun SettingsScreen(
                                         label = "Hide Descriptions: ${if (state.appearance.hideUnwatchedDescriptions) "ON" else "OFF"}",
                                         accentColor = accentColor,
                                         selected = state.appearance.hideUnwatchedDescriptions,
+                                        compact = true,
                                     ) { onUpdateAppearance { it.copy(hideUnwatchedDescriptions = !it.hideUnwatchedDescriptions) } }
                                 }
                             }
@@ -668,12 +706,16 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Kids Safety") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item(key = "kids_mode") {
                                     TvPillButton(
                                         label = "Kids Mode: ${if (state.appearance.kidsModeOverride) "ON" else "OFF"}",
                                         accentColor = CitadelColors.Sky,
                                         selected = state.appearance.kidsModeOverride,
+                                        compact = true,
                                     ) { onUpdateAppearance { it.copy(kidsModeOverride = !it.kidsModeOverride) } }
                                 }
                                 item(key = "wetube_kids") {
@@ -681,6 +723,7 @@ fun SettingsScreen(
                                         label = "WeTube Kids Mode: ${if (state.appearance.wetubeKidsMode) "ON" else "OFF"}",
                                         accentColor = CitadelColors.Sky,
                                         selected = state.appearance.wetubeKidsMode,
+                                        compact = true,
                                     ) { onUpdateAppearance { it.copy(wetubeKidsMode = !it.wetubeKidsMode) } }
                                 }
                             }
@@ -688,12 +731,16 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Maintenance") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item(key = "clear_cw") {
                                     TvPillButton(
                                         label = "Clear Continue Watching History",
                                         icon = Icons.Rounded.Delete,
                                         accentColor = CitadelColors.Rose,
+                                        compact = true,
                                         onClick = onClearWatchHistory,
                                     )
                                 }
@@ -702,6 +749,7 @@ fun SettingsScreen(
                                         label = "Clear Local Catalog Cache",
                                         icon = Icons.Rounded.Refresh,
                                         accentColor = CitadelColors.Amber,
+                                        compact = true,
                                         onClick = onClearCache,
                                     )
                                 }
@@ -713,7 +761,10 @@ fun SettingsScreen(
                 "sports" -> {
                     item {
                         SettingsCard("Favorite Sports (Shown First in Sports Hub)") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(SPORT_OPTIONS, key = { it.first }) { (id, label) ->
                                     val fav = id in state.favoriteSports
                                     TvPillButton(
@@ -758,9 +809,12 @@ fun SettingsScreen(
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(14.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 item(key = "check_updates") {
-                                    TvPillButton("Check for Updates", accentColor, icon = Icons.Rounded.Refresh, onClick = onCheckUpdates)
+                                    TvPillButton("Check for Updates", accentColor, icon = Icons.Rounded.Refresh, compact = true, onClick = onCheckUpdates)
                                 }
                                 if (state.updateAvailable && state.updateLatest != null) {
                                     item(key = "install_update") {
@@ -769,12 +823,13 @@ fun SettingsScreen(
                                             CitadelColors.Emerald,
                                             icon = Icons.Rounded.Download,
                                             selected = true,
+                                            compact = true,
                                             onClick = onInstallUpdate,
                                         )
                                     }
                                 }
                                 item(key = "pair_qr") {
-                                    TvPillButton("Pair with Phone QR", accentColor, icon = Icons.Rounded.QrCode2, onClick = onOpenQrSetup)
+                                    TvPillButton("Pair with Phone QR", accentColor, icon = Icons.Rounded.QrCode2, compact = true, onClick = onOpenQrSetup)
                                 }
                             }
                             if (state.updateProgress in 1..99) {

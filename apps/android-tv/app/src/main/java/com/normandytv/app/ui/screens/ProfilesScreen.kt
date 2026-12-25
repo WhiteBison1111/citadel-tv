@@ -65,15 +65,15 @@ fun ProfilesScreen(
     val managedProfile = state.profiles.getOrNull(managedIdx)
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 24.dp, end = 32.dp, top = 26.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 28.dp, top = 16.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
         item(key = "header") {
             Text(
                 "Profiles & Cloud Sync",
                 color = Color.White,
-                fontSize = 26.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Black,
             )
         }
@@ -83,33 +83,37 @@ fun ProfilesScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(CitadelColors.Surface)
-                    .padding(20.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
                     if (state.supabase.isSignedIn) "Signed in as ${state.supabase.email.ifBlank { "Account" }}" else "Not linked to Cloud Sync yet",
                     color = Color.White,
-                    fontSize = 16.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    if (state.workerConfigured) "Worker: ${state.byok.customWorkerUrl}" else "Scan the Local Wi-Fi QR code with your phone to send Worker URL, Cloud Sync, sign-in & API keys with zero TV typing.",
+                    if (state.workerConfigured) "Worker: ${state.byok.customWorkerUrl}" else "Scan the QR code with your phone to link Worker URL, sign-in & API keys.",
                     color = CitadelColors.TextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 2,
+                    fontSize = 11.sp,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(14.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     item(key = "link_qr") {
                         TvPillButton(
                             label = "Link TV (QR)",
                             icon = Icons.Rounded.QrCode2,
                             selected = true,
+                            compact = true,
                             accentColor = CitadelColors.Emerald,
                             onClick = onOpenQrSetup,
                         )
@@ -119,6 +123,7 @@ fun ProfilesScreen(
                             TvPillButton(
                                 label = if (state.syncStatus == "syncing") "Syncing..." else "Sync Now",
                                 icon = Icons.Rounded.CloudSync,
+                                compact = true,
                                 accentColor = accentColor,
                                 onClick = onSyncNow,
                             )
@@ -127,6 +132,7 @@ fun ProfilesScreen(
                             TvPillButton(
                                 label = "Sign Out",
                                 icon = Icons.Rounded.Logout,
+                                compact = true,
                                 accentColor = CitadelColors.Rose,
                                 onClick = onSignOut,
                             )
@@ -139,12 +145,9 @@ fun ProfilesScreen(
         // Profiles Row
         item(key = "profiles_section") {
             Column {
-                TvSectionHeader(
-                    title = "Who's Watching?",
-                    trailing = "Profile order syncs to account · TV default stays on this TV",
-                )
+                TvSectionHeader(title = "Who's Watching?")
                 LazyRow(
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 6.dp, end = 12.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 24.dp, top = 14.dp, bottom = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(state.profiles, key = { it.id }) { p ->
@@ -153,26 +156,26 @@ fun ProfilesScreen(
                         TvFocusableCard(
                             accentColor = accentColor,
                             modifier = Modifier
-                                .width(164.dp)
+                                .width(152.dp)
                                 .onFocusChanged { if (it.isFocused) managedProfileId = p.id },
                             onClick = { onSelectProfile(p.id) },
                             onLongClick = { onSetDeviceDefault(p.id) },
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                                modifier = Modifier.padding(12.dp).fillMaxWidth(),
                             ) {
-                                ProfileAvatarBadge(profile = p, size = 64.dp, showKidsBadge = true)
-                                Spacer(Modifier.height(10.dp))
+                                ProfileAvatarBadge(profile = p, size = 52.dp, showKidsBadge = true)
+                                Spacer(Modifier.height(8.dp))
                                 Text(
                                     p.name,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.height(3.dp))
+                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     when {
                                         p.isKids && active -> "KIDS · ACTIVE"
@@ -189,12 +192,12 @@ fun ProfilesScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 if (isDeviceDefault) {
-                                    Spacer(Modifier.height(6.dp))
+                                    Spacer(Modifier.height(5.dp))
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
                                             .background(CitadelColors.Emerald.copy(alpha = 0.22f))
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
                                     ) {
                                         Text(
                                             "DEFAULT ON THIS TV",
@@ -219,31 +222,37 @@ fun ProfilesScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(CitadelColors.Surface)
-                        .padding(18.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Text(
-                        "Manage Profile: ${managedProfile.name}",
+                        "Manage: ${managedProfile.name}",
                         color = Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        "Profile order syncs to your account. TV default applies only to this TV.",
+                        "Order syncs to account · TV default stays on this TV",
                         color = CitadelColors.TextSecondary,
                         fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(12.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         if (state.profiles.size > 1 && managedIdx > 0) {
                             item(key = "move_left") {
                                 TvPillButton(
                                     label = "Move Left",
                                     icon = Icons.Rounded.ChevronLeft,
+                                    compact = true,
                                     accentColor = accentColor,
                                     onClick = { onReorderProfile(managedProfile.id, -1) },
                                 )
@@ -254,6 +263,7 @@ fun ProfilesScreen(
                                 TvPillButton(
                                     label = "Move Right",
                                     icon = Icons.Rounded.ChevronRight,
+                                    compact = true,
                                     accentColor = accentColor,
                                     onClick = { onReorderProfile(managedProfile.id, +1) },
                                 )
@@ -261,9 +271,10 @@ fun ProfilesScreen(
                         }
                         item(key = "toggle_default") {
                             TvPillButton(
-                                label = if (isManagedDefault) "Default on This TV ✓ (Clear)" else "Set as Default for This TV",
+                                label = if (isManagedDefault) "TV Default ✓" else "Set TV Default",
                                 icon = Icons.Rounded.Star,
                                 selected = isManagedDefault,
+                                compact = true,
                                 accentColor = CitadelColors.Emerald,
                                 onClick = { onSetDeviceDefault(managedProfile.id) },
                             )
