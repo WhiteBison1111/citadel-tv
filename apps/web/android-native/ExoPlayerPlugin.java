@@ -362,8 +362,8 @@ public class ExoPlayerPlugin extends Plugin {
             boolean seekable = false;
             if (hasWindow) {
                 tl.getWindow(idx, timelineWindow);
-                if (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L) {
-                    winDur = timelineWindow.durationMs;
+                if (timelineWindow.getDurationMs() != C.TIME_UNSET && timelineWindow.getDurationMs() > 0L) {
+                    winDur = timelineWindow.getDurationMs();
                 }
                 seekable = timelineWindow.isSeekable && winDur > 2_000L;
             }
@@ -419,8 +419,8 @@ public class ExoPlayerPlugin extends Plugin {
             boolean seekable = false;
             if (hasWindow) {
                 tl.getWindow(idx, timelineWindow);
-                if (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L) {
-                    winDur = timelineWindow.durationMs;
+                if (timelineWindow.getDurationMs() != C.TIME_UNSET && timelineWindow.getDurationMs() > 0L) {
+                    winDur = timelineWindow.getDurationMs();
                 }
                 seekable = timelineWindow.isSeekable && winDur > 2_000L;
             }
@@ -457,8 +457,8 @@ public class ExoPlayerPlugin extends Plugin {
                     int idx = player.getCurrentMediaItemIndex();
                     if (!tl.isEmpty() && idx >= 0 && idx < tl.getWindowCount()) {
                         tl.getWindow(idx, timelineWindow);
-                        long wDur = (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L)
-                            ? timelineWindow.durationMs
+                        long wDur = (timelineWindow.getDurationMs() != C.TIME_UNSET && timelineWindow.getDurationMs() > 0L)
+                            ? timelineWindow.getDurationMs()
                             : durMs;
                         boolean liveSeekable = timelineWindow.isSeekable && wDur > 2_000L;
                         ret.put("liveSeekable", liveSeekable);
