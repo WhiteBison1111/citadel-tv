@@ -1,5 +1,6 @@
 package com.normandytv.app.ui.screens
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -52,6 +55,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +74,8 @@ import com.normandytv.app.ui.theme.TvFocusableCard
 import com.normandytv.app.ui.theme.TvPillButton
 import com.normandytv.app.ui.theme.TvPosterCard
 import com.normandytv.app.ui.theme.TvSectionHeader
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun TitleDetailScreen(
@@ -92,6 +100,20 @@ fun TitleDetailScreen(
     var showSources by remember { mutableStateOf(false) }
     val playFocusRequester = remember { FocusRequester() }
     val sourcesCloseRequester = remember { FocusRequester() }
+    val detailListState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var headerHasFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(headerHasFocus) {
+        if (headerHasFocus && (detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 0)) {
+            delay(60L)
+            detailListState.animateScrollToItem(0, 0)
+            delay(140L)
+            if (detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 0) {
+                detailListState.animateScrollToItem(0, 0)
+            }
+        }
+    }
 
     LaunchedEffect(item.id) {
         repeat(6) {
@@ -111,12 +133,28 @@ fun TitleDetailScreen(
 
     Box(Modifier.fillMaxSize().background(CitadelColors.Background)) {
         LazyColumn(
+            state = detailListState,
             contentPadding = PaddingValues(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             item(key = "header") {
-                Box(Modifier.fillMaxWidth().height(320.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .onFocusChanged { headerHasFocus = it.hasFocus }
+                        .onPreviewKeyEvent { evt ->
+                            if (
+                                evt.type == KeyEventType.KeyDown &&
+                                evt.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP &&
+                                (detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 0)
+                            ) {
+                                scope.launch { detailListState.animateScrollToItem(0, 0) }
+                            }
+                            false
+                        },
+                ) {
                     if (!backdrop.isNullOrBlank()) {
                         AsyncImage(
                             model = backdrop,

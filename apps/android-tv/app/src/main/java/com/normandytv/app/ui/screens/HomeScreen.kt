@@ -1,5 +1,6 @@
 package com.normandytv.app.ui.screens
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -48,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -59,6 +61,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -233,7 +238,9 @@ fun HomeScreen(
                         heroCycleSec = state.appearance.heroCycleSec,
                         accentColor = accentColor,
                         onHeroFocused = {
-                            if (restoreFocusKey == null) scope.launch { listState.animateScrollToItem(0) }
+                            if (restoreFocusKey == null && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+                                scope.launch { listState.animateScrollToItem(0, 0) }
+                            }
                         },
                         onOpenDetail = onOpenDetail,
                         onPlay = onPlay,
@@ -1161,6 +1168,15 @@ private fun IsolatedHeroBanner(
     onToggleWatchlist: (MediaItem) -> Unit,
 ) {
     var index by remember { mutableIntStateOf(0) }
+    var heroHasFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(heroHasFocus) {
+        if (heroHasFocus) {
+            delay(60L)
+            onHeroFocused()
+            delay(140L)
+            onHeroFocused()
+        }
+    }
     LaunchedEffect(items.size, heroCycleSec) {
         if (items.size <= 1 || heroCycleSec <= 0) return@LaunchedEffect
         while (true) {
@@ -1179,7 +1195,13 @@ private fun IsolatedHeroBanner(
             .clip(RoundedCornerShape(20.dp))
             .background(CitadelColors.Surface)
             .border(1.dp, CitadelColors.Border, RoundedCornerShape(20.dp))
-            .onFocusChanged { if (it.hasFocus) onHeroFocused() },
+            .onFocusChanged { heroHasFocus = it.hasFocus }
+            .onPreviewKeyEvent { evt ->
+                if (evt.type == KeyEventType.KeyDown && evt.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP) {
+                    onHeroFocused()
+                }
+                false
+            },
     ) {
         item.heroUrl?.let { url ->
             AsyncImage(
