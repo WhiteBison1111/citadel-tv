@@ -122,16 +122,6 @@ class MainActivity : ComponentActivity() {
                     val now = System.currentTimeMillis()
                     if (now - lastBackMs < 2000L) {
                         finish()
-                    } else if (state.selectedMatch != null) {
-                        // Full-screen Sports Match Hub without NavRail so focus cannot jump back to Profile while loading/browsing streams.
-                        val match = state.selectedMatch!!
-                        SportsMatchHubOverlay(
-                            match = match,
-                            state = state,
-                            accentColor = accent,
-                            onBack = { vm.closeSportsMatch() },
-                            onPlayStream = { stream, approvedList -> vm.playSportsStream(match, stream, approvedList) },
-                        )
                     } else {
                         lastBackMs = now
                         Toast.makeText(this@MainActivity, "Press Back again to exit Citadel TV", Toast.LENGTH_SHORT).show()
