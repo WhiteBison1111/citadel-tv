@@ -372,11 +372,17 @@ fun SettingsScreen(
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                TvPillButton("Test Worker Connection", accentColor, icon = Icons.Rounded.Refresh, onClick = onTestWorker)
-                                TvPillButton("Sync Keys via Phone QR", CitadelColors.Emerald, icon = Icons.Rounded.QrCode2, selected = true, onClick = onOpenQrSetup)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item(key = "test_worker") {
+                                    TvPillButton("Test Worker Connection", accentColor, icon = Icons.Rounded.Refresh, onClick = onTestWorker)
+                                }
+                                item(key = "sync_keys_qr") {
+                                    TvPillButton("Sync Keys via Phone QR", CitadelColors.Emerald, icon = Icons.Rounded.QrCode2, selected = true, onClick = onOpenQrSetup)
+                                }
                                 if (state.supabase.isSignedIn) {
-                                    TvPillButton("Sync Now", accentColor, icon = Icons.Rounded.CloudSync, onClick = onSyncCloud)
+                                    item(key = "sync_now") {
+                                        TvPillButton("Sync Now", accentColor, icon = Icons.Rounded.CloudSync, onClick = onSyncCloud)
+                                    }
                                 }
                             }
                             state.workerTestStatus?.let { st ->
@@ -628,8 +634,8 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("shadow" to "Shadow", "outline" to "Outline", "none" to "No Edge").forEach { (id, label) ->
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf("shadow" to "Shadow", "outline" to "Outline", "none" to "No Edge"), key = { it.first }) { (id, label) ->
                                     TvPillButton(label, accentColor, selected = state.appearance.subtitleEdge == id) {
                                         onUpdateAppearance { it.copy(subtitleEdge = id) }
                                     }
@@ -642,51 +648,63 @@ fun SettingsScreen(
                 "protection" -> {
                     item {
                         SettingsCard("Spoiler Protection") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                TvPillButton(
-                                    label = "Blur Unwatched Thumbnails: ${if (state.appearance.blurUnwatchedEpisodes) "ON" else "OFF"}",
-                                    accentColor = accentColor,
-                                    selected = state.appearance.blurUnwatchedEpisodes,
-                                ) { onUpdateAppearance { it.copy(blurUnwatchedEpisodes = !it.blurUnwatchedEpisodes) } }
-                                TvPillButton(
-                                    label = "Hide Descriptions: ${if (state.appearance.hideUnwatchedDescriptions) "ON" else "OFF"}",
-                                    accentColor = accentColor,
-                                    selected = state.appearance.hideUnwatchedDescriptions,
-                                ) { onUpdateAppearance { it.copy(hideUnwatchedDescriptions = !it.hideUnwatchedDescriptions) } }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item(key = "blur_unwatched") {
+                                    TvPillButton(
+                                        label = "Blur Unwatched Thumbnails: ${if (state.appearance.blurUnwatchedEpisodes) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.blurUnwatchedEpisodes,
+                                    ) { onUpdateAppearance { it.copy(blurUnwatchedEpisodes = !it.blurUnwatchedEpisodes) } }
+                                }
+                                item(key = "hide_desc") {
+                                    TvPillButton(
+                                        label = "Hide Descriptions: ${if (state.appearance.hideUnwatchedDescriptions) "ON" else "OFF"}",
+                                        accentColor = accentColor,
+                                        selected = state.appearance.hideUnwatchedDescriptions,
+                                    ) { onUpdateAppearance { it.copy(hideUnwatchedDescriptions = !it.hideUnwatchedDescriptions) } }
+                                }
                             }
                         }
                     }
                     item {
                         SettingsCard("Kids Safety") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                TvPillButton(
-                                    label = "Kids Mode: ${if (state.appearance.kidsModeOverride) "ON" else "OFF"}",
-                                    accentColor = CitadelColors.Sky,
-                                    selected = state.appearance.kidsModeOverride,
-                                ) { onUpdateAppearance { it.copy(kidsModeOverride = !it.kidsModeOverride) } }
-                                TvPillButton(
-                                    label = "WeTube Kids Mode: ${if (state.appearance.wetubeKidsMode) "ON" else "OFF"}",
-                                    accentColor = CitadelColors.Sky,
-                                    selected = state.appearance.wetubeKidsMode,
-                                ) { onUpdateAppearance { it.copy(wetubeKidsMode = !it.wetubeKidsMode) } }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item(key = "kids_mode") {
+                                    TvPillButton(
+                                        label = "Kids Mode: ${if (state.appearance.kidsModeOverride) "ON" else "OFF"}",
+                                        accentColor = CitadelColors.Sky,
+                                        selected = state.appearance.kidsModeOverride,
+                                    ) { onUpdateAppearance { it.copy(kidsModeOverride = !it.kidsModeOverride) } }
+                                }
+                                item(key = "wetube_kids") {
+                                    TvPillButton(
+                                        label = "WeTube Kids Mode: ${if (state.appearance.wetubeKidsMode) "ON" else "OFF"}",
+                                        accentColor = CitadelColors.Sky,
+                                        selected = state.appearance.wetubeKidsMode,
+                                    ) { onUpdateAppearance { it.copy(wetubeKidsMode = !it.wetubeKidsMode) } }
+                                }
                             }
                         }
                     }
                     item {
                         SettingsCard("Maintenance") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                TvPillButton(
-                                    label = "Clear Continue Watching History",
-                                    icon = Icons.Rounded.Delete,
-                                    accentColor = CitadelColors.Rose,
-                                    onClick = onClearWatchHistory,
-                                )
-                                TvPillButton(
-                                    label = "Clear Local Catalog Cache",
-                                    icon = Icons.Rounded.Refresh,
-                                    accentColor = CitadelColors.Amber,
-                                    onClick = onClearCache,
-                                )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item(key = "clear_cw") {
+                                    TvPillButton(
+                                        label = "Clear Continue Watching History",
+                                        icon = Icons.Rounded.Delete,
+                                        accentColor = CitadelColors.Rose,
+                                        onClick = onClearWatchHistory,
+                                    )
+                                }
+                                item(key = "clear_cache") {
+                                    TvPillButton(
+                                        label = "Clear Local Catalog Cache",
+                                        icon = Icons.Rounded.Refresh,
+                                        accentColor = CitadelColors.Amber,
+                                        onClick = onClearCache,
+                                    )
+                                }
                             }
                         }
                     }
@@ -740,18 +758,24 @@ fun SettingsScreen(
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                TvPillButton("Check for Updates", accentColor, icon = Icons.Rounded.Refresh, onClick = onCheckUpdates)
-                                if (state.updateAvailable && state.updateLatest != null) {
-                                    TvPillButton(
-                                        "Install v${state.updateLatest.version}",
-                                        CitadelColors.Emerald,
-                                        icon = Icons.Rounded.Download,
-                                        selected = true,
-                                        onClick = onInstallUpdate,
-                                    )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item(key = "check_updates") {
+                                    TvPillButton("Check for Updates", accentColor, icon = Icons.Rounded.Refresh, onClick = onCheckUpdates)
                                 }
-                                TvPillButton("Pair with Phone QR", accentColor, icon = Icons.Rounded.QrCode2, onClick = onOpenQrSetup)
+                                if (state.updateAvailable && state.updateLatest != null) {
+                                    item(key = "install_update") {
+                                        TvPillButton(
+                                            "Install v${state.updateLatest.version}",
+                                            CitadelColors.Emerald,
+                                            icon = Icons.Rounded.Download,
+                                            selected = true,
+                                            onClick = onInstallUpdate,
+                                        )
+                                    }
+                                }
+                                item(key = "pair_qr") {
+                                    TvPillButton("Pair with Phone QR", accentColor, icon = Icons.Rounded.QrCode2, onClick = onOpenQrSetup)
+                                }
                             }
                             if (state.updateProgress in 1..99) {
                                 Spacer(Modifier.height(12.dp))

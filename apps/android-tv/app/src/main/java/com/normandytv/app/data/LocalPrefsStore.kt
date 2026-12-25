@@ -23,6 +23,28 @@ class LocalPrefsStore(context: Context) {
         prefs.edit().putString("active_profile_id", id).apply()
     }
 
+    /** Device-local default profile ID (never synced to Supabase so each TV/device can pin its own). */
+    fun getDeviceDefaultProfileId(): String? =
+        prefs.getString("device_default_profile_id", null)?.takeIf { it.isNotBlank() }
+
+    fun saveDeviceDefaultProfileId(id: String?) {
+        prefs.edit().apply {
+            if (id.isNullOrBlank()) remove("device_default_profile_id")
+            else putString("device_default_profile_id", id)
+        }.apply()
+    }
+
+    fun getProfileOrder(): List<String> = decode("profile_order") ?: emptyList()
+    fun saveProfileOrder(ids: List<String>) = encode("profile_order", ids)
+
+    fun applyProfileOrder(profiles: List<UserProfile>, order: List<String> = getProfileOrder()): List<UserProfile> {
+        if (order.isEmpty() || profiles.size <= 1) return profiles
+        val indexById = order.withIndex().associate { (idx, id) -> id to idx }
+        return profiles.withIndex()
+            .sortedWith(compareBy({ indexById[it.value.id] ?: Int.MAX_VALUE }, { it.index }))
+            .map { it.value }
+    }
+
     fun getProfiles(): List<UserProfile> = decode("profiles") ?: listOf(UserProfile())
     fun saveProfiles(items: List<UserProfile>) = encode("profiles", items)
 

@@ -273,6 +273,8 @@ class MainActivity : ComponentActivity() {
                                             state = state,
                                             accentColor = accent,
                                             onSelectProfile = { vm.selectProfile(it) },
+                                            onReorderProfile = { id, delta -> vm.reorderProfile(id, delta) },
+                                            onSetDeviceDefault = { vm.setDeviceDefaultProfile(it) },
                                             onOpenQrSetup = { vm.openQrDialog(true) },
                                             onSyncNow = { vm.syncFromCloud() },
                                             onSignOut = { vm.signOutCloud() },

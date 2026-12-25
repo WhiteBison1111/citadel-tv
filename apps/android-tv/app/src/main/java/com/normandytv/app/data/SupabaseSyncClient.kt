@@ -194,15 +194,15 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         code in 200..299
     }
 
-    suspend fun pullAccountSnapshot(): CloudSnapshot? = runCatching {
+    suspend fun pullAccountSnapshot(applyDeviceDefault: Boolean = false): CloudSnapshot? = runCatching {
         val cfg = ensureUserId(store.getSupabase())
         if (!cfg.isSignedIn) return@runCatching null
 
         val profilesBody = restGet("profiles?user_id=eq.${enc(cfg.userId)}&order=created_at.asc")
-        val profiles = AppJson.decodeFromString<JsonArray>(profilesBody).mapNotNull {
+        val rawProfiles = AppJson.decodeFromString<JsonArray>(profilesBody).mapNotNull {
             runCatching { AppJson.decodeFromJsonElement<UserProfile>(it) }.getOrNull()
         }
-        if (profiles.isEmpty()) {
+        if (rawProfiles.isEmpty()) {
             return@runCatching CloudSnapshot(
                 profiles = emptyList(),
                 activeSettings = null,
@@ -217,39 +217,62 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             )
         }
 
+        // Fetch profile_settings for ALL profiles in one request so we can read account-wide
+        // profileOrder and syncedByokKeys even when the active profile is Kids/secondary.
+        val inIds = rawProfiles.joinToString(",") { it.id }
+        val allRows: Map<String, CloudProfileSettingsRow> = runCatching {
+            val allSettingsBody = restGet("profile_settings?profile_id=in.($inIds)")
+            AppJson.decodeFromString<JsonArray>(allSettingsBody).mapNotNull { el ->
+                runCatching { AppJson.decodeFromJsonElement<CloudProfileSettingsRow>(el) }.getOrNull()
+            }.filter { it.profileId.isNotBlank() }.associateBy { it.profileId }
+        }.getOrDefault(emptyMap())
+
+        val preferredOrderFromCloud: List<String> = allRows.values.firstNotNullOfOrNull { row ->
+            (row.catalogs?.get("profileOrder") as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+                ?.takeIf { it.isNotEmpty() }
+        }.orEmpty()
+        val effectiveOrder = preferredOrderFromCloud.ifEmpty { store.getProfileOrder() }
+        if (preferredOrderFromCloud.isNotEmpty()) {
+            store.saveProfileOrder(preferredOrderFromCloud)
+        }
+        val profiles = store.applyProfileOrder(rawProfiles, effectiveOrder)
         store.saveProfiles(profiles)
+
         // Recover any pre-v2.1.62 unscoped TV settings / watch history into the primary adult profile
         // BEFORE comparing timestamps or merging with the cloud snapshot.
         store.recoverLegacyProfileDataIfNeeded(profiles)
 
-        val activeId = store.getActiveProfileId().let { saved ->
-            if (profiles.any { it.id == saved }) saved else profiles.first().id
+        val deviceDefault = store.getDeviceDefaultProfileId()?.takeIf { id -> profiles.any { it.id == id } }
+        val saved = store.getActiveProfileId().takeIf { id -> profiles.any { it.id == id } }
+        val activeId = if (applyDeviceDefault && deviceDefault != null) {
+            deviceDefault
+        } else {
+            saved ?: deviceDefault ?: profiles.first().id
         }
         store.saveActiveProfileId(activeId)
 
-        val settingsBody = restGet("profile_settings?profile_id=eq.${enc(activeId)}")
-        val settingsArr = AppJson.decodeFromString<JsonArray>(settingsBody)
-        val settingsRow = settingsArr.firstOrNull()?.let {
-            runCatching { AppJson.decodeFromJsonElement<CloudProfileSettingsRow>(it) }.getOrNull()
-        }
+        val settingsRow = allRows[activeId]
 
-        val historyBody = restGet("watch_history?profile_id=eq.${enc(activeId)}&order=updated_at.desc&limit=40")
-        val history = AppJson.decodeFromString<JsonArray>(historyBody).mapNotNull { el ->
-            val o = el.jsonObject
-            WatchHistoryEntry(
-                mediaId = o["media_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
-                mediaType = o["media_type"]?.jsonPrimitive?.contentOrNull ?: "movie",
-                title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
-                poster = o["poster"]?.jsonPrimitive?.contentOrNull,
-                backdrop = o["backdrop"]?.jsonPrimitive?.contentOrNull,
-                season = o["season"]?.jsonPrimitive?.intOrNull,
-                episode = o["episode"]?.jsonPrimitive?.intOrNull,
-                episodeTitle = o["episode_title"]?.jsonPrimitive?.contentOrNull,
-                positionSec = o["position_sec"]?.jsonPrimitive?.intOrNull ?: 0,
-                durationSec = o["duration_sec"]?.jsonPrimitive?.intOrNull ?: 0,
-                updatedAt = o["updated_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            )
-        }
+        val history = runCatching {
+            val historyBody = restGet("watch_history?profile_id=eq.${enc(activeId)}&order=updated_at.desc&limit=40")
+            AppJson.decodeFromString<JsonArray>(historyBody).mapNotNull { el ->
+                val o = el.jsonObject
+                WatchHistoryEntry(
+                    mediaId = o["media_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                    mediaType = o["media_type"]?.jsonPrimitive?.contentOrNull ?: "movie",
+                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                    poster = o["poster"]?.jsonPrimitive?.contentOrNull,
+                    backdrop = o["backdrop"]?.jsonPrimitive?.contentOrNull,
+                    season = o["season"]?.jsonPrimitive?.intOrNull,
+                    episode = o["episode"]?.jsonPrimitive?.intOrNull,
+                    episodeTitle = o["episode_title"]?.jsonPrimitive?.contentOrNull,
+                    positionSec = o["position_sec"]?.jsonPrimitive?.intOrNull ?: 0,
+                    durationSec = o["duration_sec"]?.jsonPrimitive?.intOrNull ?: 0,
+                    updatedAt = o["updated_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                )
+            }
+        }.getOrDefault(emptyList())
 
         val catalogs = settingsRow?.catalogs
         val watchlist = catalogs?.get("watchlist")?.let { it as? JsonArray }?.mapNotNull {
@@ -272,9 +295,9 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         val livePresets = catalogs?.get("enabledPublicLivePresets")?.let { it as? JsonArray }?.mapNotNull {
             it.jsonPrimitive.contentOrNull
         } ?: emptyList()
-        val syncedKeys = catalogs?.get("syncedByokKeys")?.takeIf { it is JsonObject }?.let {
-            runCatching { AppJson.decodeFromJsonElement<SyncedByokKeys>(it) }.getOrNull()
-        }
+        val syncedKeys = (catalogs?.get("syncedByokKeys")?.takeIf { it is JsonObject }
+            ?: allRows.values.firstNotNullOfOrNull { it.catalogs?.get("syncedByokKeys")?.takeIf { el -> el is JsonObject } })
+            ?.let { runCatching { AppJson.decodeFromJsonElement<SyncedByokKeys>(it) }.getOrNull() }
         val tasteProfile = catalogs?.get("tasteProfile")?.takeIf { it is JsonObject }?.let { rawEl ->
             runCatching {
                 val tpObj = rawEl.jsonObject
@@ -492,6 +515,39 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                     "watchedIds",
                     buildJsonArray {
                         watchedIds.take(1500).forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
+            val payload = buildJsonObject {
+                put("catalogs_json", mergedCatalogs)
+                put("updated_at", Instant.now().toString())
+            }.toString()
+            authedWrite { cfg ->
+                Request.Builder()
+                    .url("${cfg.url.trimEnd('/')}/rest/v1/profile_settings?profile_id=eq.${enc(profileId)}")
+                    .header("apikey", cfg.anonKey)
+                    .header("Authorization", "Bearer ${cfg.accessToken}")
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
+        }
+    }
+
+    suspend fun syncProfileOrder(order: List<String>, profileId: String = store.getActiveProfileId()) {
+        if (profileId == "default" || order.isEmpty()) return
+        runCatching {
+            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=catalogs_json")
+            val arr = AppJson.decodeFromString<JsonArray>(body)
+            val existingCatalogs = arr.firstOrNull()?.jsonObject?.get("catalogs_json")?.let { it as? JsonObject }
+            val mergedCatalogs = buildJsonObject {
+                existingCatalogs?.forEach { (k, v) ->
+                    if (k != "profileOrder") put(k, v)
+                }
+                put(
+                    "profileOrder",
+                    buildJsonArray {
+                        order.forEach { add(JsonPrimitive(it)) }
                     },
                 )
             }

@@ -252,6 +252,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         catalogId: String,
         search: String? = null,
         skip: Int = 0,
+        genre: String? = null,
     ): List<MediaItem> {
         val body = buildJsonObject {
             put("manifestUrl", manifestUrl)
@@ -259,9 +260,16 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             put("catalogId", catalogId)
             if (!search.isNullOrBlank()) {
                 put("search", search)
-                put("extra", buildJsonObject { put("search", search) })
-            } else if (skip > 0) {
-                put("extra", buildJsonObject { put("skip", skip.toString()) })
+            }
+            if (!search.isNullOrBlank() || skip > 0 || !genre.isNullOrBlank()) {
+                put(
+                    "extra",
+                    buildJsonObject {
+                        if (!genre.isNullOrBlank()) put("genre", genre)
+                        if (!search.isNullOrBlank()) put("search", search)
+                        if (skip > 0) put("skip", skip.toString())
+                    },
+                )
             }
         }.toString()
         val obj = postJson("/api/addons/catalog", body)

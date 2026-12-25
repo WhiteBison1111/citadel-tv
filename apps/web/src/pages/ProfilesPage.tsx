@@ -9,6 +9,7 @@ import {
   Copy,
   GripVertical,
   Lock,
+  Pin,
   Plus,
   QrCode,
   RefreshCw,
@@ -72,6 +73,8 @@ export const ProfilesPage: React.FC = () => {
     addOrUpdateProfile,
     deleteProfile,
     reorderProfiles,
+    deviceDefaultProfileId,
+    setDeviceDefaultProfile,
     unlockedProfileIds,
     unlockProfile,
     cloudUserEmail,
@@ -580,9 +583,14 @@ export const ProfilesPage: React.FC = () => {
               No profiles on this cloud account yet. Create your profile using the form below.
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <p className="text-[11px] text-zinc-400">
+                Profile order syncs across your account. Pin a profile to set a default just for this device.
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {profiles.map((p, idx) => {
                 const isActive = p.id === activeProfileId;
+                const isDeviceDefault = p.id === deviceDefaultProfileId;
                 const isDropTarget = dragOverIndex === idx && dragIndex !== idx;
                 return (
                   <div
@@ -648,6 +656,11 @@ export const ProfilesPage: React.FC = () => {
                               Primary
                             </span>
                           )}
+                          {isDeviceDefault && (
+                            <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
+                              Default on This Device
+                            </span>
+                          )}
                           {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
                         </div>
                         <div className="flex items-center gap-1 text-[11px] text-zinc-400">
@@ -658,43 +671,68 @@ export const ProfilesPage: React.FC = () => {
                       </div>
                     </button>
 
-                    {profiles.length > 1 && (
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          disabled={idx === 0}
-                          onClick={() => reorderProfiles(idx, idx - 1)}
-                          className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-25"
-                          title="Move profile earlier"
-                          aria-label={`Move ${p.name} up`}
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          data-focusable="true"
-                          disabled={idx === profiles.length - 1}
-                          onClick={() => reorderProfiles(idx, idx + 1)}
-                          className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-25"
-                          title="Move profile later"
-                          aria-label={`Move ${p.name} down`}
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          data-focusable="true"
-                          onClick={() => deleteProfile(p.id)}
-                          className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/10 hover:text-rose-400"
-                          title="Delete profile"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => setDeviceDefaultProfile(isDeviceDefault ? null : p.id)}
+                        className={`rounded-lg p-1.5 transition ${
+                          isDeviceDefault
+                            ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                            : 'text-zinc-400 hover:bg-white/10 hover:text-white'
+                        }`}
+                        title={
+                          isDeviceDefault
+                            ? 'Default on this device (click to clear)'
+                            : 'Set as default profile on this device'
+                        }
+                        aria-label={
+                          isDeviceDefault
+                            ? `Clear ${p.name} as default on this device`
+                            : `Set ${p.name} as default on this device`
+                        }
+                      >
+                        <Pin className="h-3.5 w-3.5" />
+                      </button>
+                      {profiles.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={idx === 0}
+                            onClick={() => reorderProfiles(idx, idx - 1)}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-25"
+                            title="Move profile earlier"
+                            aria-label={`Move ${p.name} up`}
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={idx === profiles.length - 1}
+                            onClick={() => reorderProfiles(idx, idx + 1)}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-25"
+                            title="Move profile later"
+                            aria-label={`Move ${p.name} down`}
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            data-focusable="true"
+                            onClick={() => deleteProfile(p.id)}
+                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/10 hover:text-rose-400"
+                            title="Delete profile"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </section>

@@ -74,6 +74,7 @@ data class AppUiState(
     val appearance: AppearancePrefs = AppearancePrefs(),
     val profiles: List<UserProfile> = listOf(UserProfile()),
     val activeProfileId: String = "default",
+    val deviceDefaultProfileId: String? = null,
     val addons: List<InstalledAddon> = emptyList(),
     val playlists: List<M3UPlaylistConfig> = emptyList(),
     val workerTestStatus: String? = null,
@@ -156,28 +157,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val updater = AppUpdater(app, workerApi)
     private val creditsCache = mutableMapOf<String, List<CastMember>>()
 
-    private val initialFavSports = store.getFavoriteSports()
+    private val initialProfiles = store.applyProfileOrder(store.getProfiles())
+    private val initialDeviceDefaultRaw = store.getDeviceDefaultProfileId()
+    private val initialDeviceDefaultValid = initialDeviceDefaultRaw?.takeIf { id -> initialProfiles.any { it.id == id } }
+    private val initialActiveProfileId = run {
+        if (initialDeviceDefaultValid != null) {
+            store.saveActiveProfileId(initialDeviceDefaultValid)
+            initialDeviceDefaultValid
+        } else {
+            store.getActiveProfileId()
+        }
+    }
+    private val initialFavSports = store.getFavoriteSports(initialActiveProfileId)
     private val initialSport = store.getLastSport().ifBlank { initialFavSports.firstOrNull() ?: "football" }
 
     private val _state = MutableStateFlow(
         AppUiState(
             byok = store.getByok(),
             supabase = store.getSupabase(),
-            appearance = store.getAppearance(),
-            profiles = store.getProfiles(),
-            activeProfileId = store.getActiveProfileId(),
-            addons = store.getAddons(),
-            playlists = store.getPlaylists(),
-            watchlist = store.getWatchlist(),
-            watchedIds = store.getWatchedIds(),
-            watchHistory = dedupeWatchHistory(store.getWatchHistory()).first,
-            favoriteChannels = store.getFavoriteChannels(),
+            appearance = store.getAppearance(initialActiveProfileId),
+            profiles = initialProfiles,
+            activeProfileId = initialActiveProfileId,
+            deviceDefaultProfileId = initialDeviceDefaultRaw,
+            addons = store.getAddons(initialActiveProfileId),
+            playlists = store.getPlaylists(initialActiveProfileId),
+            watchlist = store.getWatchlist(initialActiveProfileId),
+            watchedIds = store.getWatchedIds(initialActiveProfileId),
+            watchHistory = dedupeWatchHistory(store.getWatchHistory(initialActiveProfileId)).first,
+            favoriteChannels = store.getFavoriteChannels(initialActiveProfileId),
             favoriteSports = initialFavSports,
             sportsSport = initialSport,
-            favoriteLeagues = store.getFavoriteLeagues(),
-            enabledPresets = store.getEnabledPublicPresets(),
-            wetubeHistory = store.getWeTubeHistory(),
-            tasteProfile = store.getTasteProfile(),
+            favoriteLeagues = store.getFavoriteLeagues(initialActiveProfileId),
+            enabledPresets = store.getEnabledPublicPresets(initialActiveProfileId),
+            wetubeHistory = store.getWeTubeHistory(initialActiveProfileId),
+            tasteProfile = store.getTasteProfile(initialActiveProfileId),
         ),
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -206,7 +219,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(supabase = supa) }
             }
             if (supa.isSignedIn) {
-                syncFromCloud()
+                syncFromCloud(applyDeviceDefault = true)
             }
             if (_state.value.workerConfigured) {
                 refreshHome(force = false)
@@ -480,13 +493,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshHome(force = true)
     }
 
-    fun syncFromCloud() {
+    fun syncFromCloud(applyDeviceDefault: Boolean = false) {
         val mySyncGen = ++syncGen
         val targetProfileId = _state.value.activeProfileId
         viewModelScope.launch {
             _state.update { it.copy(syncStatus = "syncing") }
-            val snap = supabaseSync.pullAccountSnapshot()
-            if (mySyncGen != syncGen || _state.value.activeProfileId != targetProfileId) return@launch
+            val snap = supabaseSync.pullAccountSnapshot(applyDeviceDefault = applyDeviceDefault)
+            if (mySyncGen != syncGen) return@launch
+            if (!applyDeviceDefault && _state.value.activeProfileId != targetProfileId) return@launch
             if (snap != null) {
                 var byok = _state.value.byok
                 snap.syncedByokKeys?.let { k ->
@@ -508,6 +522,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         appearance = snap.appearancePatch ?: store.getAppearance(resolvedActiveId),
                         profiles = snap.profiles.ifEmpty { it.profiles },
                         activeProfileId = resolvedActiveId,
+                        deviceDefaultProfileId = store.getDeviceDefaultProfileId(),
                         addons = store.getAddons(resolvedActiveId),
                         playlists = store.getPlaylists(resolvedActiveId),
                         watchlist = snap.watchlist,
@@ -525,8 +540,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 refreshForYou(forceRefresh = true)
             } else {
                 _state.update { it.copy(syncStatus = "error") }
+                if (_state.value.homeShelves.isEmpty() && _state.value.workerConfigured) {
+                    refreshHome(force = true)
+                } else {
+                    _state.update { it.copy(homeLoading = false) }
+                }
             }
         }
+    }
+
+    fun reorderProfile(profileId: String, delta: Int) {
+        val current = _state.value.profiles
+        if (current.size <= 1) return
+        val fromIdx = current.indexOfFirst { it.id == profileId }
+        if (fromIdx < 0) return
+        val toIdx = (fromIdx + delta).coerceIn(0, current.lastIndex)
+        if (fromIdx == toIdx) return
+        val mutable = current.toMutableList()
+        val moved = mutable.removeAt(fromIdx)
+        mutable.add(toIdx, moved)
+        val order = mutable.map { it.id }
+        store.saveProfiles(mutable)
+        store.saveProfileOrder(order)
+        _state.update { it.copy(profiles = mutable, statusBanner = "Profile order updated") }
+        if (_state.value.supabase.isSignedIn) {
+            val activeId = _state.value.activeProfileId
+            val primaryId = mutable.firstOrNull { !it.isKids }?.id
+            viewModelScope.launch {
+                supabaseSync.syncProfileOrder(order, activeId)
+                if (!primaryId.isNullOrBlank() && primaryId != activeId) {
+                    supabaseSync.syncProfileOrder(order, primaryId)
+                }
+            }
+        }
+    }
+
+    fun setDeviceDefaultProfile(profileId: String?) {
+        val cur = _state.value
+        val next = if (profileId.isNullOrBlank() || profileId == cur.deviceDefaultProfileId) null else profileId
+        store.saveDeviceDefaultProfileId(next)
+        val targetName = next?.let { id -> cur.profiles.firstOrNull { it.id == id }?.name }
+        val banner = if (next == null) "Cleared TV default profile" else "${targetName ?: "Profile"} set as default for this TV"
+        _state.update { it.copy(deviceDefaultProfileId = next, statusBanner = banner) }
     }
 
     fun signOutCloud() {
@@ -579,11 +634,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         loadCachedHome()
+        refreshHome(force = true)
+        refreshForYou(forceRefresh = true)
         if (_state.value.supabase.isSignedIn) {
-            syncFromCloud()
-        } else {
-            refreshHome(force = true)
-            refreshForYou(forceRefresh = true)
+            syncFromCloud(applyDeviceDefault = false)
         }
     }
 
@@ -816,6 +870,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return runCatching { workerApi.fetchActorProfile(actorId) }.getOrNull()
     }
 
+    private val kidsAllowedRatings = setOf("G", "PG", "TV-Y", "TV-Y7", "TV-Y7-FV", "TV-G", "TV-PG")
+    private val kidsBlockedGenresRegex = Regex("\\b(horror|thriller|crime|war|adult|erotic|slasher|gore|mystery|film-noir)\\b", RegexOption.IGNORE_CASE)
+    private val kidsBlockedKeywordsRegex = Regex(
+        "\\b(18\\+|nsfw|explicit|gore|horror|murder|slasher|deadpool|saw|terrifier|scream|conjuring|annabelle|chucky|exorcist|euphoria|the boys|squid game|game of thrones|breaking bad|dexter|dahmer|true crime|south park|family guy|rick and morty|hazbin|invincible|attack on titan|chainsaw man|bojack|big mouth|sausage party|american dad|smiling friends|robot chicken|ted:\\s*the animated)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isKidsSafeItem(item: MediaItem): Boolean {
+        val cert = item.certification?.trim()?.uppercase().orEmpty()
+        if (cert.isNotEmpty() && cert !in kidsAllowedRatings) return false
+        if (item.genres.any { kidsBlockedGenresRegex.containsMatchIn(it) }) return false
+        if (item.name.isNotBlank() && kidsBlockedKeywordsRegex.containsMatchIn(item.name)) return false
+        return true
+    }
+
     private fun pickHeroItems(shelves: List<MediaShelf>): List<MediaItem> {
         val all = shelves.flatMap { it.items.take(6) }.distinctBy { it.id }
         val withBackdrop = all.filter { !it.background.isNullOrBlank() }
@@ -860,6 +929,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     shelves.addAll(streamDef.await())
                     shelves.addAll(studioDef.await())
+
+                    // Fallback to safe Cinemeta Family/Animation catalogs when TMDB kids endpoints return empty
+                    // (e.g. missing TMDB API key or upstream failure).
+                    if (shelves.isEmpty()) {
+                        val cinemetaUrl = "https://v3-cinemeta.strem.io/manifest.json"
+                        val famMov = async {
+                            runCatching { workerApi.fetchAddonCatalog(cinemetaUrl, "movie", "top", genre = "Family") }
+                                .getOrDefault(emptyList()).filter(::isKidsSafeItem).take(24)
+                        }
+                        val animMov = async {
+                            runCatching { workerApi.fetchAddonCatalog(cinemetaUrl, "movie", "top", genre = "Animation") }
+                                .getOrDefault(emptyList()).filter(::isKidsSafeItem).take(24)
+                        }
+                        val famTv = async {
+                            runCatching { workerApi.fetchAddonCatalog(cinemetaUrl, "series", "top", genre = "Family") }
+                                .getOrDefault(emptyList()).filter(::isKidsSafeItem).take(24)
+                        }
+                        val famMovItems = famMov.await()
+                        val animMovItems = animMov.await()
+                        val famTvItems = famTv.await()
+                        if (famMovItems.isNotEmpty()) {
+                            shelves.add(MediaShelf("kids-cinemeta-family-mov", "Family Movies", badge = "Kids", items = famMovItems))
+                        }
+                        if (animMovItems.isNotEmpty()) {
+                            shelves.add(MediaShelf("kids-cinemeta-anim-mov", "Animated Movies", badge = "Kids", items = animMovItems))
+                        }
+                        if (famTvItems.isNotEmpty()) {
+                            shelves.add(MediaShelf("kids-cinemeta-family-tv", "Family TV Shows", badge = "Kids", items = famTvItems))
+                        }
+                    }
                 } else {
                     val movDef = async { runCatching { workerApi.fetchPopular("movie", false, 1) }.getOrNull() }
                     val tvDef = async { runCatching { workerApi.fetchPopular("series", false, 1) }.getOrNull() }
@@ -944,10 +1043,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             if (gen != homeRefreshGen || _state.value.isKids != kids) return@launch
-            if (shelves.isNotEmpty()) {
-                store.writeCache(cacheKey, AppJson.encodeToString(shelves))
-                val hero = pickHeroItems(shelves)
-                _state.update { it.copy(homeShelves = shelves, heroItems = hero, homeLoading = false, homeError = null) }
+            val dedupedShelves = shelves.distinctBy { it.key }
+            if (dedupedShelves.isNotEmpty()) {
+                store.writeCache(cacheKey, AppJson.encodeToString(dedupedShelves))
+                val hero = pickHeroItems(dedupedShelves)
+                _state.update { it.copy(homeShelves = dedupedShelves, heroItems = hero, homeLoading = false, homeError = null) }
                 refreshForYou(forceRefresh = false)
             } else {
                 _state.update {

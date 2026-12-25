@@ -143,6 +143,7 @@ interface AppState {
   cloudUserId: string | null;
   lastAccountEmail: string | null;
   lastProfileByUserId: Record<string, string>;
+  deviceDefaultProfileId: string | null;
   pendingProfilePicker: boolean;
   cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
   cloudLastSyncedAt: string | null;
@@ -233,6 +234,7 @@ interface AppState {
   unlockProfile: (profileId: string) => void;
   deleteProfile: (profileId: string) => void;
   reorderProfiles: (fromIndex: number, toIndex: number) => void;
+  setDeviceDefaultProfile: (profileId: string | null) => void;
 
   setTitleOptimizer: (cfg: TitleOptimizerConfig) => void;
   setControlCenter: (cfg: ControlCenterConfig) => void;
@@ -761,6 +763,7 @@ export const useAppStore = create<AppState>()(
       cloudUserId: null,
       lastAccountEmail: null,
       lastProfileByUserId: {},
+      deviceDefaultProfileId: null,
       pendingProfilePicker: false,
       cloudSyncStatus: 'idle',
       cloudLastSyncedAt: null,
@@ -870,6 +873,7 @@ export const useAppStore = create<AppState>()(
               activeProfileId: INITIAL_PROFILES[0].id,
               unlockedProfileIds: [INITIAL_PROFILES[0].id],
               lastProfileByUserId: s.lastProfileByUserId,
+        deviceDefaultProfileId: s.deviceDefaultProfileId,
               ...clearedSession,
             };
           }
@@ -948,18 +952,47 @@ export const useAppStore = create<AppState>()(
           }
 
           const current = get();
+          const preferredOrder = Object.values(remote.settingsByProfileId).find(
+            (s) => Array.isArray(s?.profileOrder) && s.profileOrder.length > 0,
+          )?.profileOrder;
+          const orderedRemoteProfiles =
+            preferredOrder && preferredOrder.length > 0
+              ? [...remote.profiles].sort((a, b) => {
+                  const ia = preferredOrder.indexOf(a.id);
+                  const ib = preferredOrder.indexOf(b.id);
+                  if (ia === -1 && ib === -1) return 0;
+                  if (ia === -1) return 1;
+                  if (ib === -1) return -1;
+                  return ia - ib;
+                })
+              : remote.profiles;
+
+          const deviceDefaultId = current.deviceDefaultProfileId;
+          const hasDeviceDefault = Boolean(
+            deviceDefaultId && orderedRemoteProfiles.some((p) => p.id === deviceDefaultId),
+          );
           const rememberedId = current.lastProfileByUserId[userId];
-          const hasRemembered = Boolean(rememberedId && remote.profiles.some((p) => p.id === rememberedId));
-          const hasCurrentActive = remote.profiles.some((p) => p.id === current.activeProfileId);
-          const nextActiveId = hasRemembered
-            ? rememberedId
-            : hasCurrentActive
-              ? current.activeProfileId
-              : remote.profiles[0].id;
+          const hasRemembered = Boolean(
+            rememberedId && orderedRemoteProfiles.some((p) => p.id === rememberedId),
+          );
+          const hasCurrentActive = orderedRemoteProfiles.some(
+            (p) => p.id === current.activeProfileId,
+          );
+          const nextActiveId =
+            !options?.forcePullRemote && hasDeviceDefault
+              ? (deviceDefaultId as string)
+              : hasRemembered
+                ? rememberedId
+                : hasCurrentActive
+                  ? current.activeProfileId
+                  : orderedRemoteProfiles[0].id;
 
           const shouldPromptPicker =
             options?.interactiveLogin === true ||
-            (remote.profiles.length > 1 && !hasRemembered && !hasCurrentActive);
+            (!hasDeviceDefault &&
+              orderedRemoteProfiles.length > 1 &&
+              !hasRemembered &&
+              !hasCurrentActive);
 
           const latestLocal = get();
           const mergedHistory: Record<string, WatchHistoryEntry[]> = { ...latestLocal.watchHistory };
@@ -1021,22 +1054,6 @@ export const useAppStore = create<AppState>()(
                   watchHistoryTombstones: mergedTombstonesByProfile[nextActiveId] ?? {},
                 }
               : undefined;
-          const preferredOrder =
-            activeRemoteSettings?.profileOrder ??
-            Object.values(remote.settingsByProfileId).find(
-              (s) => Array.isArray(s?.profileOrder) && s.profileOrder.length > 0,
-            )?.profileOrder;
-          const orderedRemoteProfiles =
-            preferredOrder && preferredOrder.length > 0
-              ? [...remote.profiles].sort((a, b) => {
-                  const ia = preferredOrder.indexOf(a.id);
-                  const ib = preferredOrder.indexOf(b.id);
-                  if (ia === -1 && ib === -1) return 0;
-                  if (ia === -1) return 1;
-                  if (ib === -1) return -1;
-                  return ia - ib;
-                })
-              : remote.profiles;
           const nextSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>> = {
             ...remote.settingsByProfileId,
           };
@@ -1623,8 +1640,12 @@ export const useAppStore = create<AppState>()(
             profiles: remaining,
             activeProfileId:
               s.activeProfileId === profileId ? remaining[0].id : s.activeProfileId,
+            deviceDefaultProfileId:
+              s.deviceDefaultProfileId === profileId ? null : s.deviceDefaultProfileId,
           };
         }),
+      setDeviceDefaultProfile: (profileId) =>
+        set({ deviceDefaultProfileId: profileId || null }),
       reorderProfiles: (fromIndex, toIndex) => {
         const s = get();
         if (
@@ -2416,6 +2437,7 @@ export const useAppStore = create<AppState>()(
         activeProfileId: s.activeProfileId,
         lastAccountEmail: s.lastAccountEmail,
         lastProfileByUserId: s.lastProfileByUserId,
+        deviceDefaultProfileId: s.deviceDefaultProfileId,
         profileSettingsCache: s.profileSettingsCache,
         localSettingsUpdatedAt: s.localSettingsUpdatedAt,
         youtubeAccountsByProfile: s.youtubeAccountsByProfile,
@@ -2514,6 +2536,16 @@ export const useAppStore = create<AppState>()(
 
           if (changed) {
             useAppStore.setState(patch);
+          }
+          if (
+            state.deviceDefaultProfileId &&
+            state.deviceDefaultProfileId !== state.activeProfileId &&
+            state.profiles.some((p) => p.id === state.deviceDefaultProfileId)
+          ) {
+            const targetId = state.deviceDefaultProfileId;
+            queueMicrotask(() => {
+              useAppStore.getState().selectProfile(targetId);
+            });
           }
         } catch {
           // ignore storage errors in restricted contexts/tests

@@ -101,7 +101,7 @@ export const KIDS_BLOCKED_GENRES_RE =
   /\b(horror|thriller|crime|war|adult|erotic|slasher|gore|mystery|film-noir)\b/i;
 
 export const KIDS_BLOCKED_KEYWORDS_RE =
-  /\b(18\+|nsfw|explicit|gore|horror|murder|slasher|deadpool|saw|terrifier|scream|conjuring|annabelle|chucky|exorcist|euphoria|the boys|squid game|game of thrones|breaking bad|dexter|dahmer|true crime)\b/i;
+  /\b(18\+|nsfw|explicit|gore|horror|murder|slasher|deadpool|saw|terrifier|scream|conjuring|annabelle|chucky|exorcist|euphoria|the boys|squid game|game of thrones|breaking bad|dexter|dahmer|true crime|south park|family guy|rick and morty|hazbin|invincible|attack on titan|chainsaw man|bojack|big mouth|sausage party|american dad|smiling friends|robot chicken|ted:\s*the animated)\b/i;
 
 export const KIDS_SAFE_GENRE_IDS = new Set([
   'all',

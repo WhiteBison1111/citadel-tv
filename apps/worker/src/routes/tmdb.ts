@@ -1175,17 +1175,43 @@ tmdbRoutes.get('/tmdb/popular', async (c) => {
   }
 
   // Kids mode can't use /popular directly (it would leak mature titles), so fall back to
-  // Discover sorted by popularity with a PG ceiling.
+  // Discover sorted by popularity. TMDB /discover/tv ignores movie certification.lte=PG,
+  // so use Kids/Animation/Family genres for TV while keeping the PG ceiling for movies.
+  const cacheKeyKids = kids ? `tmdb_popular:v2:${kind}:kids:p${page}` : cacheKey;
+  if (kids) {
+    const cachedKids = await getCachedJson<StremioMetaPreview[]>(c.env, cacheKeyKids);
+    if (cachedKids && cachedKids.length > 0) {
+      return c.json({
+        items: cachedKids,
+        type,
+        page,
+        hasMore: cachedKids.length > 0 && page < 20,
+        configured: true,
+        source: 'kv-cache',
+      });
+    }
+  }
   const path = kids
-    ? `/discover/${kind}?${new URLSearchParams({
-        sort_by: 'popularity.desc',
-        'vote_count.gte': '20',
-        include_adult: 'false',
-        page: String(page),
-        certification_country: 'US',
-        'certification.lte': 'PG',
-        without_genres: '27,53,80,10752',
-      }).toString()}`
+    ? `/discover/${kind}?${new URLSearchParams(
+        kind === 'tv'
+          ? {
+              sort_by: 'popularity.desc',
+              'vote_count.gte': '10',
+              include_adult: 'false',
+              page: String(page),
+              with_genres: '10762|16|10751',
+              without_genres: '27,53,80,10752,10768',
+            }
+          : {
+              sort_by: 'popularity.desc',
+              'vote_count.gte': '20',
+              include_adult: 'false',
+              page: String(page),
+              certification_country: 'US',
+              'certification.lte': 'PG',
+              without_genres: '27,53,80,10752',
+            },
+      ).toString()}`
     : `/${kind}/popular?${new URLSearchParams({ page: String(page), language: 'en-US' }).toString()}`;
 
   const res = await tmdbFetch<{ results?: TmdbDiscoverRow[] }>(c.env, path, overrideKey);
@@ -1207,7 +1233,7 @@ tmdbRoutes.get('/tmdb/popular', async (c) => {
     .filter((r) => r.poster_path)
     .map((r) => toPreview(r, type === 'series' ? 'series' : 'movie'));
   if (items.length > 0) {
-    await setCachedJson(c.env, cacheKey, items, 21600);
+    await setCachedJson(c.env, cacheKeyKids, items, 21600);
   }
   return c.json({
     items,
@@ -1503,7 +1529,7 @@ tmdbRoutes.get('/tmdb/streaming-shelves', async (c) => {
     service: StreamingServiceCatalog,
     providerId: number,
   ): Promise<{ items: StremioMetaPreview[]; hasMore: boolean }> => {
-    const cacheKey = `tmdb_streaming_shelf:v3:${service.id}:${region}:${kids ? 'kids' : 'std'}:${providerId}:p${page}`;
+    const cacheKey = `tmdb_streaming_shelf:${kids ? 'v4' : 'v3'}:${service.id}:${region}:${kids ? 'kids' : 'std'}:${providerId}:p${page}`;
     const cached = await getCachedJson<{ items: StremioMetaPreview[]; hasMore: boolean }>(
       c.env,
       cacheKey,
@@ -1521,15 +1547,19 @@ tmdbRoutes.get('/tmdb/streaming-shelves', async (c) => {
       with_watch_providers: String(providerId),
       with_watch_monetization_types: service.monetization === 'free' ? 'free|ads' : 'flatrate',
     };
+    const movieParams: Record<string, string> = { ...baseParams };
+    const tvParams: Record<string, string> = { ...baseParams };
     if (kids) {
-      baseParams.certification_country = 'US';
-      baseParams['certification.lte'] = 'PG';
-      baseParams.without_genres = '27,53,80,10752';
+      movieParams.certification_country = 'US';
+      movieParams['certification.lte'] = 'PG';
+      movieParams.without_genres = '27,53,80,10752';
+      tvParams.with_genres = '10762|16|10751';
+      tvParams.without_genres = '27,53,80,10752,10768';
     }
 
     const [movieRes, tvRes] = await Promise.all([
-      fetchDiscoverCatalogPage(c.env, 'movie', baseParams, 'movie', overrideKey),
-      fetchDiscoverCatalogPage(c.env, 'tv', baseParams, 'series', overrideKey),
+      fetchDiscoverCatalogPage(c.env, 'movie', movieParams, 'movie', overrideKey),
+      fetchDiscoverCatalogPage(c.env, 'tv', tvParams, 'series', overrideKey),
     ]);
     const items = interleaveByRank(movieRes.items, tvRes.items);
     const hasMore = movieRes.hasMore || tvRes.hasMore;
@@ -1626,7 +1656,7 @@ tmdbRoutes.get('/tmdb/studio-shelves', async (c) => {
 
   const shelves = await Promise.all(
     studios.map(async (studio): Promise<StudioCatalogShelf | null> => {
-      const cacheKey = `tmdb_studio_shelf:v2:${studio.id}:${kids ? 'kids' : 'std'}:p${page}`;
+      const cacheKey = `tmdb_studio_shelf:${kids ? 'v3' : 'v2'}:${studio.id}:${kids ? 'kids' : 'std'}:p${page}`;
       const cached = await getCachedJson<{
         items: StremioMetaPreview[];
         hasMore: boolean;
@@ -1653,11 +1683,11 @@ tmdbRoutes.get('/tmdb/studio-shelves', async (c) => {
           tvParams.with_networks = studio.tmdbNetworkIds.join('|');
         }
         if (kids) {
-          for (const p of [movieParams, tvParams]) {
-            p.certification_country = 'US';
-            p['certification.lte'] = 'PG';
-            p.without_genres = '27,53,80,10752';
-          }
+          movieParams.certification_country = 'US';
+          movieParams['certification.lte'] = 'PG';
+          movieParams.without_genres = '27,53,80,10752';
+          tvParams.with_genres = '10762|16|10751';
+          tvParams.without_genres = '27,53,80,10752,10768';
         }
 
         const [movieRes, tvRes] = await Promise.all([
