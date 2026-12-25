@@ -54,6 +54,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -195,6 +196,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
+    private var isAppForegrounded = true
+    private var lastWatchSyncMs = 0L
+
     init {
         val recovered = store.recoverLegacyProfileDataIfNeeded(store.getProfiles())
         if (recovered) {
@@ -226,12 +230,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             checkForUpdates(silent = true)
         }
+        viewModelScope.launch {
+            while (true) {
+                delay(25_000L)
+                if (isAppForegrounded && _state.value.activePlayback == null && _state.value.supabase.isSignedIn) {
+                    syncWatchHistorySilently(minIntervalMs = 20_000L)
+                }
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        isAppForegrounded = true
+        syncWatchHistorySilently(minIntervalMs = 4_000L)
+    }
+
+    fun onAppBackgrounded() {
+        isAppForegrounded = false
+    }
+
+    fun syncWatchHistorySilently(minIntervalMs: Long = 0L) {
+        val s = _state.value
+        if (!s.supabase.isSignedIn || s.activeProfileId == "default") return
+        val now = System.currentTimeMillis()
+        if (now - lastWatchSyncMs < minIntervalMs) return
+        lastWatchSyncMs = now
+        val targetProfileId = s.activeProfileId
+        viewModelScope.launch {
+            val res = supabaseSync.syncWatchHistoryOnly(targetProfileId) ?: return@launch
+            if (_state.value.activeProfileId != targetProfileId) return@launch
+            _state.update { it.copy(watchHistory = res.watchHistory, watchedIds = res.watchedIds) }
+        }
     }
 
     fun setTab(tab: AppTab) {
         _state.update { it.copy(activeTab = tab, selectedTitle = null, selectedActor = null) }
         when (tab) {
-            AppTab.HOME -> if (_state.value.homeShelves.isEmpty() && _state.value.workerConfigured) refreshHome(force = true)
+            AppTab.HOME -> {
+                if (_state.value.homeShelves.isEmpty() && _state.value.workerConfigured) refreshHome(force = true)
+                if (_state.value.supabase.isSignedIn) syncWatchHistorySilently(minIntervalMs = 8_000L)
+            }
             AppTab.LIVE_TV -> if (_state.value.liveChannels.isEmpty()) refreshLiveTv()
             AppTab.SPORTS -> if (_state.value.sportsEvents.isEmpty() && _state.value.sportsAddonItems.isEmpty()) refreshSports()
             AppTab.WETUBE -> if (_state.value.wetubeVideos.isEmpty()) refreshWeTube()
@@ -253,7 +291,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     actorCoStarsLoading = false,
                 )
             }
-            s.activePlayback != null -> _state.update { it.copy(activePlayback = null) }
+            s.activePlayback != null -> {
+                _state.update { it.copy(activePlayback = null) }
+                viewModelScope.launch {
+                    delay(1_200L)
+                    syncWatchHistorySilently(minIntervalMs = 0L)
+                }
+            }
             s.streamConnecting != null -> cancelStreamConnecting()
             s.selectedTitle != null -> _state.update { it.copy(selectedTitle = null, selectedDetails = null) }
             s.selectedMatch != null -> closeSportsMatch()
@@ -1598,23 +1642,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun removeWatchHistory(entry: WatchHistoryEntry) {
         val removed = _state.value.watchHistory.filter { isSameWatchShow(it, entry) }
         val next = _state.value.watchHistory.filterNot { isSameWatchShow(it, entry) }
-        store.saveWatchHistory(next)
+        val nowIso = Instant.now().toString()
+        val profileId = _state.value.activeProfileId
+        val nextTombs = store.getWatchHistoryTombstones(profileId).toMutableMap()
+        nextTombs["${entry.mediaId}:${entry.season ?: 0}:${entry.episode ?: 0}"] = nowIso
+        for (old in removed) {
+            nextTombs["${old.mediaId}:${old.season ?: 0}:${old.episode ?: 0}"] = nowIso
+        }
+        store.saveWatchHistory(next, profileId)
+        store.saveWatchHistoryTombstones(nextTombs, profileId)
         _state.update { it.copy(watchHistory = next, cwMenuEntry = null) }
         viewModelScope.launch {
             if (removed.isNotEmpty()) {
                 for (old in removed) {
-                    runCatching { supabaseSync.deleteWatchProgress(old.mediaId, old.season, old.episode) }
+                    runCatching { supabaseSync.deleteWatchProgress(old.mediaId, old.season, old.episode, profileId) }
                 }
             } else {
-                supabaseSync.deleteWatchProgress(entry.mediaId, entry.season, entry.episode)
+                supabaseSync.deleteWatchProgress(entry.mediaId, entry.season, entry.episode, profileId)
             }
+            supabaseSync.syncWatchHistoryTombstones(nextTombs, profileId)
         }
     }
 
     fun clearAllWatchHistory() {
-        store.saveWatchHistory(emptyList())
+        val profileId = _state.value.activeProfileId
+        val nowIso = Instant.now().toString()
+        val nextTombs = mapOf("*" to nowIso)
+        store.saveWatchHistory(emptyList(), profileId)
+        store.saveWatchHistoryTombstones(nextTombs, profileId)
         _state.update { it.copy(watchHistory = emptyList(), cwMenuEntry = null, statusBanner = "Watch history cleared") }
-        viewModelScope.launch { supabaseSync.clearAllWatchHistory() }
+        viewModelScope.launch {
+            supabaseSync.clearAllWatchHistory(profileId)
+            supabaseSync.syncWatchHistoryTombstones(nextTombs, profileId)
+        }
     }
 
     fun refreshLiveTv() {

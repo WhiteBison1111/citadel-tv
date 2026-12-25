@@ -205,6 +205,12 @@ class LocalPrefsStore(context: Context) {
     fun saveWatchHistory(items: List<WatchHistoryEntry>, profileId: String = getActiveProfileId()) =
         encodeProfile("watch_history", items.take(60), profileId)
 
+    fun getWatchHistoryTombstones(profileId: String = getActiveProfileId()): Map<String, String> =
+        decodeProfile("watch_tombstones", profileId) ?: emptyMap()
+
+    fun saveWatchHistoryTombstones(tombs: Map<String, String>, profileId: String = getActiveProfileId()) =
+        encodeProfile("watch_tombstones", tombs, profileId)
+
     fun getFavoriteChannels(profileId: String = getActiveProfileId()): Set<String> {
         val scopedKey = pKey("fav_channels", profileId)
         if (prefs.contains(scopedKey)) {

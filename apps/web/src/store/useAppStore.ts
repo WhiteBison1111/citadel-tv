@@ -68,6 +68,7 @@ import {
   isValidUuid,
   pullCloudAccountState,
   pullSingleProfileSettings,
+  pullWatchHistoryForProfiles,
   syncProfileSettingsToCloud,
   syncProfilesToCloud,
   syncWatchHistoryBatchToCloud,
@@ -226,6 +227,7 @@ interface AppState {
     options?: { interactiveLogin?: boolean; forcePullRemote?: boolean },
   ) => Promise<void>;
   syncNow: () => Promise<void>;
+  syncWatchHistoryNow: () => Promise<void>;
   pushActiveProfileToCloud: () => Promise<void>;
   pullActiveProfileFromCloud: () => Promise<void>;
   addOrUpdateProfile: (profile: UserProfile, seedOptions?: ProfileSeedOptions) => void;
@@ -1273,6 +1275,108 @@ export const useAppStore = create<AppState>()(
         }
       },
 
+      syncWatchHistoryNow: async () => {
+        const s = get();
+        if (!s.cloudUserId || !isValidUuid(s.cloudUserId)) return;
+        const validIds = s.profiles.map((p) => p.id).filter((id) => isValidUuid(id));
+        if (validIds.length === 0) return;
+
+        try {
+          const remote = await pullWatchHistoryForProfiles(validIds);
+          const latestLocal = get();
+          const mergedHistory: Record<string, WatchHistoryEntry[]> = {
+            ...latestLocal.watchHistory,
+          };
+          const mergedTombstonesByProfile: Record<string, Record<string, string>> = {
+            ...latestLocal.watchHistoryTombstones,
+          };
+          const nextSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>> = {
+            ...latestLocal.profileSettingsCache,
+          };
+          const pendingUploads: Array<{ pid: string; entries: WatchHistoryEntry[] }> = [];
+          const pendingDeletes: Array<{
+            pid: string;
+            keys: Array<{ mediaId: string; season?: number; episode?: number }>;
+          }> = [];
+          let activeWatchedIds = latestLocal.watchedIds;
+          let historyChanged = false;
+          let watchedChanged = false;
+
+          for (const pid of validIds) {
+            const localEntries = latestLocal.watchHistory[pid] ?? [];
+            const remoteEntries = remote.watchHistoryByProfileId[pid] ?? [];
+            const localTombs = latestLocal.watchHistoryTombstones[pid] ?? {};
+            const remoteTombs = remote.tombstonesByProfileId[pid] ?? {};
+            const { merged, uploadCandidates, remoteDeleteKeys, mergedTombstones } =
+              mergeWatchHistoryWithTombstones(localEntries, remoteEntries, localTombs, remoteTombs);
+
+            if (JSON.stringify(merged) !== JSON.stringify(localEntries)) {
+              mergedHistory[pid] = merged;
+              historyChanged = true;
+            }
+            if (JSON.stringify(mergedTombstones) !== JSON.stringify(localTombs)) {
+              mergedTombstonesByProfile[pid] = mergedTombstones;
+              historyChanged = true;
+            }
+            if (uploadCandidates.length > 0) {
+              pendingUploads.push({ pid, entries: uploadCandidates });
+            }
+            if (remoteDeleteKeys.length > 0) {
+              pendingDeletes.push({ pid, keys: remoteDeleteKeys });
+            }
+
+            const remoteWatched = remote.watchedIdsByProfileId[pid];
+            if (Array.isArray(remoteWatched) && remoteWatched.length > 0) {
+              if (pid === latestLocal.activeProfileId) {
+                const union = [...new Set([...latestLocal.watchedIds, ...remoteWatched])].slice(0, 1500);
+                if (union.length !== latestLocal.watchedIds.length) {
+                  activeWatchedIds = union;
+                  watchedChanged = true;
+                }
+              }
+              const cached = nextSettingsCache[pid];
+              const existingCached = cached?.watchedIds ?? [];
+              const mergedCached = [...new Set([...existingCached, ...remoteWatched])].slice(0, 1500);
+              if (cached) {
+                nextSettingsCache[pid] = {
+                  ...cached,
+                  watchedIds: mergedCached,
+                  watchHistoryTombstones: mergedTombstones,
+                };
+              }
+            }
+          }
+
+          if (pendingUploads.length > 0) {
+            void Promise.all(
+              pendingUploads.map((item) =>
+                syncWatchHistoryBatchToCloud(item.pid, item.entries).catch(() => {}),
+              ),
+            );
+          }
+          if (pendingDeletes.length > 0) {
+            void Promise.all(
+              pendingDeletes.flatMap((item) =>
+                item.keys.map((k) =>
+                  deleteWatchHistoryFromCloud(item.pid, k.mediaId, k.season, k.episode).catch(() => {}),
+                ),
+              ),
+            );
+          }
+
+          if (historyChanged || watchedChanged) {
+            set({
+              watchHistory: mergedHistory,
+              watchHistoryTombstones: mergedTombstonesByProfile,
+              profileSettingsCache: nextSettingsCache,
+              ...(watchedChanged ? { watchedIds: activeWatchedIds } : {}),
+            });
+          }
+        } catch {
+          // Silent background sync — keep local state intact on transient network errors.
+        }
+      },
+
       pushActiveProfileToCloud: async () => {
         const s = get();
         if (!s.cloudUserId || !isValidUuid(s.cloudUserId)) {
@@ -2289,7 +2393,7 @@ export const useAppStore = create<AppState>()(
             }
           }
           if (s.cloudUserId) {
-            void syncWatchHistoryToCloud(pid, entry);
+            void syncWatchHistoryToCloud(pid, entry).catch(() => {});
             if (isValidUuid(pid)) {
               for (const old of superseded) {
                 if (

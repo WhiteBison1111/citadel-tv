@@ -694,6 +694,13 @@ fun CitadelPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!playing && !currentRequest.isLive && !transitioningToNext) {
+                    val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
+                    val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
+                    if (posSec > 3) {
+                        onProgressSave(posSec, durSec)
+                    }
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -737,7 +744,7 @@ fun CitadelPlayerScreen(
         onDispose {
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
             val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
-            if (!currentRequest.isLive && !transitioningToNext && posSec > 10) {
+            if (!currentRequest.isLive && !transitioningToNext && posSec > 3) {
                 onProgressSave(posSec, durSec)
             }
             runCatching { enhancerRef?.release() }
@@ -767,7 +774,7 @@ fun CitadelPlayerScreen(
                 }
             }
             tick++
-            if (tick % 30 == 0 && !currentRequest.isLive && posMs > 10_000L && durMs > 0L) {
+            if (tick % 20 == 0 && !currentRequest.isLive && posMs > 3_000L && durMs > 0L) {
                 onProgressSave((posMs / 1000L).toInt(), (durMs / 1000L).toInt())
             }
             if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.85f) {

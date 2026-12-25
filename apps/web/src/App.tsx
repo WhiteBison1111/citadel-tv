@@ -296,16 +296,57 @@ export const App: React.FC = () => {
       const last = st.cloudLastSyncedAt ? Date.parse(st.cloudLastSyncedAt) : 0;
       if (Date.now() - last > 30_000) {
         void st.hydrateFromCloud(st.cloudUserId, st.cloudUserEmail);
+      } else {
+        void st.syncWatchHistoryNow();
       }
     };
 
+    let lastWatchPullMs = 0;
+    let realtimeDebounce: number | null = null;
+    const pullWatchHistoryThrottled = (minGapMs = 5_000) => {
+      if (document.visibilityState === 'hidden') return;
+      const st = useAppStore.getState();
+      if (!st.cloudUserId) return;
+      const now = Date.now();
+      if (now - lastWatchPullMs < minGapMs) return;
+      lastWatchPullMs = now;
+      void st.syncWatchHistoryNow();
+    };
+
+    const onWindowFocus = () => pullWatchHistoryThrottled(4_000);
+    const watchPollId = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !useAppStore.getState().activePlayback) {
+        pullWatchHistoryThrottled(20_000);
+      }
+    }, 30_000);
+
+    const watchChannel = client
+      .channel('citadel-watch-history-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'watch_history' },
+        () => {
+          if (realtimeDebounce !== null) window.clearTimeout(realtimeDebounce);
+          realtimeDebounce = window.setTimeout(() => {
+            realtimeDebounce = null;
+            void useAppStore.getState().syncWatchHistoryNow();
+          }, 450);
+        },
+      )
+      .subscribe();
+
     document.addEventListener('visibilitychange', refreshIfStale);
+    window.addEventListener('focus', onWindowFocus);
     window.addEventListener('online', refreshIfStale);
 
     return () => {
       active = false;
+      if (realtimeDebounce !== null) window.clearTimeout(realtimeDebounce);
+      window.clearInterval(watchPollId);
+      void client.removeChannel(watchChannel);
       sub.subscription.unsubscribe();
       document.removeEventListener('visibilitychange', refreshIfStale);
+      window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('online', refreshIfStale);
     };
   }, [hydrateFromCloud, setCloudSession, supabaseRev]);

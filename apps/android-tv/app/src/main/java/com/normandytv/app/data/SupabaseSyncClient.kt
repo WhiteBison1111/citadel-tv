@@ -4,6 +4,7 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -23,6 +24,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+
+data class WatchHistorySyncResult(
+    val watchHistory: List<WatchHistoryEntry>,
+    val watchedIds: Set<String>,
+)
 
 data class CloudSnapshot(
     val profiles: List<UserProfile>,
@@ -193,6 +199,90 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         }
         code in 200..299
     }
+
+    private fun normalizeWatchMediaType(raw: String): String = when (raw.trim().lowercase()) {
+        "series", "tv" -> "series"
+        "sports" -> "sports"
+        "channel" -> "channel"
+        else -> "movie"
+    }
+
+    private fun parseTsMs(iso: String?): Long =
+        iso?.takeIf { it.isNotBlank() }?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+
+    private fun watchEntryKey(mediaId: String, season: Int?, episode: Int?): String =
+        "$mediaId:${season ?: 0}:${episode ?: 0}"
+
+    private fun pruneTombstones(raw: Map<String, String>, maxEntries: Int = 100): Map<String, String> {
+        val valid = raw.filter { (k, v) -> k.isNotBlank() && parseTsMs(v) > 0L }
+        if (valid.size <= maxEntries) return valid
+        val clearAll = valid["*"]?.let { "*" to it }
+        val rest = valid.entries.filter { it.key != "*" }.sortedByDescending { parseTsMs(it.value) }
+        val limit = if (clearAll != null) (maxEntries - 1).coerceAtLeast(0) else maxEntries
+        return buildMap {
+            if (clearAll != null) put(clearAll.first, clearAll.second)
+            rest.take(limit).forEach { put(it.key, it.value) }
+        }
+    }
+
+    private data class MergeResult(
+        val merged: List<WatchHistoryEntry>,
+        val uploadCandidates: List<WatchHistoryEntry>,
+        val remoteDeleteKeys: List<WatchHistoryEntry>,
+        val mergedTombstones: Map<String, String>,
+    )
+
+    private fun mergeWatchHistory(
+        localList: List<WatchHistoryEntry>,
+        remoteList: List<WatchHistoryEntry>,
+        localTombs: Map<String, String>,
+        remoteTombs: Map<String, String>,
+    ): MergeResult {
+        val combinedTombs = mutableMapOf<String, String>()
+        for ((k, v) in remoteTombs) {
+            val prev = combinedTombs[k]
+            if (prev == null || parseTsMs(v) > parseTsMs(prev)) combinedTombs[k] = v
+        }
+        for ((k, v) in localTombs) {
+            val prev = combinedTombs[k]
+            if (prev == null || parseTsMs(v) > parseTsMs(prev)) combinedTombs[k] = v
+        }
+        val mergedTombs = pruneTombstones(combinedTombs)
+        val clearAllMs = parseTsMs(mergedTombs["*"])
+
+        fun isTombstoned(e: WatchHistoryEntry): Boolean {
+            val entryMs = parseTsMs(e.updatedAt)
+            if (clearAllMs > 0L && entryMs <= clearAllMs) return true
+            val key = watchEntryKey(e.mediaId, e.season, e.episode)
+            val tombMs = parseTsMs(mergedTombs[key])
+            return tombMs > 0L && entryMs <= tombMs
+        }
+
+        val liveRemote = remoteList.filterNot(::isTombstoned)
+        val liveLocal = localList.filterNot(::isTombstoned)
+        val tombDeletedRemote = remoteList.filter(::isTombstoned)
+
+        val (merged, superseded) = dedupeWatchHistory(liveRemote + liveLocal)
+        val remoteByKey = remoteList.associateBy { watchEntryKey(it.mediaId, it.season, it.episode) }
+        val winningKeys = merged.map { watchEntryKey(it.mediaId, it.season, it.episode) }.toSet()
+
+        val uploadCandidates = merged.filter { entry ->
+            val key = watchEntryKey(entry.mediaId, entry.season, entry.episode)
+            val remoteMatch = remoteByKey[key]
+            remoteMatch == null || parseTsMs(entry.updatedAt) > parseTsMs(remoteMatch.updatedAt)
+        }
+        val remoteDeleteKeys = (tombDeletedRemote + superseded.filter { s ->
+            val k = watchEntryKey(s.mediaId, s.season, s.episode)
+            k in remoteByKey && k !in winningKeys
+        }).distinctBy { watchEntryKey(it.mediaId, it.season, it.episode) }
+
+        return MergeResult(merged, uploadCandidates, remoteDeleteKeys, mergedTombs)
+    }
+
+    private fun parseRemoteTombstones(catalogs: JsonObject?): Map<String, String> =
+        (catalogs?.get("watchHistoryTombstones") as? JsonObject)?.mapNotNull { (k, v) ->
+            v.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let { k to it }
+        }?.toMap() ?: emptyMap()
 
     suspend fun pullAccountSnapshot(applyDeviceDefault: Boolean = false): CloudSnapshot? = runCatching {
         val cfg = ensureUserId(store.getSupabase())
@@ -366,24 +456,22 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         val mergedWatchlist = (watchlist + store.getWatchlist(activeId)).distinctBy { it.id }
         store.saveWatchlist(mergedWatchlist, activeId)
 
-        // Merge cloud history with strictly profile-scoped local history so TV-local watches survive & sync UP,
-        // while keeping Kids/secondary profiles completely isolated.
-        val (dedupedRemote, supersededRemote) = dedupeWatchHistory(history)
-        val localForActive = store.getWatchHistory(activeId)
-        val (mergedHistory, supersededLocal) = dedupeWatchHistory(dedupedRemote + localForActive)
-        val remoteKeySet = dedupedRemote.map { "${it.mediaId}:${it.season ?: 0}:${it.episode ?: 0}" }.toSet()
-        for (old in (supersededRemote + supersededLocal).distinctBy { "${it.mediaId}:${it.season ?: 0}:${it.episode ?: 0}" }) {
-            if ("${old.mediaId}:${old.season ?: 0}:${old.episode ?: 0}" in remoteKeySet || supersededRemote.contains(old)) {
-                runCatching { deleteWatchProgress(old.mediaId, old.season, old.episode, activeId) }
-            }
+        // Merge cloud history with profile-scoped local history using tombstones & latest-wins timestamps.
+        val localTombs = store.getWatchHistoryTombstones(activeId)
+        val remoteTombs = parseRemoteTombstones(catalogs)
+        val mergeRes = mergeWatchHistory(store.getWatchHistory(activeId), history, localTombs, remoteTombs)
+        for (old in mergeRes.remoteDeleteKeys) {
+            runCatching { deleteWatchProgress(old.mediaId, old.season, old.episode, activeId) }
         }
-        for (entry in mergedHistory) {
-            val k = "${entry.mediaId}:${entry.season ?: 0}:${entry.episode ?: 0}"
-            if (k !in remoteKeySet) {
-                runCatching { upsertWatchProgress(entry, activeId) }
-            }
+        for (entry in mergeRes.uploadCandidates) {
+            runCatching { upsertWatchProgress(entry, activeId) }
         }
-        store.saveWatchHistory(mergedHistory, activeId)
+        store.saveWatchHistory(mergeRes.merged, activeId)
+        store.saveWatchHistoryTombstones(mergeRes.mergedTombstones, activeId)
+        if (mergeRes.mergedTombstones != remoteTombs) {
+            runCatching { syncWatchHistoryTombstones(mergeRes.mergedTombstones, activeId) }
+        }
+        val mergedHistory = mergeRes.merged
         if (favSports.isNotEmpty()) store.saveFavoriteSports(favSports, activeId)
         if (favLeagues.isNotEmpty()) store.saveFavoriteLeagues(favLeagues, activeId)
         if (catalogs != null) {
@@ -407,23 +495,78 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         )
     }.getOrNull()
 
-    suspend fun upsertWatchProgress(entry: WatchHistoryEntry, profileId: String = store.getActiveProfileId()) {
-        if (profileId == "default") return
+    suspend fun syncWatchHistoryOnly(profileId: String = store.getActiveProfileId()): WatchHistorySyncResult? = runCatching {
+        if (profileId == "default") return@runCatching null
+        val cfg = ensureUserId(store.getSupabase())
+        if (!cfg.isSignedIn) return@runCatching null
+
+        val historyBody = restGet("watch_history?profile_id=eq.${enc(profileId)}&order=updated_at.desc&limit=50")
+        val remoteHistory = AppJson.decodeFromString<JsonArray>(historyBody).mapNotNull { el ->
+            val o = el.jsonObject
+            WatchHistoryEntry(
+                mediaId = o["media_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                mediaType = o["media_type"]?.jsonPrimitive?.contentOrNull ?: "movie",
+                title = o["title"]?.jsonPrimitive?.contentOrNull ?: "",
+                poster = o["poster"]?.jsonPrimitive?.contentOrNull,
+                backdrop = o["backdrop"]?.jsonPrimitive?.contentOrNull,
+                season = o["season"]?.jsonPrimitive?.intOrNull,
+                episode = o["episode"]?.jsonPrimitive?.intOrNull,
+                episodeTitle = o["episode_title"]?.jsonPrimitive?.contentOrNull,
+                positionSec = o["position_sec"]?.jsonPrimitive?.intOrNull ?: 0,
+                durationSec = o["duration_sec"]?.jsonPrimitive?.intOrNull ?: 0,
+                updatedAt = o["updated_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+        }
+
+        val catalogs = runCatching {
+            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=catalogs_json")
+            AppJson.decodeFromString<JsonArray>(body).firstOrNull()?.jsonObject?.get("catalogs_json") as? JsonObject
+        }.getOrNull()
+
+        val remoteTombs = parseRemoteTombstones(catalogs)
+        val localTombs = store.getWatchHistoryTombstones(profileId)
+        val mergeRes = mergeWatchHistory(store.getWatchHistory(profileId), remoteHistory, localTombs, remoteTombs)
+
+        for (old in mergeRes.remoteDeleteKeys) {
+            runCatching { deleteWatchProgress(old.mediaId, old.season, old.episode, profileId) }
+        }
+        for (entry in mergeRes.uploadCandidates) {
+            runCatching { upsertWatchProgress(entry, profileId) }
+        }
+        if (mergeRes.mergedTombstones != remoteTombs) {
+            runCatching { syncWatchHistoryTombstones(mergeRes.mergedTombstones, profileId) }
+        }
+
+        val remoteWatched = (catalogs?.get("watchedIds") as? JsonArray)?.mapNotNull {
+            it.jsonPrimitive.contentOrNull?.takeIf { s -> s.isNotBlank() }
+        }?.toSet() ?: emptySet()
+        val mergedWatched = (remoteWatched + store.getWatchedIds(profileId)).take(1500).toSet()
+
+        store.saveWatchHistory(mergeRes.merged, profileId)
+        store.saveWatchHistoryTombstones(mergeRes.mergedTombstones, profileId)
+        store.saveWatchedIds(mergedWatched, profileId)
+
+        WatchHistorySyncResult(mergeRes.merged, mergedWatched)
+    }.getOrNull()
+
+    suspend fun upsertWatchProgress(entry: WatchHistoryEntry, profileId: String = store.getActiveProfileId()): Boolean {
+        if (profileId == "default") return false
         val payload = buildJsonObject {
             put("profile_id", profileId)
             put("media_id", entry.mediaId)
-            put("media_type", entry.mediaType)
+            put("media_type", normalizeWatchMediaType(entry.mediaType))
             put("title", entry.title)
             entry.poster?.let { put("poster", it) }
             entry.backdrop?.let { put("backdrop", it) }
-            entry.season?.let { put("season", it) }
-            entry.episode?.let { put("episode", it) }
+            // Always emit explicit JSON null for movies so PostgREST matches UNIQUE NULLS NOT DISTINCT.
+            put("season", entry.season?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("episode", entry.episode?.let { JsonPrimitive(it) } ?: JsonNull)
             entry.episodeTitle?.let { put("episode_title", it) }
             put("position_sec", entry.positionSec)
             put("duration_sec", entry.durationSec)
             put("updated_at", entry.updatedAt.ifBlank { Instant.now().toString() })
         }.toString()
-        authedWrite { cfg ->
+        return authedWrite { cfg ->
             Request.Builder()
                 .url("${cfg.url.trimEnd('/')}/rest/v1/watch_history?on_conflict=profile_id,media_id,season,episode")
                 .header("apikey", cfg.anonKey)
@@ -431,6 +574,39 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 .header("Prefer", "resolution=merge-duplicates,return=minimal")
                 .post(payload.toRequestBody(jsonMedia))
                 .build()
+        }
+    }
+
+    suspend fun syncWatchHistoryTombstones(tombstones: Map<String, String>, profileId: String = store.getActiveProfileId()) {
+        if (profileId == "default") return
+        runCatching {
+            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=catalogs_json")
+            val arr = AppJson.decodeFromString<JsonArray>(body)
+            val existingCatalogs = arr.firstOrNull()?.jsonObject?.get("catalogs_json")?.let { it as? JsonObject }
+            val mergedCatalogs = buildJsonObject {
+                existingCatalogs?.forEach { (k, v) ->
+                    if (k != "watchHistoryTombstones") put(k, v)
+                }
+                put(
+                    "watchHistoryTombstones",
+                    buildJsonObject {
+                        pruneTombstones(tombstones).forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                    },
+                )
+            }
+            val payload = buildJsonObject {
+                put("catalogs_json", mergedCatalogs)
+                put("updated_at", Instant.now().toString())
+            }.toString()
+            authedWrite { cfg ->
+                Request.Builder()
+                    .url("${cfg.url.trimEnd('/')}/rest/v1/profile_settings?profile_id=eq.${enc(profileId)}")
+                    .header("apikey", cfg.anonKey)
+                    .header("Authorization", "Bearer ${cfg.accessToken}")
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
         }
     }
 

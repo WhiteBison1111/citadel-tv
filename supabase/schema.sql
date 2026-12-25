@@ -114,3 +114,17 @@ CREATE POLICY "Users manage own profile settings"
       WHERE p.id = profile_settings.profile_id AND p.user_id = (select auth.uid())
     )
   );
+
+-- Enable Realtime broadcasts for cross-device Continue Watching auto-sync
+ALTER TABLE public.watch_history REPLICA IDENTITY FULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'watch_history'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.watch_history;
+  END IF;
+END $$;

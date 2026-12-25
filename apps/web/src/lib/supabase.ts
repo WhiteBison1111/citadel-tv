@@ -335,11 +335,19 @@ export async function clearAllWatchHistoryFromCloud(profileId: string): Promise<
   if (error) throw new Error(error.message);
 }
 
+function normalizeWatchMediaType(raw: string): WatchHistoryEntry['mediaType'] {
+  const t = (raw ?? '').trim().toLowerCase();
+  if (t === 'series' || t === 'tv') return 'series';
+  if (t === 'sports') return 'sports';
+  if (t === 'channel') return 'channel';
+  return 'movie';
+}
+
 function toWatchHistoryRow(profileId: string, entry: WatchHistoryEntry) {
   return {
     profile_id: profileId,
     media_id: entry.mediaId,
-    media_type: entry.mediaType,
+    media_type: normalizeWatchMediaType(entry.mediaType),
     title: entry.title,
     poster: entry.poster ?? null,
     backdrop: entry.backdrop ?? null,
@@ -653,4 +661,77 @@ export async function pullCloudAccountState(userId: string): Promise<CloudAccoun
   }
 
   return { profiles, settingsByProfileId, watchHistoryByProfileId };
+}
+
+export interface WatchHistorySyncPayload {
+  watchHistoryByProfileId: Record<string, WatchHistoryEntry[]>;
+  watchedIdsByProfileId: Record<string, string[]>;
+  tombstonesByProfileId: Record<string, Record<string, string>>;
+}
+
+export async function pullWatchHistoryForProfiles(
+  profileIds: string[],
+): Promise<WatchHistorySyncPayload> {
+  const validIds = profileIds.filter((id) => isValidUuid(id));
+  if (!supabase || validIds.length === 0) {
+    return {
+      watchHistoryByProfileId: {},
+      watchedIdsByProfileId: {},
+      tombstonesByProfileId: {},
+    };
+  }
+
+  const [{ data: historyRows, error: histErr }, { data: settingsRows, error: setErr }] =
+    await Promise.all([
+      supabase
+        .from('watch_history')
+        .select('*')
+        .in('profile_id', validIds)
+        .order('updated_at', { ascending: false })
+        .limit(300),
+      supabase
+        .from('profile_settings')
+        .select('profile_id, catalogs_json')
+        .in('profile_id', validIds),
+    ]);
+
+  if (histErr) throw new Error(histErr.message);
+  if (setErr) throw new Error(setErr.message);
+
+  const watchHistoryByProfileId: Record<string, WatchHistoryEntry[]> = {};
+  for (const row of historyRows ?? []) {
+    const pid = String(row.profile_id);
+    if (!watchHistoryByProfileId[pid]) watchHistoryByProfileId[pid] = [];
+    watchHistoryByProfileId[pid].push({
+      mediaId: String(row.media_id),
+      mediaType: normalizeWatchMediaType(String(row.media_type)),
+      title: String(row.title),
+      poster: row.poster ? String(row.poster) : undefined,
+      backdrop: row.backdrop ? String(row.backdrop) : undefined,
+      season: typeof row.season === 'number' ? row.season : undefined,
+      episode: typeof row.episode === 'number' ? row.episode : undefined,
+      episodeTitle: row.episode_title ? String(row.episode_title) : undefined,
+      positionSec: Number(row.position_sec || 0),
+      durationSec: Number(row.duration_sec || 0),
+      updatedAt: String(row.updated_at),
+    });
+  }
+
+  const watchedIdsByProfileId: Record<string, string[]> = {};
+  const tombstonesByProfileId: Record<string, Record<string, string>> = {};
+  for (const row of (settingsRows ?? []) as Array<{
+    profile_id: string;
+    catalogs_json?: { watchedIds?: string[]; watchHistoryTombstones?: Record<string, string> } | null;
+  }>) {
+    const pid = String(row.profile_id);
+    const cats = row.catalogs_json;
+    if (Array.isArray(cats?.watchedIds)) {
+      watchedIdsByProfileId[pid] = cats.watchedIds;
+    }
+    if (cats?.watchHistoryTombstones && typeof cats.watchHistoryTombstones === 'object') {
+      tombstonesByProfileId[pid] = cats.watchHistoryTombstones;
+    }
+  }
+
+  return { watchHistoryByProfileId, watchedIdsByProfileId, tombstonesByProfileId };
 }

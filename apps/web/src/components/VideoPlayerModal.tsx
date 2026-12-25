@@ -2325,6 +2325,23 @@ export const VideoPlayerModal: React.FC = () => {
 
   const togglePlayPause = useCallback(() => {
     if (!activePlayback) return;
+    const flushPauseProgress = (posSec: number) => {
+      if (activePlayback.isLive || activePlayback.mediaType === 'wetube' || posSec <= 3) return;
+      const durSec = posRef.current.duration || (videoRef.current?.duration || 0);
+      recordWatchProgress({
+        mediaId: activePlayback.mediaId,
+        mediaType: activePlayback.mediaType,
+        title: activePlayback.title,
+        poster: activePlayback.poster,
+        backdrop: activePlayback.backdrop,
+        season: activePlayback.season,
+        episode: activePlayback.episode,
+        episodeTitle: activePlayback.episodeTitle,
+        positionSec: Math.round(posSec),
+        durationSec: Math.round(durSec),
+        updatedAt: new Date().toISOString(),
+      });
+    };
     if (moviActive) {
       const posSec = posRef.current.currentTime;
       if (isPaused) {
@@ -2334,6 +2351,7 @@ export const VideoPlayerModal: React.FC = () => {
       } else {
         pauseMoviPlayer();
         setIsPaused(true);
+        flushPauseProgress(posSec);
         if (supportsXRay && playback.xrayAutoOnPause) {
           void runXRayAnalysis(posSec);
         }
@@ -2350,6 +2368,7 @@ export const VideoPlayerModal: React.FC = () => {
       } else {
         void mpv?.pause?.();
         setIsPaused(true);
+        flushPauseProgress(posSec);
         if (supportsXRay && playback.xrayAutoOnPause) {
           void runXRayAnalysis(posSec);
         }
@@ -2367,11 +2386,12 @@ export const VideoPlayerModal: React.FC = () => {
     } else {
       void pauseActivePlayer(videoRef.current);
       setIsPaused(true);
+      flushPauseProgress(posSec);
       if (supportsXRay && playback.xrayAutoOnPause) {
         void runXRayAnalysis(posSec);
       }
     }
-  }, [activePlayback, nativeAndroid, embeddedMpv, nativeMpvActive, moviActive, isPaused, supportsXRay, playback.xrayAutoOnPause, runXRayAnalysis, clearXRayState]);
+  }, [activePlayback, nativeAndroid, embeddedMpv, nativeMpvActive, moviActive, isPaused, supportsXRay, playback.xrayAutoOnPause, runXRayAnalysis, clearXRayState, recordWatchProgress]);
 
   const seekBy = useCallback(
     (delta: number) => {

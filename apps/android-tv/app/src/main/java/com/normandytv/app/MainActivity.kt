@@ -69,6 +69,16 @@ class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private var lastBackMs = 0L
 
+    override fun onResume() {
+        super.onResume()
+        vm.onAppForegrounded()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        vm.onAppBackgrounded()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
