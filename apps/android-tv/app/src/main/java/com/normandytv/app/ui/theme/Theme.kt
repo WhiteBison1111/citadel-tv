@@ -1,5 +1,6 @@
 package com.normandytv.app.ui.theme
 
+import android.os.SystemClock
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -32,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -112,6 +114,13 @@ fun TvFocusableCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     var longPressConsumed by remember { mutableStateOf(false) }
+    var lastLongClickMs by remember { mutableLongStateOf(0L) }
+    val fireLongClick: (() -> Unit)? = onLongClick?.let { cb ->
+        {
+            lastLongClickMs = SystemClock.uptimeMillis()
+            cb()
+        }
+    }
     val scale by animateFloatAsState(
         targetValue = if (focused) 1.045f else 1f,
         animationSpec = tween(durationMillis = 120),
@@ -120,7 +129,7 @@ fun TvFocusableCard(
     val shape = RoundedCornerShape(cornerRadius)
     val interaction = remember { MutableInteractionSource() }
 
-    val keyModifier = if (onLongClick != null) {
+    val keyModifier = if (fireLongClick != null) {
         Modifier.onPreviewKeyEvent { evt ->
             val code = evt.nativeKeyEvent.keyCode
             val isOk = code == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
@@ -129,13 +138,13 @@ fun TvFocusableCard(
             when (evt.type) {
                 KeyEventType.KeyDown -> {
                     if (code == AndroidKeyEvent.KEYCODE_MENU || code == AndroidKeyEvent.KEYCODE_INFO) {
-                        onLongClick()
+                        fireLongClick()
                         return@onPreviewKeyEvent true
                     }
                     if (isOk) {
                         if (!longPressConsumed && (evt.nativeKeyEvent.isLongPress || evt.nativeKeyEvent.repeatCount >= 4)) {
                             longPressConsumed = true
-                            onLongClick()
+                            fireLongClick()
                             return@onPreviewKeyEvent true
                         }
                         if (longPressConsumed) return@onPreviewKeyEvent true
@@ -172,8 +181,12 @@ fun TvFocusableCard(
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick,
+                onClick = {
+                    if (SystemClock.uptimeMillis() - lastLongClickMs > 500L) {
+                        onClick()
+                    }
+                },
+                onLongClick = fireLongClick,
             )
             .focusable(interactionSource = interaction),
     ) {

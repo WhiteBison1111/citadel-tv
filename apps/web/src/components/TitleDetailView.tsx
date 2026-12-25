@@ -154,7 +154,10 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
     writer?: string;
     guestStars: TmdbGuestStar[];
     onPlay: () => void;
+    onChooseSources: () => void;
   } | null>(null);
+  const epHoldTimerRef = useRef<number | null>(null);
+  const epHoldTriggeredRef = useRef(false);
   const [episodeSearch, setEpisodeSearch] = useState('');
   const [streamFilter, setStreamFilter] = useState<'all' | 'web_audio' | '4k' | '1080p' | 'cached'>('all');
   const [selectedStreamLang, setSelectedStreamLang] = useState<string>('all');
@@ -1052,6 +1055,26 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                   );
                 };
 
+                const openEpisodeOptions = () => {
+                  setEpisodeCastTarget({
+                    season: epSeasonNum,
+                    episode: epNumVal,
+                    title: video.title,
+                    director: tmdb?.director,
+                    writer: tmdb?.writer,
+                    guestStars: tmdb?.guestStars ?? [],
+                    onPlay: handlePlayEpisode,
+                    onChooseSources: () => void loadEpisodeSources(video),
+                  });
+                };
+
+                const clearEpHold = () => {
+                  if (epHoldTimerRef.current !== null) {
+                    window.clearTimeout(epHoldTimerRef.current);
+                    epHoldTimerRef.current = null;
+                  }
+                };
+
                 return (
                   <div
                     key={`${selectedSeason}-${episodeNumber}`}
@@ -1062,7 +1085,29 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                       <button
                         type="button"
                         data-focusable="true"
-                        onClick={handlePlayEpisode}
+                        onPointerDown={() => {
+                          epHoldTriggeredRef.current = false;
+                          clearEpHold();
+                          epHoldTimerRef.current = window.setTimeout(() => {
+                            epHoldTriggeredRef.current = true;
+                            openEpisodeOptions();
+                          }, 480);
+                        }}
+                        onPointerUp={clearEpHold}
+                        onPointerLeave={clearEpHold}
+                        onPointerCancel={clearEpHold}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          clearEpHold();
+                          openEpisodeOptions();
+                        }}
+                        onClick={() => {
+                          if (epHoldTriggeredRef.current) {
+                            epHoldTriggeredRef.current = false;
+                            return;
+                          }
+                          handlePlayEpisode();
+                        }}
                         className="relative h-full w-full"
                       >
                         {video.thumbnail ? (
@@ -1252,15 +1297,7 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                           data-focusable="true"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setEpisodeCastTarget({
-                              season: epSeasonNum,
-                              episode: epNumVal,
-                              title: video.title,
-                              director: tmdb?.director,
-                              writer: tmdb?.writer,
-                              guestStars: tmdb?.guestStars ?? [],
-                              onPlay: handlePlayEpisode,
-                            });
+                            openEpisodeOptions();
                           }}
                           className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white hover:text-black"
                           title="View episode cast"
@@ -1632,6 +1669,19 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    const choose = episodeCastTarget.onChooseSources;
+                    setEpisodeCastTarget(null);
+                    choose();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white hover:text-black"
+                >
+                  <ListVideo className="h-3.5 w-3.5" />
+                  <span>Choose Source</span>
+                </button>
                 <button
                   type="button"
                   data-focusable="true"

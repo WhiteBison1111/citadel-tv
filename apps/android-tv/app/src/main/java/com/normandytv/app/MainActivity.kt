@@ -214,6 +214,7 @@ class MainActivity : ComponentActivity() {
                             onOpenTitle = { vm.openTitleDetail(it) },
                             onRateTitle = { item, rating -> vm.rateTitle(item, rating) },
                             onToggleEpisodeWatched = { item, imdb, s, e -> vm.toggleEpisodeWatched(item, imdb, s, e) },
+                            onLoadEpisodeStreams = { item, s, e -> vm.loadEpisodeStreams(item, s, e) },
                         )
                     } else {
                         // True side-by-side Row so Left/Right D-pad jumps cleanly between NavRail and the page at ANY scroll depth.

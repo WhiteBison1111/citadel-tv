@@ -107,6 +107,9 @@ data class AppUiState(
     val selectedSeason: Int = 1,
     val seasonEpisodes: List<EpisodeItem> = emptyList(),
     val titleStreams: List<ResolvedStream> = emptyList(),
+    val episodeStreams: List<ResolvedStream> = emptyList(),
+    val episodeStreamsLoading: Boolean = false,
+    val episodeStreamsKey: String? = null,
     val detailsLoading: Boolean = false,
     val selectedActor: ActorProfile? = null,
     val selectedActorCoStars: List<WorkedWithCoStar> = emptyList(),
@@ -1144,6 +1147,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 selectedDetails = null,
                 seasonEpisodes = emptyList(),
                 titleStreams = emptyList(),
+                episodeStreams = emptyList(),
+                episodeStreamsLoading = false,
+                episodeStreamsKey = null,
                 selectedSeason = 1,
                 detailsLoading = true,
             )
@@ -1168,6 +1174,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val eps = runCatching { workerApi.fetchSeasonEpisodes(seriesId, season) }.getOrDefault(emptyList())
             _state.update { it.copy(seasonEpisodes = eps) }
+        }
+    }
+
+    fun loadEpisodeStreams(item: MediaItem, season: Int, episode: Int) {
+        val epKey = "${item.id}:$season:$episode"
+        _state.update {
+            it.copy(
+                episodeStreamsKey = epKey,
+                episodeStreamsLoading = true,
+                episodeStreams = emptyList(),
+            )
+        }
+        viewModelScope.launch {
+            val baseImdb = _state.value.selectedDetails?.imdbId?.takeIf { it.isNotBlank() }
+                ?: item.imdbId?.takeIf { it.isNotBlank() }
+                ?: item.id
+            var streams = runCatching {
+                workerApi.fetchStreamsForTitle(_state.value.addons, item.type, "$baseImdb:$season:$episode")
+            }.getOrDefault(emptyList())
+            if (streams.isEmpty() && baseImdb != item.id) {
+                streams = runCatching {
+                    workerApi.fetchStreamsForTitle(_state.value.addons, item.type, "${item.id}:$season:$episode")
+                }.getOrDefault(emptyList())
+            }
+            val externalOnlyRe = Regex("clearkey|nebula player|plays only in", RegexOption.IGNORE_CASE)
+            val playable = streams.filterNot {
+                externalOnlyRe.containsMatchIn("${it.rawTitle} ${it.cleanTitle} ${it.subtitle.orEmpty()}")
+            }
+            _state.update { cur ->
+                if (cur.episodeStreamsKey != epKey) cur
+                else cur.copy(episodeStreams = playable, episodeStreamsLoading = false)
+            }
         }
     }
 
