@@ -211,6 +211,7 @@ data class EpisodeItem(
     val thumbnail: String? = null,
     val airDate: String? = null,
     val runtime: Int? = null,
+    val voteAverage: Double? = null,
     val director: String? = null,
     val writer: String? = null,
     val guestStars: List<CastMember> = emptyList(),

@@ -1,4 +1,4 @@
-﻿package com.normandytv.app.ui.screens
+package com.normandytv.app.ui.screens
 
 import android.os.SystemClock
 import android.view.KeyEvent as AndroidKeyEvent
@@ -227,7 +227,7 @@ fun TitleDetailScreen(
                                     val yr = (details?.releaseDate ?: item.releaseInfo)?.take(4)
                                     if (!yr.isNullOrBlank()) Text(yr, color = CitadelColors.TextSecondary, fontSize = 12.sp)
                                     details?.voteAverage?.takeIf { it > 0 }?.let {
-                                        Text("â˜… ${"%.1f".format(it)}", color = Color(0xFFF5C518), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("★ ${"%.1f".format(it)}", color = Color(0xFFF5C518), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                     details?.certification?.takeIf { it.isNotBlank() }?.let {
                                         Text(it, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -485,7 +485,7 @@ fun TitleDetailScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "$epTag Â· ${targetEp.name}",
+                                "$epTag · ${targetEp.name}",
                                 color = Color.White,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Black,
@@ -495,7 +495,7 @@ fun TitleDetailScreen(
                             val crewLine = listOfNotNull(
                                 targetEp.director?.let { "Dir: $it" },
                                 targetEp.writer?.let { "Writer: $it" },
-                            ).joinToString(" Â· ")
+                            ).joinToString(" · ")
                             if (crewLine.isNotBlank()) {
                                 Text(crewLine, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -588,7 +588,7 @@ fun TitleDetailScreen(
                                                         stream.badges.audio,
                                                         stream.addonName,
                                                         stream.cleanTitle,
-                                                    ).joinToString(" Â· ").ifBlank { stream.rawTitle },
+                                                    ).joinToString(" · ").ifBlank { stream.rawTitle },
                                                     accentColor = accentColor,
                                                     compact = true,
                                                     modifier = Modifier.fillMaxWidth(),
@@ -648,7 +648,8 @@ fun TitleDetailScreen(
                             }
                         }
 
-                        if (cast.isNotEmpty()) {
+                        val seriesCast = details?.cast.orEmpty()
+                        if (seriesCast.isNotEmpty()) {
                             item(key = "ep_series_cast") {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("Series Regulars & Recurring Cast", color = CitadelColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -656,7 +657,7 @@ fun TitleDetailScreen(
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        items(cast.take(24), key = { "sc-${it.id}" }) { member ->
+                                        items(seriesCast.take(24), key = { "sc-${it.id}" }) { member ->
                                             TvFocusableCard(
                                                 accentColor = accentColor,
                                                 modifier = Modifier.width(114.dp),
@@ -722,7 +723,7 @@ fun TitleDetailScreen(
                         items(state.titleStreams) { stream ->
                             TvPillButton(
                                 label = listOfNotNull(stream.badges.resolution, stream.badges.hdr, stream.addonName, stream.cleanTitle)
-                                    .joinToString(" Â· ")
+                                    .joinToString(" · ")
                                     .ifBlank { stream.rawTitle },
                                 accentColor = accentColor,
                                 modifier = Modifier.fillMaxWidth(),
@@ -785,6 +786,23 @@ private fun EpisodeCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text("E${ep.episode}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                ep.voteAverage?.takeIf { it > 0.0 }?.let { rating ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 6.dp, bottom = if (!isWatched && progress > 0.02f) 8.dp else 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xCC000000))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            "★ ${"%.1f".format(rating)}",
+                            color = Color(0xFFF5C518),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
                 if (isWatched) {
                     Box(

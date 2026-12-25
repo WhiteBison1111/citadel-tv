@@ -402,6 +402,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                 thumbnail = o["stillPath"].str() ?: o["thumbnail"].str(),
                 airDate = o["airDate"].str(),
                 runtime = o["runtimeMin"].intVal() ?: o["runtime"].intVal(),
+                voteAverage = o["voteAverage"].doubleVal(),
                 director = o["director"].str(),
                 writer = o["writer"].str(),
                 guestStars = guests,

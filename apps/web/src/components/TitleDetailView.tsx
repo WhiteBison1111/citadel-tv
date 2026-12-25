@@ -1140,6 +1140,12 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                         <span className="absolute left-2 top-2 rounded-md bg-black/75 px-2 py-0.5 text-[10px] font-bold text-white">
                           E{String(episodeNumber).padStart(2, '0')}
                         </span>
+                        {tmdb?.voteAverage && tmdb.voteAverage > 0 ? (
+                          <span className="absolute bottom-2 left-2 inline-flex items-center gap-0.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 backdrop-blur-sm">
+                            <Star className="h-2.5 w-2.5 fill-current" />
+                            {tmdb.voteAverage.toFixed(1)}
+                          </span>
+                        ) : null}
                         <span className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full accent-bg opacity-95 shadow transition group-hover:scale-110">
                           <Play className="h-3.5 w-3.5 fill-current" />
                         </span>
