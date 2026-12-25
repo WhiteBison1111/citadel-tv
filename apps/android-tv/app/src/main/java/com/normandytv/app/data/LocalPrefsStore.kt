@@ -28,8 +28,11 @@ class LocalPrefsStore(context: Context) {
 
     private fun pKey(base: String, profileId: String = getActiveProfileId()): String = "p_${profileId}__$base"
 
+    private fun primaryAdultProfileId(profiles: List<UserProfile> = getProfiles()): String =
+        profiles.firstOrNull { !it.isKids }?.id ?: profiles.firstOrNull()?.id ?: "default"
+
     private fun isPrimaryProfile(profileId: String): Boolean =
-        profileId == "default" || profileId == getProfiles().firstOrNull()?.id
+        profileId == "default" || profileId == primaryAdultProfileId()
 
     private inline fun <reified T> decodeProfile(base: String, profileId: String = getActiveProfileId()): T? {
         val scoped = decode<T>(pKey(base, profileId))
@@ -39,6 +42,84 @@ class LocalPrefsStore(context: Context) {
 
     private inline fun <reified T> encodeProfile(base: String, value: T, profileId: String = getActiveProfileId()) {
         encode(pKey(base, profileId), value)
+    }
+
+    fun getAppearanceUpdatedAt(profileId: String = getActiveProfileId()): Long =
+        prefs.getLong(pKey("appearance_ts", profileId), 0L)
+
+    fun saveAppearanceUpdatedAt(tsMs: Long, profileId: String = getActiveProfileId()) {
+        prefs.edit().putLong(pKey("appearance_ts", profileId), tsMs).apply()
+    }
+
+    /**
+     * One-time recovery of pre-v2.1.62 unscoped TV preferences & watch history into the primary
+     * adult profile so updating across v2.1.62 never loses theme color, card size, or watch history.
+     * Legacy keys are left intact (read-only) as a safety net.
+     */
+    fun recoverLegacyProfileDataIfNeeded(profiles: List<UserProfile> = getProfiles()): Boolean {
+        if (prefs.getBoolean("legacy_profile_recovery_v1", false)) return false
+        val primaryId = primaryAdultProfileId(profiles)
+        var recovered = false
+
+        val legacyApp = decode<AppearancePrefs>("appearance")
+        if (legacyApp != null) {
+            val upgraded = if (legacyApp.audioBoostDb == 6) legacyApp.copy(audioBoostDb = 10) else legacyApp
+            saveAppearance(upgraded, primaryId)
+            saveAppearanceUpdatedAt(System.currentTimeMillis(), primaryId)
+            recovered = true
+        }
+
+        val legacyHistory = decode<List<WatchHistoryEntry>>("watch_history")
+        if (!legacyHistory.isNullOrEmpty()) {
+            val current = getWatchHistory(primaryId)
+            val merged = dedupeWatchHistory(legacyHistory + current).first
+            saveWatchHistory(merged, primaryId)
+            recovered = true
+        }
+
+        val legacyWatchlist = decode<List<MediaItem>>("watchlist")
+        if (!legacyWatchlist.isNullOrEmpty()) {
+            val merged = (legacyWatchlist + getWatchlist(primaryId)).distinctBy { it.id }
+            saveWatchlist(merged, primaryId)
+            recovered = true
+        }
+
+        val legacyWatched = decode<List<String>>("watched_ids")
+        if (!legacyWatched.isNullOrEmpty()) {
+            val merged = (legacyWatched.toSet() + getWatchedIds(primaryId)).take(1500).toSet()
+            saveWatchedIds(merged, primaryId)
+            recovered = true
+        }
+
+        val legacyTaste = decode<ProfileTasteState>("taste_profile")
+        if (legacyTaste != null) {
+            val currentTaste = getTasteProfile(primaryId)
+            if (currentTaste.seedFavorites.isEmpty() && currentTaste.ratings.isEmpty()) {
+                saveTasteProfile(legacyTaste, primaryId)
+                recovered = true
+            }
+        }
+
+        val legacyAddons = decode<List<InstalledAddon>>("addons")
+        if (!legacyAddons.isNullOrEmpty() && decode<List<InstalledAddon>>(pKey("addons", primaryId)).isNullOrEmpty()) {
+            saveAddons(legacyAddons, primaryId)
+            recovered = true
+        }
+
+        val legacyPlaylists = decode<List<M3UPlaylistConfig>>("playlists")
+        if (!legacyPlaylists.isNullOrEmpty() && decode<List<M3UPlaylistConfig>>(pKey("playlists", primaryId)).isNullOrEmpty()) {
+            savePlaylists(legacyPlaylists, primaryId)
+            recovered = true
+        }
+
+        val legacyFavChannels = prefs.getStringSet("fav_channels", null)
+        if (!legacyFavChannels.isNullOrEmpty() && !prefs.contains(pKey("fav_channels", primaryId))) {
+            saveFavoriteChannels(legacyFavChannels.toSet(), primaryId)
+            recovered = true
+        }
+
+        prefs.edit().putBoolean("legacy_profile_recovery_v1", true).apply()
+        return recovered
     }
 
     fun getAppearance(profileId: String = getActiveProfileId()): AppearancePrefs {

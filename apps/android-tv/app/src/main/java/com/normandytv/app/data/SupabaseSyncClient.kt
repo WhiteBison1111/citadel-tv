@@ -178,6 +178,22 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         body
     }
 
+    private suspend fun authedWrite(buildRequest: (SupabaseConfig) -> Request): Boolean = withContext(Dispatchers.IO) {
+        var cfg = ensureUserId(store.getSupabase())
+        if (!cfg.isSignedIn) return@withContext false
+        val code = runCatching {
+            client.newCall(buildRequest(cfg)).execute().use { it.code }
+        }.getOrDefault(0)
+        if (code == 401) {
+            cfg = refreshSession() ?: return@withContext false
+            val retryCode = runCatching {
+                client.newCall(buildRequest(cfg)).execute().use { it.code }
+            }.getOrDefault(0)
+            return@withContext retryCode in 200..299
+        }
+        code in 200..299
+    }
+
     suspend fun pullAccountSnapshot(): CloudSnapshot? = runCatching {
         val cfg = ensureUserId(store.getSupabase())
         if (!cfg.isSignedIn) return@runCatching null
@@ -201,11 +217,15 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             )
         }
 
+        store.saveProfiles(profiles)
+        // Recover any pre-v2.1.62 unscoped TV settings / watch history into the primary adult profile
+        // BEFORE comparing timestamps or merging with the cloud snapshot.
+        store.recoverLegacyProfileDataIfNeeded(profiles)
+
         val activeId = store.getActiveProfileId().let { saved ->
             if (profiles.any { it.id == saved }) saved else profiles.first().id
         }
         store.saveActiveProfileId(activeId)
-        store.saveProfiles(profiles)
 
         val settingsBody = restGet("profile_settings?profile_id=eq.${enc(activeId)}")
         val settingsArr = AppJson.decodeFromString<JsonArray>(settingsBody)
@@ -278,7 +298,15 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         val curApp = store.getAppearance(activeId)
         val appearanceObj = settingsRow?.appearance
         val playbackObj = settingsRow?.playback
-        val appearancePatch = if (appearanceObj != null || playbackObj != null) {
+        val remoteTsMs = settingsRow?.updatedAt?.let {
+            runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
+        } ?: 0L
+        val localTsMs = store.getAppearanceUpdatedAt(activeId)
+        val appearancePatch: AppearancePrefs? = if (localTsMs > 0L && (remoteTsMs == 0L || localTsMs >= remoteTsMs)) {
+            // Local TV appearance/sizing/theme is newer (or just recovered from legacy prefs) — preserve it & push UP!
+            runCatching { syncAppearance(curApp, activeId) }
+            curApp
+        } else if (appearanceObj != null || playbackObj != null) {
             curApp.copy(
                 accentTheme = appearanceObj?.get("accentTheme")?.jsonPrimitive?.contentOrNull ?: curApp.accentTheme,
                 cardScale = appearanceObj?.get("cardScale")?.jsonPrimitive?.contentOrNull ?: curApp.cardScale,
@@ -300,7 +328,10 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 audioBoostDb = playbackObj?.get("audioBoostDb")?.jsonPrimitive?.intOrNull ?: curApp.audioBoostDb,
                 onlyShowPreferredAudio = playbackObj?.get("onlyShowPreferredAudioLanguages")?.jsonPrimitive?.booleanOrNull ?: curApp.onlyShowPreferredAudio,
                 includeOriginalAudio = playbackObj?.get("includeOriginalAudio")?.jsonPrimitive?.booleanOrNull ?: curApp.includeOriginalAudio,
-            ).also { store.saveAppearance(it, activeId) }
+            ).also {
+                store.saveAppearance(it, activeId)
+                if (remoteTsMs > 0L) store.saveAppearanceUpdatedAt(remoteTsMs, activeId)
+            }
         } else null
 
         if (settingsRow != null && settingsRow.addons.isNotEmpty()) {
@@ -309,14 +340,27 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         if (settingsRow != null && settingsRow.playlists.isNotEmpty()) {
             store.savePlaylists(settingsRow.playlists, activeId)
         }
-        store.saveWatchlist(watchlist, activeId)
-        val (dedupedHistory, supersededRemote) = dedupeWatchHistory(history)
-        if (supersededRemote.isNotEmpty()) {
-            for (old in supersededRemote) {
-                runCatching { deleteWatchProgress(old.mediaId, old.season, old.episode) }
+        val mergedWatchlist = (watchlist + store.getWatchlist(activeId)).distinctBy { it.id }
+        store.saveWatchlist(mergedWatchlist, activeId)
+
+        // Merge cloud history with strictly profile-scoped local history so TV-local watches survive & sync UP,
+        // while keeping Kids/secondary profiles completely isolated.
+        val (dedupedRemote, supersededRemote) = dedupeWatchHistory(history)
+        val localForActive = store.getWatchHistory(activeId)
+        val (mergedHistory, supersededLocal) = dedupeWatchHistory(dedupedRemote + localForActive)
+        val remoteKeySet = dedupedRemote.map { "${it.mediaId}:${it.season ?: 0}:${it.episode ?: 0}" }.toSet()
+        for (old in (supersededRemote + supersededLocal).distinctBy { "${it.mediaId}:${it.season ?: 0}:${it.episode ?: 0}" }) {
+            if ("${old.mediaId}:${old.season ?: 0}:${old.episode ?: 0}" in remoteKeySet || supersededRemote.contains(old)) {
+                runCatching { deleteWatchProgress(old.mediaId, old.season, old.episode, activeId) }
             }
         }
-        store.saveWatchHistory(dedupedHistory, activeId)
+        for (entry in mergedHistory) {
+            val k = "${entry.mediaId}:${entry.season ?: 0}:${entry.episode ?: 0}"
+            if (k !in remoteKeySet) {
+                runCatching { upsertWatchProgress(entry, activeId) }
+            }
+        }
+        store.saveWatchHistory(mergedHistory, activeId)
         if (favSports.isNotEmpty()) store.saveFavoriteSports(favSports, activeId)
         if (favLeagues.isNotEmpty()) store.saveFavoriteLeagues(favLeagues, activeId)
         if (catalogs != null) {
@@ -327,9 +371,9 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         CloudSnapshot(
             profiles = profiles,
             activeSettings = settingsRow,
-            watchHistory = dedupedHistory,
+            watchHistory = mergedHistory,
             syncedByokKeys = syncedKeys,
-            watchlist = watchlist,
+            watchlist = mergedWatchlist,
             favoriteSports = favSports,
             favoriteLeagues = favLeagues,
             favoriteChannels = favChannels,
@@ -340,10 +384,8 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         )
     }.getOrNull()
 
-    suspend fun upsertWatchProgress(entry: WatchHistoryEntry) = withContext(Dispatchers.IO) {
-        val cfg = ensureUserId(store.getSupabase())
-        val profileId = store.getActiveProfileId()
-        if (!cfg.isSignedIn || profileId == "default") return@withContext
+    suspend fun upsertWatchProgress(entry: WatchHistoryEntry, profileId: String = store.getActiveProfileId()) {
+        if (profileId == "default") return
         val payload = buildJsonObject {
             put("profile_id", profileId)
             put("media_id", entry.mediaId)
@@ -356,41 +398,88 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             entry.episodeTitle?.let { put("episode_title", it) }
             put("position_sec", entry.positionSec)
             put("duration_sec", entry.durationSec)
-            put("updated_at", Instant.now().toString())
+            put("updated_at", entry.updatedAt.ifBlank { Instant.now().toString() })
         }.toString()
-        val req = Request.Builder()
-            .url("${cfg.url.trimEnd('/')}/rest/v1/watch_history?on_conflict=profile_id,media_id,season,episode")
-            .header("apikey", cfg.anonKey)
-            .header("Authorization", "Bearer ${cfg.accessToken}")
-            .header("Prefer", "resolution=merge-duplicates,return=minimal")
-            .post(payload.toRequestBody(jsonMedia))
-            .build()
-        runCatching { client.newCall(req).execute().close() }
+        authedWrite { cfg ->
+            Request.Builder()
+                .url("${cfg.url.trimEnd('/')}/rest/v1/watch_history?on_conflict=profile_id,media_id,season,episode")
+                .header("apikey", cfg.anonKey)
+                .header("Authorization", "Bearer ${cfg.accessToken}")
+                .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
     }
 
-    suspend fun deleteWatchProgress(mediaId: String, season: Int?, episode: Int?) = withContext(Dispatchers.IO) {
-        val cfg = ensureUserId(store.getSupabase())
-        val profileId = store.getActiveProfileId()
-        if (!cfg.isSignedIn || profileId == "default") return@withContext
+    suspend fun deleteWatchProgress(mediaId: String, season: Int?, episode: Int?, profileId: String = store.getActiveProfileId()) {
+        if (profileId == "default") return
         val query = buildString {
             append("watch_history?profile_id=eq.").append(enc(profileId))
             append("&media_id=eq.").append(enc(mediaId))
             if (season != null) append("&season=eq.").append(season) else append("&season=is.null")
             if (episode != null) append("&episode=eq.").append(episode) else append("&episode=is.null")
         }
-        val req = Request.Builder()
-            .url("${cfg.url.trimEnd('/')}/rest/v1/$query")
-            .header("apikey", cfg.anonKey)
-            .header("Authorization", "Bearer ${cfg.accessToken}")
-            .delete()
-            .build()
-        runCatching { client.newCall(req).execute().close() }
+        authedWrite { cfg ->
+            Request.Builder()
+                .url("${cfg.url.trimEnd('/')}/rest/v1/$query")
+                .header("apikey", cfg.anonKey)
+                .header("Authorization", "Bearer ${cfg.accessToken}")
+                .delete()
+                .build()
+        }
     }
 
-    suspend fun syncWatchedIds(watchedIds: Set<String>) = withContext(Dispatchers.IO) {
-        val cfg = ensureUserId(store.getSupabase())
-        val profileId = store.getActiveProfileId()
-        if (!cfg.isSignedIn || profileId == "default") return@withContext
+    suspend fun syncAppearance(appearance: AppearancePrefs, profileId: String = store.getActiveProfileId()) {
+        if (profileId == "default") return
+        runCatching {
+            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=appearance_json,playback_json")
+            val arr = AppJson.decodeFromString<JsonArray>(body)
+            val rowObj = arr.firstOrNull()?.jsonObject
+            val existingApp = rowObj?.get("appearance_json") as? JsonObject
+            val existingPlay = rowObj?.get("playback_json") as? JsonObject
+            val mergedApp = buildJsonObject {
+                existingApp?.forEach { (k, v) -> put(k, v) }
+                put("accentTheme", appearance.accentTheme)
+                put("cardScale", appearance.cardScale)
+                put("heroCycleSec", appearance.heroCycleSec)
+                put("showSportsTab", appearance.showSportsTab)
+                put("showWetubeTab", appearance.showWetubeTab)
+                put("showClock", appearance.showClock)
+                put("kidsModeOverride", appearance.kidsModeOverride)
+                put("wetubeKidsMode", appearance.wetubeKidsMode)
+                put("blurUnwatchedEpisodes", appearance.blurUnwatchedEpisodes)
+                put("hideUnwatchedDescriptions", appearance.hideUnwatchedDescriptions)
+            }
+            val mergedPlay = buildJsonObject {
+                existingPlay?.forEach { (k, v) -> put(k, v) }
+                put("audioBoostDb", appearance.audioBoostDb)
+                put("autoPlayNextEpisode", appearance.autoPlayNextEpisode)
+                put("autoPlayCountdownSec", appearance.autoPlayCountdownSec)
+                put("wetubeSponsorBlock", appearance.wetubeSponsorBlock)
+                put("onlyShowPreferredAudioLanguages", appearance.onlyShowPreferredAudio)
+                put("includeOriginalAudio", appearance.includeOriginalAudio)
+                put("blurUnwatchedEpisodes", appearance.blurUnwatchedEpisodes)
+                put("hideUnwatchedDescriptions", appearance.hideUnwatchedDescriptions)
+            }
+            val payload = buildJsonObject {
+                put("appearance_json", mergedApp)
+                put("playback_json", mergedPlay)
+                put("updated_at", Instant.now().toString())
+            }.toString()
+            authedWrite { cfg ->
+                Request.Builder()
+                    .url("${cfg.url.trimEnd('/')}/rest/v1/profile_settings?profile_id=eq.${enc(profileId)}")
+                    .header("apikey", cfg.anonKey)
+                    .header("Authorization", "Bearer ${cfg.accessToken}")
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
+        }
+    }
+
+    suspend fun syncWatchedIds(watchedIds: Set<String>, profileId: String = store.getActiveProfileId()) {
+        if (profileId == "default") return
         runCatching {
             val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=catalogs_json")
             val arr = AppJson.decodeFromString<JsonArray>(body)
@@ -410,27 +499,27 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 put("catalogs_json", mergedCatalogs)
                 put("updated_at", Instant.now().toString())
             }.toString()
-            val req = Request.Builder()
-                .url("${cfg.url.trimEnd('/')}/rest/v1/profile_settings?profile_id=eq.${enc(profileId)}")
-                .header("apikey", cfg.anonKey)
-                .header("Authorization", "Bearer ${cfg.accessToken}")
-                .header("Prefer", "return=minimal")
-                .patch(payload.toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().close()
+            authedWrite { cfg ->
+                Request.Builder()
+                    .url("${cfg.url.trimEnd('/')}/rest/v1/profile_settings?profile_id=eq.${enc(profileId)}")
+                    .header("apikey", cfg.anonKey)
+                    .header("Authorization", "Bearer ${cfg.accessToken}")
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
         }
     }
 
-    suspend fun clearAllWatchHistory() = withContext(Dispatchers.IO) {
-        val cfg = ensureUserId(store.getSupabase())
-        val profileId = store.getActiveProfileId()
-        if (!cfg.isSignedIn || profileId == "default") return@withContext
-        val req = Request.Builder()
-            .url("${cfg.url.trimEnd('/')}/rest/v1/watch_history?profile_id=eq.${enc(profileId)}")
-            .header("apikey", cfg.anonKey)
-            .header("Authorization", "Bearer ${cfg.accessToken}")
-            .delete()
-            .build()
-        runCatching { client.newCall(req).execute().close() }
+    suspend fun clearAllWatchHistory(profileId: String = store.getActiveProfileId()) {
+        if (profileId == "default") return
+        authedWrite { cfg ->
+            Request.Builder()
+                .url("${cfg.url.trimEnd('/')}/rest/v1/watch_history?profile_id=eq.${enc(profileId)}")
+                .header("apikey", cfg.anonKey)
+                .header("Authorization", "Bearer ${cfg.accessToken}")
+                .delete()
+                .build()
+        }
     }
 }

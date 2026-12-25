@@ -707,6 +707,7 @@ data class CloudProfileSettingsRow(
     @SerialName("appearance_json") val appearance: JsonObject? = null,
     @SerialName("playback_json") val playback: JsonObject? = null,
     @SerialName("catalogs_json") val catalogs: JsonObject? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
 )
 
 @Serializable

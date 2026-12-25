@@ -183,6 +183,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     init {
+        val recovered = store.recoverLegacyProfileDataIfNeeded(store.getProfiles())
+        if (recovered) {
+            val pid = _state.value.activeProfileId
+            _state.update {
+                it.copy(
+                    appearance = store.getAppearance(pid),
+                    addons = store.getAddons(pid),
+                    playlists = store.getPlaylists(pid),
+                    watchlist = store.getWatchlist(pid),
+                    watchedIds = store.getWatchedIds(pid),
+                    watchHistory = dedupeWatchHistory(store.getWatchHistory(pid)).first,
+                    favoriteChannels = store.getFavoriteChannels(pid),
+                    tasteProfile = store.getTasteProfile(pid),
+                )
+            }
+        }
         loadCachedHome()
         viewModelScope.launch {
             val supa = supabaseSync.ensureUserId(_state.value.supabase)
@@ -263,7 +279,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun updateAppearance(transform: (AppearancePrefs) -> AppearancePrefs) {
         val prev = _state.value.appearance
         val next = transform(prev)
-        store.saveAppearance(next)
+        val pid = _state.value.activeProfileId
+        store.saveAppearance(next, pid)
+        store.saveAppearanceUpdatedAt(System.currentTimeMillis(), pid)
+        if (_state.value.supabase.isSignedIn) {
+            viewModelScope.launch { supabaseSync.syncAppearance(next, pid) }
+        }
         val kidsToggled = prev.kidsModeOverride != next.kidsModeOverride
         _state.update {
             if (kidsToggled) {
