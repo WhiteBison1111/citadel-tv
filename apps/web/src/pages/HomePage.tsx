@@ -206,6 +206,37 @@ export const HomePage: React.FC = () => {
   const [forYouTasteSummary, setForYouTasteSummary] = useState<string | undefined>(undefined);
   const [forYouRefreshNonce, setForYouRefreshNonce] = useState(0);
   const forYouForceNextRef = useRef(false);
+  const lastHomeScrollYRef = useRef<number>(0);
+  const prevSelectedTitleRef = useRef<StremioMeta | null>(null);
+
+  // Remember Home scroll position while browsing so returning from a title detail page lands right back where you were.
+  useEffect(() => {
+    if (selectedTitle) return;
+    const onScroll = () => {
+      lastHomeScrollYRef.current = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [selectedTitle]);
+
+  useEffect(() => {
+    const prev = prevSelectedTitleRef.current;
+    prevSelectedTitleRef.current = selectedTitle;
+    if (!prev && selectedTitle) {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    } else if (prev && !selectedTitle) {
+      const savedY = lastHomeScrollYRef.current;
+      if (savedY > 0) {
+        const raf1 = window.requestAnimationFrame(() => {
+          const raf2 = window.requestAnimationFrame(() => {
+            window.scrollTo({ top: savedY, behavior: 'instant' as ScrollBehavior });
+          });
+          return () => window.cancelAnimationFrame(raf2);
+        });
+        return () => window.cancelAnimationFrame(raf1);
+      }
+    }
+  }, [selectedTitle]);
 
   // Continue Watching hold/action menu & bulk clear state
   const [cwMenuItem, setCwMenuItem] = useState<WatchHistoryEntry | null>(null);

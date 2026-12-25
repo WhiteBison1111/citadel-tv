@@ -292,11 +292,12 @@ fun TvPosterCard(
     item: MediaItem,
     width: Dp,
     accentColor: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     TvFocusableCard(
         accentColor = accentColor,
-        modifier = Modifier.width(width),
+        modifier = modifier.width(width),
         onClick = onClick,
     ) {
         Column {

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -124,6 +125,11 @@ fun HomeScreen(
     onDismissForYouShelf: (String) -> Unit,
     onRestoreForYouShelves: () -> Unit,
     onToggleKidsMode: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    shelfStates: MutableMap<String, LazyListState> = remember { mutableMapOf() },
+    restoreFocusKey: String? = null,
+    onCardOpened: (String) -> Unit = {},
+    onFocusRestored: () -> Unit = {},
 ) {
     val posterWidth = remember(state.appearance.cardScale) {
         when (state.appearance.cardScale) {
@@ -160,8 +166,19 @@ fun HomeScreen(
     val studioShelves = remember(visibleShelves) {
         visibleShelves.filter { it.categoryKind == "studio" || it.key.startsWith("studio-") }
     }
-    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val restoreRequester = remember { FocusRequester() }
+    LaunchedEffect(restoreFocusKey) {
+        if (restoreFocusKey != null) {
+            delay(60L)
+            runCatching { restoreRequester.requestFocus() }
+            onFocusRestored()
+        }
+    }
+    fun shelfListState(key: String): LazyListState = shelfStates.getOrPut(key) { LazyListState() }
+    fun cardFocusModifier(key: String): Modifier =
+        if (key == restoreFocusKey) Modifier.focusRequester(restoreRequester) else Modifier
+
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -215,7 +232,9 @@ fun HomeScreen(
                         watchlistIds = remember(state.watchlist) { state.watchlist.map { it.id }.toSet() },
                         heroCycleSec = state.appearance.heroCycleSec,
                         accentColor = accentColor,
-                        onHeroFocused = { scope.launch { listState.animateScrollToItem(0) } },
+                        onHeroFocused = {
+                            if (restoreFocusKey == null) scope.launch { listState.animateScrollToItem(0) }
+                        },
                         onOpenDetail = onOpenDetail,
                         onPlay = onPlay,
                         onToggleWatchlist = onToggleWatchlist,
@@ -238,6 +257,7 @@ fun HomeScreen(
                             )
                         }
                         LazyRow(
+                            state = shelfListState("continue_watching"),
                             contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -245,14 +265,21 @@ fun HomeScreen(
                                 state.watchHistory,
                                 key = { "${it.mediaId}-${it.season ?: 0}-${it.episode ?: 0}" },
                             ) { entry ->
+                                val cardKey = "cw:${entry.mediaId}:${entry.season ?: 0}:${entry.episode ?: 0}"
                                 val pct = if (entry.durationSec > 0) {
                                     (entry.positionSec.toFloat() / entry.durationSec.toFloat()).coerceIn(0f, 1f)
                                 } else 0.15f
                                 TvFocusableCard(
                                     accentColor = accentColor,
-                                    modifier = Modifier.width(cwWidth),
-                                    onClick = { onOpenCwMenu(entry) },
-                                    onLongClick = { onOpenCwMenu(entry) },
+                                    modifier = cardFocusModifier(cardKey).width(cwWidth),
+                                    onClick = {
+                                        onCardOpened(cardKey)
+                                        onOpenCwMenu(entry)
+                                    },
+                                    onLongClick = {
+                                        onCardOpened(cardKey)
+                                        onOpenCwMenu(entry)
+                                    },
                                 ) {
                                     Column {
                                         Box(
@@ -378,11 +405,16 @@ fun HomeScreen(
                             modifier = Modifier.padding(start = 24.dp, end = 28.dp),
                         ) {
                             rowItems.forEach { item ->
+                                val cardKey = "disc:${state.activeGenre}:${item.id}"
                                 TvPosterCard(
                                     item = item,
                                     width = posterWidth,
                                     accentColor = accentColor,
-                                    onClick = { onOpenDetail(item) },
+                                    modifier = cardFocusModifier(cardKey),
+                                    onClick = {
+                                        onCardOpened(cardKey)
+                                        onOpenDetail(item)
+                                    },
                                 )
                             }
                         }
@@ -535,15 +567,21 @@ fun HomeScreen(
                                     }
                                 }
                                 LazyRow(
+                                    state = shelfListState("fy-${shelf.id}"),
                                     contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     items(shelf.items, key = { "fy-${shelf.id}-${it.id}" }) { item ->
+                                        val cardKey = "fy:${shelf.id}:${item.id}"
                                         TvPosterCard(
                                             item = item,
                                             width = posterWidth,
                                             accentColor = if (isAi) Color(0xFFA78BFA) else accentColor,
-                                            onClick = { onOpenDetail(item) },
+                                            modifier = cardFocusModifier(cardKey),
+                                            onClick = {
+                                                onCardOpened(cardKey)
+                                                onOpenDetail(item)
+                                            },
                                         )
                                     }
                                 }
@@ -587,15 +625,21 @@ fun HomeScreen(
                             )
                         }
                         LazyRow(
+                            state = shelfListState(shelf.key),
                             contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(shelf.items, key = { "${shelf.key}-${it.id}" }) { item ->
+                                val cardKey = "shelf:${shelf.key}:${item.id}"
                                 TvPosterCard(
                                     item = item,
                                     width = posterWidth,
                                     accentColor = accentColor,
-                                    onClick = { onOpenDetail(item) },
+                                    modifier = cardFocusModifier(cardKey),
+                                    onClick = {
+                                        onCardOpened(cardKey)
+                                        onOpenDetail(item)
+                                    },
                                 )
                             }
                         }
@@ -630,6 +674,10 @@ fun HomeScreen(
                                 kindBadge = "Streaming Catalog",
                                 posterWidth = posterWidth,
                                 fallbackAccent = accentColor,
+                                shelfState = shelfListState("expanded-${shelf.key}"),
+                                restoreFocusKey = restoreFocusKey,
+                                restoreRequester = restoreRequester,
+                                onCardOpened = onCardOpened,
                                 onCollapse = { onToggleBoxOpen(shelf.key) },
                                 onOpenDetail = onOpenDetail,
                             )
@@ -665,6 +713,10 @@ fun HomeScreen(
                                 kindBadge = "Studio Catalog",
                                 posterWidth = posterWidth,
                                 fallbackAccent = accentColor,
+                                shelfState = shelfListState("expanded-${shelf.key}"),
+                                restoreFocusKey = restoreFocusKey,
+                                restoreRequester = restoreRequester,
+                                onCardOpened = onCardOpened,
                                 onCollapse = { onToggleBoxOpen(shelf.key) },
                                 onOpenDetail = onOpenDetail,
                             )
@@ -1030,6 +1082,10 @@ private fun ExpandedHubShelf(
     kindBadge: String,
     posterWidth: androidx.compose.ui.unit.Dp,
     fallbackAccent: Color,
+    shelfState: LazyListState,
+    restoreFocusKey: String?,
+    restoreRequester: FocusRequester,
+    onCardOpened: (String) -> Unit,
     onCollapse: () -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
 ) {
@@ -1071,15 +1127,21 @@ private fun ExpandedHubShelf(
             }
         }
         LazyRow(
+            state = shelfState,
             contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(shelf.items, key = { "${shelf.key}-${it.id}" }) { item ->
+                val cardKey = "exp:${shelf.key}:${item.id}"
                 TvPosterCard(
                     item = item,
                     width = posterWidth,
                     accentColor = brandColor,
-                    onClick = { onOpenDetail(item) },
+                    modifier = if (cardKey == restoreFocusKey) Modifier.focusRequester(restoreRequester) else Modifier,
+                    onClick = {
+                        onCardOpened(cardKey)
+                        onOpenDetail(item)
+                    },
                 )
             }
         }
