@@ -1,5 +1,6 @@
 package com.normandytv.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -48,6 +49,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -268,6 +270,9 @@ fun TitleDetailScreen(
                                         member.character?.takeIf { it.isNotBlank() }?.let {
                                             Text(it, color = CitadelColors.TextSecondary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
+                                        member.episodeCount?.takeIf { it > 0 }?.let { cnt ->
+                                            Text("$cnt ep${if (cnt == 1) "" else "s"}", color = CitadelColors.TextMuted, fontSize = 8.sp, maxLines = 1)
+                                        }
                                     }
                                 }
                             }
@@ -280,8 +285,20 @@ fun TitleDetailScreen(
             val seasons = details?.seasons.orEmpty().filter { it.seasonNumber > 0 }
             if (item.isSeries && seasons.isNotEmpty()) {
                 item(key = "episodes") {
+                    var focusedEpisode by remember(state.seasonEpisodes) { mutableStateOf(state.seasonEpisodes.firstOrNull()) }
+                    var episodeSheetTarget by remember { mutableStateOf<EpisodeItem?>(null) }
+                    val sheetFocus = remember { FocusRequester() }
+                    LaunchedEffect(episodeSheetTarget) {
+                        if (episodeSheetTarget != null) {
+                            withFrameNanos { }
+                            runCatching { sheetFocus.requestFocus() }
+                        }
+                    }
+                    BackHandler(enabled = episodeSheetTarget != null) {
+                        episodeSheetTarget = null
+                    }
                     Column(Modifier.padding(start = 24.dp)) {
-                        TvSectionHeader("Episodes", badge = "Season ${state.selectedSeason}")
+                        TvSectionHeader("Episodes", badge = "Season ${state.selectedSeason}", trailing = "Hold OK for Cast & Watched")
                         LazyRow(
                             contentPadding = PaddingValues(start = 4.dp, end = 28.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -293,6 +310,17 @@ fun TitleDetailScreen(
                                     accentColor = accentColor,
                                     onClick = { onSelectSeason(item.id, s.seasonNumber) },
                                 )
+                            }
+                            if (state.seasonEpisodes.isNotEmpty()) {
+                                item(key = "episode_cast_btn") {
+                                    TvPillButton(
+                                        label = "Episode Cast",
+                                        icon = Icons.Rounded.Person,
+                                        compact = true,
+                                        accentColor = accentColor,
+                                        onClick = { episodeSheetTarget = focusedEpisode ?: state.seasonEpisodes.firstOrNull() },
+                                    )
+                                }
                             }
                         }
                         LazyRow(
@@ -315,9 +343,144 @@ fun TitleDetailScreen(
                                     blurSpoilers = state.appearance.blurUnwatchedEpisodes && !epWatched,
                                     hideDesc = state.appearance.hideUnwatchedDescriptions && !epWatched,
                                     accentColor = accentColor,
+                                    onFocused = { focusedEpisode = ep },
                                     onClick = { onPlay(item, ep.season, ep.episode, ep.name, null) },
-                                    onLongClick = { onToggleEpisodeWatched(item, details?.imdbId, ep.season, ep.episode) },
+                                    onLongClick = { episodeSheetTarget = ep },
                                 )
+                            }
+                        }
+                        episodeSheetTarget?.let { targetEp ->
+                            val targetWatched = isEpisodeWatched(state.watchedIds, item.id, details?.imdbId, targetEp.season, targetEp.episode)
+                            Spacer(Modifier.height(10.dp))
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 28.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF14141D))
+                                    .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                    .padding(16.dp)
+                                    .focusGroup(),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "S${"%02d".format(targetEp.season)}E${"%02d".format(targetEp.episode)} · ${targetEp.name}",
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val crewLine = listOfNotNull(
+                                            targetEp.director?.let { "Dir: $it" },
+                                            targetEp.writer?.let { "Writer: $it" },
+                                        ).joinToString(" · ")
+                                        if (crewLine.isNotBlank()) {
+                                            Text(crewLine, color = CitadelColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    TvPillButton("Close", accentColor, compact = true, onClick = { episodeSheetTarget = null })
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TvPillButton(
+                                        label = "Play Episode",
+                                        icon = Icons.Rounded.PlayArrow,
+                                        selected = true,
+                                        compact = true,
+                                        accentColor = accentColor,
+                                        modifier = Modifier.focusRequester(sheetFocus),
+                                        onClick = {
+                                            episodeSheetTarget = null
+                                            onPlay(item, targetEp.season, targetEp.episode, targetEp.name, null)
+                                        },
+                                    )
+                                    TvPillButton(
+                                        label = if (targetWatched) "Mark Unwatched" else "Mark Watched",
+                                        icon = Icons.Rounded.Check,
+                                        compact = true,
+                                        accentColor = CitadelColors.Emerald,
+                                        onClick = { onToggleEpisodeWatched(item, details?.imdbId, targetEp.season, targetEp.episode) },
+                                    )
+                                }
+                                if (targetEp.guestStars.isNotEmpty()) {
+                                    Text("Episode Guest Stars (${targetEp.guestStars.size})", color = CitadelColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        items(targetEp.guestStars, key = { "gs-${it.id}" }) { gs ->
+                                            TvFocusableCard(
+                                                accentColor = accentColor,
+                                                modifier = Modifier.width(116.dp),
+                                                onClick = {
+                                                    episodeSheetTarget = null
+                                                    onOpenActor(gs.id)
+                                                },
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                                                ) {
+                                                    if (!gs.profilePath.isNullOrBlank()) {
+                                                        AsyncImage(model = gs.profilePath, contentDescription = gs.name, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(CircleShape))
+                                                    } else {
+                                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF27272A))) {
+                                                            Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.height(5.dp))
+                                                    Text(gs.name, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    gs.character?.takeIf { it.isNotBlank() }?.let {
+                                                        Text(it, color = CitadelColors.TextSecondary, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (cast.isNotEmpty()) {
+                                    Text("Series Cast", color = CitadelColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        items(cast.take(16), key = { "sc-${it.id}" }) { member ->
+                                            TvFocusableCard(
+                                                accentColor = accentColor,
+                                                modifier = Modifier.width(116.dp),
+                                                onClick = {
+                                                    episodeSheetTarget = null
+                                                    onOpenActor(member.id)
+                                                },
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                                                ) {
+                                                    if (!member.profilePath.isNullOrBlank()) {
+                                                        AsyncImage(model = member.profilePath, contentDescription = member.name, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(CircleShape))
+                                                    } else {
+                                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF27272A))) {
+                                                            Icon(Icons.Rounded.Person, null, tint = CitadelColors.TextMuted)
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.height(5.dp))
+                                                    Text(member.name, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    member.character?.takeIf { it.isNotBlank() }?.let {
+                                                        Text(it, color = CitadelColors.TextSecondary, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -428,12 +591,15 @@ private fun EpisodeCard(
     blurSpoilers: Boolean,
     hideDesc: Boolean,
     accentColor: Color,
+    onFocused: () -> Unit = {},
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
 ) {
     TvFocusableCard(
         accentColor = accentColor,
-        modifier = Modifier.width(256.dp),
+        modifier = Modifier
+            .width(256.dp)
+            .onFocusChanged { if (it.isFocused) onFocused() },
         onClick = onClick,
         onLongClick = onLongClick,
     ) {

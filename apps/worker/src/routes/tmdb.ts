@@ -48,17 +48,13 @@ export function extractRelatedTitlesFromWikitext(wikitext: string): WikiRelatedR
   const fieldMatch = wikitext.match(
     /^\s*\|\s*(?:related|spin-?offs?)\s*=\s*([\s\S]*?)(?=^\s*\|\s*[a-zA-Z0-9_ -]+\s*=|\r?\n\}\}\s*(?:\r?\n|$))/im,
   );
-  if (!fieldMatch) return [];
-  const rawBlock = fieldMatch[1];
-  const links = rawBlock.matchAll(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g);
   const out: WikiRelatedRef[] = [];
   const seen = new Set<string>();
-
-  for (const m of links) {
-    const rawTarget = (m[1] ?? '').trim();
-    const rawDisplay = (m[2] ?? '').replace(/''+/g, '').trim();
-    if (!rawTarget || WIKI_SKIP_TARGET_RE.test(rawTarget)) continue;
-    if (rawDisplay && /\b(franchise|universe|list of)\b/i.test(rawDisplay)) continue;
+  const pushLink = (rawTargetRaw: string, rawDisplayRaw: string) => {
+    const rawTarget = rawTargetRaw.trim();
+    const rawDisplay = rawDisplayRaw.replace(/''+/g, '').trim();
+    if (!rawTarget || WIKI_SKIP_TARGET_RE.test(rawTarget)) return;
+    if (rawDisplay && /\b(franchise|universe|list of|novel|comic)\b/i.test(rawDisplay)) return;
 
     let mediaHint: 'movie' | 'tv' | undefined;
     if (/\((?:\d{4}\s+)?(?:[a-z]+\s+)?(?:tv series|television series|miniseries|animated series|web series)\)/i.test(rawTarget)) {
@@ -68,12 +64,29 @@ export function extractRelatedTitlesFromWikitext(wikitext: string): WikiRelatedR
     }
 
     const cleanTitle = stripWikiDisambiguation(rawDisplay || rawTarget).replace(/''+/g, '').trim();
-    if (!cleanTitle || cleanTitle.length < 2) continue;
+    if (!cleanTitle || cleanTitle.length < 2) return;
     const key = cleanTitle.toLowerCase();
-    if (seen.has(key)) continue;
+    if (seen.has(key)) return;
     seen.add(key);
     out.push({ title: cleanTitle, mediaHint });
-    if (out.length >= 12) break;
+  };
+
+  if (fieldMatch) {
+    const rawBlock = fieldMatch[1];
+    for (const m of rawBlock.matchAll(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g)) {
+      pushLink(m[1] ?? '', m[2] ?? '');
+      if (out.length >= 12) break;
+    }
+  }
+
+  // Also scan lead-section prose for explicit spin-off / prequel / sequel sentences when infobox omits `| related =`.
+  if (out.length < 12) {
+    const proseRegex =
+      /(?:spin-?off|prequel|sequel)\s+(?:series|show|film|movie)?[^.\n]{0,60}\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/gi;
+    for (const m of wikitext.matchAll(proseRegex)) {
+      pushLink(m[1] ?? '', m[2] ?? '');
+      if (out.length >= 12) break;
+    }
   }
 
   return out;
@@ -538,26 +551,100 @@ tmdbRoutes.get('/title/:type/:id/credits', async (c) => {
   );
   const isAnimation = details?.genres?.some((g) => g.name.toLowerCase() === 'animation') ?? false;
 
-  const credits = await tmdbFetch<{
-    cast?: Array<{
+  const mapAggOrCredits = (
+    primaryCast: Array<{
       id: number;
       name: string;
       character?: string;
       profile_path?: string;
       known_for_department?: string;
       order?: number;
-    }>;
-  }>(c.env, `/${mediaType}/${tmdbId}/credits`, overrideKey);
+      roles?: Array<{ character?: string; episode_count?: number }>;
+      total_episode_count?: number;
+    }>,
+    aggCast: Array<{
+      id: number;
+      name: string;
+      profile_path?: string;
+      known_for_department?: string;
+      order?: number;
+      roles?: Array<{ character?: string; episode_count?: number }>;
+      total_episode_count?: number;
+    }> = [],
+  ): CastMember[] => {
+    const out: CastMember[] = [];
+    const seen = new Set<number>();
+    const aggById = new Map(aggCast.map((m) => [m.id, m]));
+    for (const m of primaryCast) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      const agg = aggById.get(m.id);
+      const role = m.character || m.roles?.[0]?.character || agg?.roles?.[0]?.character || 'Role';
+      const epCount = m.total_episode_count ?? agg?.total_episode_count;
+      out.push({
+        id: m.id,
+        name: m.name,
+        character: role,
+        profilePath: tmdbImage(m.profile_path || agg?.profile_path, 'w185'),
+        knownForDepartment: m.known_for_department || agg?.known_for_department,
+        order: m.order ?? out.length,
+        roleKind: isAnimation || /\(voice\)/i.test(role) ? 'voice' : 'live_action',
+        episodeCount: epCount && epCount > 0 ? epCount : undefined,
+      });
+    }
+    const remainingAgg = [...aggCast]
+      .filter((m) => !seen.has(m.id))
+      .sort(
+        (a, b) =>
+          (b.total_episode_count ?? 0) - (a.total_episode_count ?? 0) ||
+          (a.order ?? 999) - (b.order ?? 999),
+      );
+    for (const m of remainingAgg) {
+      if (out.length >= 40) break;
+      seen.add(m.id);
+      const role = m.roles?.[0]?.character || 'Recurring';
+      out.push({
+        id: m.id,
+        name: m.name,
+        character: role,
+        profilePath: tmdbImage(m.profile_path, 'w185'),
+        knownForDepartment: m.known_for_department,
+        order: out.length,
+        roleKind: isAnimation || /\(voice\)/i.test(role) ? 'voice' : 'live_action',
+        episodeCount: m.total_episode_count && m.total_episode_count > 0 ? m.total_episode_count : undefined,
+      });
+    }
+    return out.slice(0, 40);
+  };
 
-  const cast: CastMember[] = (credits?.cast ?? []).slice(0, 24).map((m, idx) => ({
-    id: m.id,
-    name: m.name,
-    character: m.character || 'Role',
-    profilePath: tmdbImage(m.profile_path, 'w185'),
-    knownForDepartment: m.known_for_department,
-    order: m.order ?? idx,
-    roleKind: isAnimation || /\(voice\)/i.test(m.character ?? '') ? 'voice' : 'live_action',
-  }));
+  const creditsPath = mediaType === 'tv' ? `/tv/${tmdbId}/aggregate_credits` : `/movie/${tmdbId}/credits`;
+  const [primaryCredits, aggCredits] = await Promise.all([
+    tmdbFetch<{
+      cast?: Array<{
+        id: number;
+        name: string;
+        character?: string;
+        profile_path?: string;
+        known_for_department?: string;
+        order?: number;
+      }>;
+    }>(c.env, `/${mediaType}/${tmdbId}/credits`, overrideKey),
+    mediaType === 'tv'
+      ? tmdbFetch<{
+          cast?: Array<{
+            id: number;
+            name: string;
+            profile_path?: string;
+            known_for_department?: string;
+            order?: number;
+            roles?: Array<{ character?: string; episode_count?: number }>;
+            total_episode_count?: number;
+          }>;
+        }>(c.env, creditsPath, overrideKey)
+      : Promise.resolve(null),
+  ]);
+
+  const cast: CastMember[] = mapAggOrCredits(primaryCredits?.cast ?? [], aggCredits?.cast ?? []);
 
   return c.json({ cast });
 });
@@ -575,7 +662,7 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
   const cacheId = trimmedId.startsWith('tmdb:')
     ? `tmdb:${trimmedId.slice(5).split(':')[0]?.trim() || ''}`
     : trimmedId.split(':')[0]?.trim() || trimmedId;
-  const cacheKey = `tmdb_details:v3:${mediaType}:${cacheId}`;
+  const cacheKey = `tmdb_details:v4:${mediaType}:${cacheId}`;
   const cached = await getCachedJson<TmdbTitleDetails>(c.env, cacheKey);
   if (cached) {
     return c.json({ details: cached, configured: true, source: 'kv-cache' });
@@ -636,6 +723,17 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
       }>;
       crew?: Array<{ name: string; job?: string; department?: string }>;
     };
+    aggregate_credits?: {
+      cast?: Array<{
+        id: number;
+        name: string;
+        profile_path?: string;
+        known_for_department?: string;
+        order?: number;
+        roles?: Array<{ character?: string; episode_count?: number }>;
+        total_episode_count?: number;
+      }>;
+    };
     release_dates?: {
       results?: Array<{
         iso_3166_1: string;
@@ -693,9 +791,13 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     };
   }
 
+  const appendFields =
+    mediaType === 'tv'
+      ? 'credits,aggregate_credits,release_dates,content_ratings,videos,external_ids,recommendations,similar,keywords'
+      : 'credits,release_dates,content_ratings,videos,external_ids,recommendations,similar,keywords';
   const raw = await tmdbFetch<TmdbDetailPayload>(
     c.env,
-    `/${mediaType}/${tmdbId}?append_to_response=credits,release_dates,content_ratings,videos,external_ids,recommendations,similar,keywords`,
+    `/${mediaType}/${tmdbId}?append_to_response=${appendFields}`,
     overrideKey,
   );
   if (!raw) {
@@ -737,15 +839,57 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     ytVideos.find((v) => v.type === 'Trailer') ??
     ytVideos[0];
 
-  const cast: CastMember[] = (raw.credits?.cast ?? []).slice(0, 24).map((m, idx) => ({
-    id: m.id,
-    name: m.name,
-    character: m.character || 'Role',
-    profilePath: tmdbImage(m.profile_path, 'w185'),
-    knownForDepartment: m.known_for_department,
-    order: m.order ?? idx,
-    roleKind: isAnimation || /\(voice\)/i.test(m.character ?? '') ? 'voice' : 'live_action',
-  }));
+  const cast: CastMember[] = (() => {
+    const out: CastMember[] = [];
+    const seen = new Set<number>();
+    const aggList = mediaType === 'tv' ? raw.aggregate_credits?.cast ?? [] : [];
+    const aggById = new Map(aggList.map((m) => [m.id, m]));
+    for (const m of raw.credits?.cast ?? []) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      const agg = aggById.get(m.id);
+      const role = m.character || agg?.roles?.[0]?.character || 'Role';
+      out.push({
+        id: m.id,
+        name: m.name,
+        character: role,
+        profilePath: tmdbImage(m.profile_path || agg?.profile_path, 'w185'),
+        knownForDepartment: m.known_for_department || agg?.known_for_department,
+        order: m.order ?? out.length,
+        roleKind: isAnimation || /\(voice\)/i.test(role) ? 'voice' : 'live_action',
+        episodeCount:
+          agg?.total_episode_count && agg.total_episode_count > 0
+            ? agg.total_episode_count
+            : undefined,
+      });
+    }
+    if (mediaType === 'tv' && aggList.length > 0) {
+      const recurring = [...aggList]
+        .filter((m) => !seen.has(m.id))
+        .sort(
+          (a, b) =>
+            (b.total_episode_count ?? 0) - (a.total_episode_count ?? 0) ||
+            (a.order ?? 999) - (b.order ?? 999),
+        );
+      for (const m of recurring) {
+        if (out.length >= 40) break;
+        seen.add(m.id);
+        const role = m.roles?.[0]?.character || 'Recurring';
+        out.push({
+          id: m.id,
+          name: m.name,
+          character: role,
+          profilePath: tmdbImage(m.profile_path, 'w185'),
+          knownForDepartment: m.known_for_department,
+          order: out.length,
+          roleKind: isAnimation || /\(voice\)/i.test(role) ? 'voice' : 'live_action',
+          episodeCount:
+            m.total_episode_count && m.total_episode_count > 0 ? m.total_episode_count : undefined,
+        });
+      }
+    }
+    return out.slice(0, 40);
+  })();
 
   const seasons: TmdbSeasonSummary[] | undefined =
     mediaType === 'tv' && Array.isArray(raw.seasons)
@@ -813,7 +957,7 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
       .replace(/[^a-z0-9]+/g, ' ')
       .trim();
 
-  const wikiRelatedCacheKey = `wiki_related:v1:${mediaType}:${normalizeExactTitle(currentTitleText)}:${(raw.release_date || raw.first_air_date || '').slice(0, 4)}`;
+  const wikiRelatedCacheKey = `wiki_related:v2:${mediaType}:${normalizeExactTitle(currentTitleText)}:${(raw.release_date || raw.first_air_date || '').slice(0, 4)}`;
   let wikiRelatedRefs: WikiRelatedRef[] | null = await getCachedJson<WikiRelatedRef[]>(
     c.env,
     wikiRelatedCacheKey,
@@ -936,7 +1080,8 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     };
   }
 
-  // High-precision Spin-Offs (strict exact-title match on verified Wikipedia infobox relations)
+  // High-precision Spin-Offs (strict exact-title match on verified Wikipedia infobox/prose relations)
+  // Falls back to typed TMDB search & Cinemeta when /search/multi misses upcoming/new spin-offs like Neagley.
   const franchiseSeen = new Set<string>();
   const franchiseCandidates: Array<{ item: StremioMetaPreview; date: string; pop: number }> = [];
   const selfNorm = normalizeExactTitle(currentTitleText);
@@ -947,33 +1092,110 @@ tmdbRoutes.get('/title/:type/:id/details', async (c) => {
     const targetNorm = normalizeExactTitle(ref.title);
     if (!targetNorm || targetNorm === selfNorm) continue;
 
-    const match = results
-      .filter((r) => r.media_type === 'movie' || r.media_type === 'tv')
-      .filter((r) => {
-        if (r.id === raw.id && (r.media_type === 'tv' ? 'series' : 'movie') === currentMediaType) {
-          return false;
-        }
-        const candTitle = r.title || r.name || '';
-        const candNorm = normalizeExactTitle(candTitle);
-        if (candNorm !== targetNorm) return false;
-        if (ref.mediaHint && r.media_type !== ref.mediaHint) return false;
-        if (!r.poster_path) return false;
-        return true;
-      })
-      .sort((a, b) => (b.vote_count ?? 0) + (b.popularity ?? 0) - ((a.vote_count ?? 0) + (a.popularity ?? 0)))[0];
+    const pickBestTmdb = (rows: RelatedRow[], forcedType?: 'movie' | 'tv') =>
+      rows
+        .filter((r) => {
+          const mt = forcedType ?? (r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : null);
+          if (!mt) return false;
+          if (r.id === raw.id && (mt === 'tv' ? 'series' : 'movie') === currentMediaType) {
+            return false;
+          }
+          const candNorm = normalizeExactTitle(r.title || r.name || '');
+          if (candNorm !== targetNorm) return false;
+          if (ref.mediaHint && mt !== ref.mediaHint) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const aImg = a.poster_path ? 1 : a.backdrop_path ? 0.5 : 0;
+          const bImg = b.poster_path ? 1 : b.backdrop_path ? 0.5 : 0;
+          if (bImg !== aImg) return bImg - aImg;
+          return (b.vote_count ?? 0) + (b.popularity ?? 0) - ((a.vote_count ?? 0) + (a.popularity ?? 0));
+        })[0];
 
-    if (!match) continue;
-    const fallbackType: 'movie' | 'tv' = match.media_type === 'tv' ? 'tv' : 'movie';
-    const item = toPreviewRow(match, fallbackType);
-    if (item.type === 'movie' && item.tmdbId && collectionMovieIds.has(item.tmdbId)) continue;
-    const key = `${item.type}:${item.tmdbId}`;
-    if (franchiseSeen.has(key)) continue;
-    franchiseSeen.add(key);
-    franchiseCandidates.push({
-      item,
-      date: match.release_date || match.first_air_date || '9999-12-31',
-      pop: match.popularity ?? match.vote_count ?? 0,
-    });
+    let match = pickBestTmdb(results);
+    let fallbackType: 'movie' | 'tv' =
+      match?.media_type === 'tv' ? 'tv' : match?.media_type === 'movie' ? 'movie' : ref.mediaHint ?? mediaType;
+
+    if (!match || !match.poster_path) {
+      const hintKind = ref.mediaHint ?? mediaType;
+      const typedRes = await tmdbFetch<{ results?: RelatedRow[] }>(
+        c.env,
+        `/search/${hintKind}?${new URLSearchParams({
+          query: ref.title,
+          include_adult: 'false',
+          language: 'en-US',
+        }).toString()}`,
+        overrideKey,
+      );
+      const typedMatch = pickBestTmdb(typedRes?.results ?? [], hintKind);
+      if (typedMatch && (!match || (!match.poster_path && typedMatch.poster_path))) {
+        match = typedMatch;
+        fallbackType = hintKind;
+      }
+    }
+
+    if (match) {
+      const item = toPreviewRow(match, fallbackType);
+      if (item.type === 'movie' && item.tmdbId && collectionMovieIds.has(item.tmdbId)) continue;
+      const key = `${item.type}:${item.tmdbId}`;
+      if (franchiseSeen.has(key)) continue;
+      franchiseSeen.add(key);
+      franchiseCandidates.push({
+        item,
+        date: match.release_date || match.first_air_date || '9999-12-31',
+        pop: match.popularity ?? match.vote_count ?? 0,
+      });
+      continue;
+    }
+
+    // Cinemeta fallback (e.g. brand-new/upcoming spin-offs like Neagley on IMDb)
+    try {
+      const cmKind = ref.mediaHint === 'movie' ? 'movie' : 'series';
+      const cmRes = await fetch(
+        `https://v3-cinemeta.strem.io/catalog/${cmKind}/top/search=${encodeURIComponent(ref.title)}.json`,
+        { signal: AbortSignal.timeout(3000) },
+      );
+      if (cmRes.ok) {
+        const cmData = (await cmRes.json()) as {
+          metas?: Array<{
+            id?: string;
+            name?: string;
+            poster?: string;
+            background?: string;
+            description?: string;
+            releaseInfo?: string;
+            imdbRating?: string;
+          }>;
+        };
+        const cmMatch = (cmData.metas ?? []).find(
+          (m) => m.id && m.name && normalizeExactTitle(m.name) === targetNorm,
+        );
+        if (cmMatch?.id && cmMatch.name) {
+          const item: StremioMetaPreview = {
+            id: cmMatch.id,
+            imdbId: cmMatch.id.startsWith('tt') ? cmMatch.id : undefined,
+            type: cmKind,
+            name: cmMatch.name,
+            poster: cmMatch.poster,
+            background: cmMatch.background,
+            description: cmMatch.description,
+            releaseInfo: cmMatch.releaseInfo ? String(cmMatch.releaseInfo).slice(0, 4) : undefined,
+            imdbRating: cmMatch.imdbRating,
+          };
+          const key = `${item.type}:${item.id}`;
+          if (!franchiseSeen.has(key)) {
+            franchiseSeen.add(key);
+            franchiseCandidates.push({
+              item,
+              date: item.releaseInfo || '9999-12-31',
+              pop: 0,
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore Cinemeta fallback timeout
+    }
   }
 
   franchiseCandidates.sort((a, b) => {
@@ -1072,7 +1294,7 @@ tmdbRoutes.get('/title/:type/:id/season/:season', async (c) => {
     return c.json({ season: null, configured: true });
   }
 
-  const cacheKey = `tmdb_season:${tmdbId}:${seasonNum}`;
+  const cacheKey = `tmdb_season:v2:${tmdbId}:${seasonNum}`;
   const cached = await getCachedJson<TmdbSeasonDetails>(c.env, cacheKey);
   if (cached) {
     return c.json({ season: cached, configured: true, source: 'kv-cache' });
@@ -1129,7 +1351,7 @@ tmdbRoutes.get('/title/:type/:id/season/:season', async (c) => {
       stillPath: tmdbImage(ep.still_path, 'w500'),
       director,
       writer,
-      guestStars: (ep.guest_stars ?? []).slice(0, 6).map((gs) => ({
+      guestStars: (ep.guest_stars ?? []).slice(0, 20).map((gs) => ({
         id: gs.id,
         name: gs.name,
         character: gs.character || 'Guest',

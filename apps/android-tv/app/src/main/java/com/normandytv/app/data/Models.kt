@@ -191,6 +191,7 @@ data class CastMember(
     val name: String = "",
     val character: String? = null,
     val profilePath: String? = null,
+    val episodeCount: Int? = null,
 )
 
 @Serializable
@@ -210,6 +211,9 @@ data class EpisodeItem(
     val thumbnail: String? = null,
     val airDate: String? = null,
     val runtime: Int? = null,
+    val director: String? = null,
+    val writer: String? = null,
+    val guestStars: List<CastMember> = emptyList(),
 )
 
 @Serializable

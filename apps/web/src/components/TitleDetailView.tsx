@@ -21,6 +21,7 @@ import {
   ThumbsDown,
   ThumbsUp,
   Tv,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -44,6 +45,7 @@ import {
   type TasteRatingValue,
   type TitleOptimizerConfig,
   type TmdbEpisodeInfo,
+  type TmdbGuestStar,
   type TmdbSeasonDetails,
   type TmdbTitleDetails,
   type WatchHistoryEntry,
@@ -144,6 +146,15 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [activeStreamEp, setActiveStreamEp] = useState<{ season: number; episode: number } | null>(null);
   const [expandedEpisodes, setExpandedEpisodes] = useState<Record<number, boolean>>({});
+  const [episodeCastTarget, setEpisodeCastTarget] = useState<{
+    season: number;
+    episode: number;
+    title: string;
+    director?: string;
+    writer?: string;
+    guestStars: TmdbGuestStar[];
+    onPlay: () => void;
+  } | null>(null);
   const [episodeSearch, setEpisodeSearch] = useState('');
   const [streamFilter, setStreamFilter] = useState<'all' | 'web_audio' | '4k' | '1080p' | 'cached'>('all');
   const [selectedStreamLang, setSelectedStreamLang] = useState<string>('all');
@@ -854,6 +865,11 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                 <div className="w-full truncate text-[11px] text-zinc-400">
                   {member.character}
                 </div>
+                {member.episodeCount && member.episodeCount > 0 ? (
+                  <div className="mt-1 rounded-full bg-white/5 px-2 py-0.5 text-[9.5px] font-medium text-zinc-400">
+                    {member.episodeCount} ep{member.episodeCount === 1 ? '' : 's'}
+                  </div>
+                ) : null}
               </button>
             ))}
           </div>
@@ -1234,6 +1250,27 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                         <button
                           type="button"
                           data-focusable="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEpisodeCastTarget({
+                              season: epSeasonNum,
+                              episode: epNumVal,
+                              title: video.title,
+                              director: tmdb?.director,
+                              writer: tmdb?.writer,
+                              guestStars: tmdb?.guestStars ?? [],
+                              onPlay: handlePlayEpisode,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white hover:text-black"
+                          title="View episode cast"
+                        >
+                          <Users className="h-3 w-3" />
+                          <span>Cast{tmdb?.guestStars?.length ? ` (${tmdb.guestStars.length})` : ''}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-focusable="true"
                           onClick={() => void loadEpisodeSources(video)}
                           className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-zinc-200 hover:bg-white hover:text-black"
                         >
@@ -1564,6 +1601,149 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
           })}
         </div>
       </section>
+
+      {episodeCastTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setEpisodeCastTarget(null)}
+        >
+          <div
+            className="tv-panel max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-white/15 bg-[#0e0e14] p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                  S{String(episodeCastTarget.season).padStart(2, '0')}E
+                  {String(episodeCastTarget.episode).padStart(2, '0')} · Episode Cast
+                </div>
+                <h3 className="mt-1 truncate text-xl font-bold text-white">
+                  {episodeCastTarget.title}
+                </h3>
+                {(episodeCastTarget.director || episodeCastTarget.writer) && (
+                  <p className="mt-1 text-xs text-zinc-400">
+                    {[
+                      episodeCastTarget.director ? `Directed by ${episodeCastTarget.director}` : null,
+                      episodeCastTarget.writer ? `Written by ${episodeCastTarget.writer}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    const play = episodeCastTarget.onPlay;
+                    setEpisodeCastTarget(null);
+                    play();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full accent-bg px-4 py-1.5 text-xs font-bold"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>Play Episode</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  aria-label="Close episode cast"
+                  onClick={() => setEpisodeCastTarget(null)}
+                  className="rounded-full border border-white/15 bg-white/10 p-1.5 text-zinc-200 hover:bg-white hover:text-black"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {episodeCastTarget.guestStars.length > 0 && (
+              <div className="mt-5">
+                <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Episode Guest Stars ({episodeCastTarget.guestStars.length})
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                  {episodeCastTarget.guestStars.map((gs) => (
+                    <button
+                      key={`gs-${gs.id}`}
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => {
+                        setEpisodeCastTarget(null);
+                        onOpenActor(gs.id, gs.name);
+                      }}
+                      className="flex flex-col items-center rounded-2xl border border-white/10 bg-white/5 p-3 text-center transition hover:border-white/35 hover:bg-white/10"
+                    >
+                      {gs.profilePath ? (
+                        <img
+                          src={gs.profilePath}
+                          alt={gs.name}
+                          className="h-14 w-14 rounded-full object-cover ring-1 ring-white/15"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-14 items-center justify-center rounded-full bg-zinc-800 text-base font-bold text-white">
+                          {gs.name.charAt(0)}
+                        </div>
+                      )}
+                      <div className="mt-2 w-full truncate text-xs font-semibold text-white">
+                        {gs.name}
+                      </div>
+                      <div className="w-full truncate text-[10.5px] text-zinc-400">
+                        {gs.character || 'Guest'}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {detailCast.length > 0 && (
+              <div className="mt-6">
+                <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Series Regulars &amp; Recurring Cast
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                  {detailCast.map((member) => (
+                    <button
+                      key={`reg-${member.id}`}
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => {
+                        setEpisodeCastTarget(null);
+                        onOpenActor(member.id, member.name);
+                      }}
+                      className="flex flex-col items-center rounded-2xl border border-white/10 bg-white/5 p-3 text-center transition hover:border-white/35 hover:bg-white/10"
+                    >
+                      {member.profilePath ? (
+                        <img
+                          src={member.profilePath}
+                          alt={member.name}
+                          className="h-14 w-14 rounded-full object-cover ring-1 ring-white/15"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-14 items-center justify-center rounded-full bg-zinc-800 text-base font-bold text-white">
+                          {member.name.charAt(0)}
+                        </div>
+                      )}
+                      <div className="mt-2 w-full truncate text-xs font-semibold text-white">
+                        {member.name}
+                      </div>
+                      <div className="w-full truncate text-[10.5px] text-zinc-400">
+                        {member.character}
+                      </div>
+                      {member.episodeCount && member.episodeCount > 0 ? (
+                        <div className="mt-1 text-[9.5px] text-zinc-500">
+                          {member.episodeCount} ep{member.episodeCount === 1 ? '' : 's'}
+                        </div>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

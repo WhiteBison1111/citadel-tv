@@ -316,6 +316,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                 name = co["name"].str() ?: "",
                 character = co["character"].str(),
                 profilePath = co["profilePath"].str(),
+                episodeCount = co["episodeCount"].intVal(),
             )
         } ?: emptyList()
         val seasons = d["seasons"].arrOrNull()?.mapNotNull { el ->
@@ -329,8 +330,14 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         } ?: emptyList()
         val collectionObj = d["collection"].objOrNull()
         val collectionName = collectionObj?.get("name").str()
-        val collectionItems = parseMediaItems(collectionObj?.get("items").arrOrNull() ?: d["collectionItems"].arrOrNull())
-        val spinoffs = parseMediaItems(d["spinoffs"].arrOrNull())
+        val collectionItems = parseMediaItems(
+            collectionObj?.get("parts").arrOrNull()
+                ?: collectionObj?.get("items").arrOrNull()
+                ?: d["collectionItems"].arrOrNull(),
+        )
+        val spinoffs = parseMediaItems(
+            d["relatedFranchise"].arrOrNull() ?: d["spinoffs"].arrOrNull(),
+        )
         val recs = parseMediaItems(d["recommendations"].arrOrNull())
         val genres = d["genres"].arrOrNull()?.mapNotNull { it.str() } ?: emptyList()
         return TitleDetails(
@@ -368,6 +375,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                 name = co["name"].str() ?: return@mapNotNull null,
                 character = co["character"].str(),
                 profilePath = co["profilePath"].str(),
+                episodeCount = co["episodeCount"].intVal(),
             )
         } ?: emptyList()
     }.getOrDefault(emptyList())
@@ -377,6 +385,15 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         val eps = obj["season"].objOrNull()?.get("episodes").arrOrNull() ?: return emptyList()
         return eps.mapNotNull { el ->
             val o = el.objOrNull() ?: return@mapNotNull null
+            val guests = o["guestStars"].arrOrNull()?.mapNotNull { gEl ->
+                val go = gEl.objOrNull() ?: return@mapNotNull null
+                CastMember(
+                    id = go["id"].intVal() ?: return@mapNotNull null,
+                    name = go["name"].str() ?: return@mapNotNull null,
+                    character = go["character"].str(),
+                    profilePath = go["profilePath"].str(),
+                )
+            } ?: emptyList()
             EpisodeItem(
                 season = o["seasonNumber"].intVal() ?: o["season"].intVal() ?: season,
                 episode = o["episodeNumber"].intVal() ?: o["episode"].intVal() ?: return@mapNotNull null,
@@ -384,7 +401,10 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                 overview = o["overview"].str(),
                 thumbnail = o["stillPath"].str() ?: o["thumbnail"].str(),
                 airDate = o["airDate"].str(),
-                runtime = o["runtime"].intVal(),
+                runtime = o["runtimeMin"].intVal() ?: o["runtime"].intVal(),
+                director = o["director"].str(),
+                writer = o["writer"].str(),
+                guestStars = guests,
             )
         }
     }

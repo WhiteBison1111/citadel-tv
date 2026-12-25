@@ -269,6 +269,7 @@ export interface CastMember {
   knownForDepartment?: string;
   order: number;
   roleKind?: 'live_action' | 'voice' | 'animated' | 'cgi' | 'masked';
+  episodeCount?: number;
 }
 
 export interface TmdbSeasonSummary {

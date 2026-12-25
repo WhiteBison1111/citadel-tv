@@ -79,4 +79,15 @@ describe('extractRelatedTitlesFromWikitext', () => {
 }}`;
     expect(extractRelatedTitlesFromWikitext(doomsday)).toEqual([]);
   });
+
+  it('extracts spin-off from lead prose when infobox omits related field', () => {
+    const proseOnly = `{{Infobox television
+| name = Reacher
+| network = [[Amazon Prime Video]]
+}}
+A spin-off series, ''[[Neagley]]'', premiered on September 16, 2026.`;
+    expect(extractRelatedTitlesFromWikitext(proseOnly)).toEqual([
+      { title: 'Neagley', mediaHint: undefined },
+    ]);
+  });
 });

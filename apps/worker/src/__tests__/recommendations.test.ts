@@ -460,15 +460,22 @@ describe('POST /api/recommendations/for-you & GET /api/recommendations/search-se
   });
 
   it('returns filtered TasteSeedTitle results from /search-seeds', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      jsonRes({
-        results: [
-          makeCandidate(10, 'Dune', 'movie', [878, 12]),
-          makeCandidate(11, 'Saw Horror', 'movie', [27]),
-          { id: 12, media_type: 'person', name: 'Random Actor' },
-        ],
-      }),
-    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('v3-cinemeta.strem.io')) {
+        return jsonRes({ metas: [] });
+      }
+      if (url.includes('/search/multi')) {
+        return jsonRes({
+          results: [
+            makeCandidate(10, 'Dune', 'movie', [878, 12]),
+            makeCandidate(11, 'Saw Horror', 'movie', [27]),
+            { id: 12, media_type: 'person', name: 'Random Actor' },
+          ],
+        });
+      }
+      return jsonRes({ results: [] });
+    });
 
     const env: WorkerEnv = { TMDB_API_KEY: 'test-key' };
     const res = await app.request('/api/recommendations/search-seeds?q=Dune&kids=1', {}, env);
@@ -478,5 +485,31 @@ describe('POST /api/recommendations/for-you & GET /api/recommendations/search-se
     expect(data.items).toHaveLength(1);
     expect(data.items[0].id).toBe('tmdb:10');
     expect(data.items[0].title).toBe('Dune');
+  });
+
+  it('ranks prefix autocomplete matches like Rea -> Reacher first using Cinemeta + TMDB', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('v3-cinemeta.strem.io/catalog/series/')) {
+        return jsonRes({
+          metas: [
+            { id: 'tt9288030', name: 'Reacher', type: 'series', poster: 'https://img/reacher.jpg', releaseInfo: '2022-' },
+            { id: 'tt1837492', name: '13 Reasons Why', type: 'series', poster: 'https://img/13.jpg', releaseInfo: '2017-' },
+          ],
+        });
+      }
+      if (url.includes('v3-cinemeta.strem.io')) {
+        return jsonRes({ metas: [] });
+      }
+      return jsonRes({ results: [] });
+    });
+
+    const env: WorkerEnv = {};
+    const res = await app.request('/api/recommendations/search-seeds?q=Rea', {}, env);
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { configured: boolean; items: Array<{ id: string; title: string }> };
+    expect(data.configured).toBe(true);
+    expect(data.items[0].title).toBe('Reacher');
+    expect(data.items[0].id).toBe('tt9288030');
   });
 });

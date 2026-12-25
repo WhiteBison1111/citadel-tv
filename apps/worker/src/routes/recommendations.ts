@@ -698,43 +698,191 @@ recommendationsRoutes.get('/search-seeds', async (c) => {
   }
 
   const overrideKey = c.req.header('X-TMDB-Key')?.trim() || undefined;
-  if (!overrideKey && !c.env.TMDB_API_KEY) {
-    return c.json({ items: [] as TasteSeedTitle[], configured: false });
-  }
+  const hasTmdb = Boolean(overrideKey || c.env.TMDB_API_KEY);
+  const normQ = normalizeTitleText(q);
 
-  const cacheKey = `rec:seed-search:v1:${kids ? 'kids' : 'std'}:${normalizeTitleText(q)}`;
+  const cacheKey = `rec:seed-search:v2:${kids ? 'kids' : 'std'}:${normQ}`;
   const cached = await getCachedJson<TasteSeedTitle[]>(c.env, cacheKey);
-  if (cached) {
+  if (cached && cached.length > 0) {
     return c.json({ items: cached, configured: true, source: 'kv-cache' });
   }
 
-  const res = await tmdbFetch<{ results?: TmdbCandidateRow[] }>(
-    c.env,
-    `/search/multi?query=${encodeURIComponent(q)}&include_adult=false&language=en-US&page=1`,
-    overrideKey,
-  );
+  interface ScoredCandidate {
+    item: TasteSeedTitle;
+    score: number;
+    fromTmdb: boolean;
+  }
 
-  const items: TasteSeedTitle[] = (res?.results ?? [])
-    .filter(
-      (r) =>
-        (r.media_type === 'movie' || r.media_type === 'tv') &&
-        Boolean(r.poster_path) &&
-        isKidsSafeTmdbCandidate(r, kids),
-    )
-    .slice(0, 16)
-    .map((r) => {
+  const scoreCandidate = (
+    title: string,
+    opts: { pop?: number; votes?: number; cinemetaRank?: number },
+  ): number => {
+    const nt = normalizeTitleText(title);
+    let score = 0;
+    if (nt === normQ) score += 1000;
+    else if (nt.startsWith(normQ)) score += 600;
+    else if (nt.split(' ').some((w) => w.startsWith(normQ))) score += 300;
+    else if (nt.includes(normQ)) score += 100;
+
+    const popBoost = Math.min(
+      250,
+      Math.log10((opts.pop ?? 0) + 1) * 70 + Math.log10((opts.votes ?? 0) + 1) * 40,
+    );
+    score += popBoost;
+    if (opts.cinemetaRank !== undefined && opts.cinemetaRank < 5 && nt.startsWith(normQ)) {
+      score += 140 - opts.cinemetaRank * 18;
+    } else if (opts.cinemetaRank !== undefined && opts.cinemetaRank < 8) {
+      score += Math.max(0, 60 - opts.cinemetaRank * 6);
+    }
+    return score;
+  };
+
+  interface CinemetaMeta {
+    id?: string;
+    name?: string;
+    type?: string;
+    poster?: string;
+    releaseInfo?: string;
+    year?: string | number;
+    genres?: string[];
+  }
+
+  const fetchCinemeta = async (mediaKind: 'series' | 'movie'): Promise<CinemetaMeta[]> => {
+    try {
+      const url = `https://v3-cinemeta.strem.io/catalog/${mediaKind}/top/search=${encodeURIComponent(q)}.json`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { metas?: CinemetaMeta[] };
+      return Array.isArray(data.metas) ? data.metas.slice(0, 15) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const encQ = encodeURIComponent(q);
+  const [tmdbMulti, tmdbTv, tmdbMovie, cmSeries, cmMovies] = await Promise.all([
+    hasTmdb
+      ? tmdbFetch<{ results?: TmdbCandidateRow[] }>(
+          c.env,
+          `/search/multi?query=${encQ}&include_adult=false&language=en-US&page=1`,
+          overrideKey,
+        )
+      : Promise.resolve(null),
+    hasTmdb
+      ? tmdbFetch<{ results?: TmdbCandidateRow[] }>(
+          c.env,
+          `/search/tv?query=${encQ}&include_adult=false&language=en-US&page=1`,
+          overrideKey,
+        )
+      : Promise.resolve(null),
+    hasTmdb
+      ? tmdbFetch<{ results?: TmdbCandidateRow[] }>(
+          c.env,
+          `/search/movie?query=${encQ}&include_adult=false&language=en-US&page=1`,
+          overrideKey,
+        )
+      : Promise.resolve(null),
+    fetchCinemeta('series'),
+    fetchCinemeta('movie'),
+  ]);
+
+  const byKey = new Map<string, ScoredCandidate>();
+  const register = (cand: ScoredCandidate) => {
+    const k = `${cand.item.mediaType}:${normalizeTitleText(cand.item.title)}`;
+    if (!k || k.endsWith(':')) return;
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, cand);
+      return;
+    }
+    // Prefer TMDB entries when both exist, keeping the higher relevance score.
+    if (cand.fromTmdb && !prev.fromTmdb) {
+      byKey.set(k, { item: cand.item, score: Math.max(cand.score, prev.score), fromTmdb: true });
+    } else if (cand.fromTmdb === prev.fromTmdb && cand.score > prev.score) {
+      byKey.set(k, cand);
+    } else if (prev.fromTmdb && !cand.fromTmdb && cand.score > prev.score) {
+      byKey.set(k, { item: prev.item, score: cand.score, fromTmdb: true });
+    }
+  };
+
+  const addTmdbRows = (
+    rows: TmdbCandidateRow[] | undefined,
+    forcedType?: 'movie' | 'tv',
+  ) => {
+    for (const r of rows ?? []) {
+      const mType = forcedType ?? (r.media_type === 'tv' ? 'tv' : r.media_type === 'movie' ? 'movie' : null);
+      if (!mType || !r.poster_path) continue;
+      if (!isKidsSafeTmdbCandidate(r, kids)) continue;
+      const title = r.title || r.name || r.original_title || r.original_name || '';
+      if (!title) continue;
       const dateStr = r.release_date || r.first_air_date || '';
-      return {
-        id: `tmdb:${r.id}`,
-        mediaType: r.media_type === 'tv' ? 'series' : 'movie',
-        title: r.title || r.name || r.original_title || r.original_name || 'Untitled',
-        poster: tmdbImage(r.poster_path, 'w342'),
-        releaseInfo: dateStr ? dateStr.slice(0, 4) : undefined,
-      };
-    });
+      const mediaType: 'movie' | 'series' = mType === 'tv' ? 'series' : 'movie';
+      register({
+        item: {
+          id: `tmdb:${r.id}`,
+          mediaType,
+          title,
+          poster: tmdbImage(r.poster_path, 'w342'),
+          releaseInfo: dateStr ? dateStr.slice(0, 4) : undefined,
+        },
+        score: scoreCandidate(title, {
+          pop: (r as { popularity?: number }).popularity ?? 0,
+          votes: (r as { vote_count?: number }).vote_count ?? 0,
+        }),
+        fromTmdb: true,
+      });
+    }
+  };
 
-  await setCachedJson(c.env, cacheKey, items, 1800);
-  return c.json({ items, configured: true, source: 'tmdb' });
+  addTmdbRows(tmdbMulti?.results);
+  addTmdbRows(tmdbTv?.results, 'tv');
+  addTmdbRows(tmdbMovie?.results, 'movie');
+
+  const addCinemetaRows = (metas: CinemetaMeta[], mediaType: 'series' | 'movie') => {
+    metas.forEach((m, idx) => {
+      if (!m.id || !m.name || !m.poster) return;
+      if (kids) {
+        if (
+          m.genres?.some((g) => /\b(horror|thriller|crime|war|adult|erotic|slasher|gore)\b/i.test(g)) ||
+          /\b(18\+|nsfw|deadpool|saw|scream|terrifier|euphoria|the boys|squid game|game of thrones|breaking bad|dexter|dahmer|south park|family guy|rick and morty|invincible|attack on titan|bojack|big mouth)\b/i.test(
+            m.name,
+          )
+        ) {
+          return;
+        }
+      }
+      const rel = m.releaseInfo ? String(m.releaseInfo).slice(0, 4) : m.year ? String(m.year).slice(0, 4) : undefined;
+      register({
+        item: {
+          id: m.id,
+          mediaType,
+          title: m.name,
+          poster: m.poster,
+          releaseInfo: rel,
+          genres: m.genres,
+        },
+        score: scoreCandidate(m.name, { cinemetaRank: idx }),
+        fromTmdb: false,
+      });
+    });
+  };
+
+  addCinemetaRows(cmSeries, 'series');
+  addCinemetaRows(cmMovies, 'movie');
+
+  const items = [...byKey.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 24)
+    .map((entry) => entry.item);
+
+  if (items.length > 0) {
+    await setCachedJson(c.env, cacheKey, items, 1800);
+  }
+  return c.json({
+    items,
+    configured: hasTmdb || items.length > 0,
+    source: hasTmdb ? 'tmdb+cinemeta' : 'cinemeta',
+  });
 });
 
 recommendationsRoutes.post('/for-you', async (c) => {
