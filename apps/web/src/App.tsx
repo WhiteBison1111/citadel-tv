@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Component, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import { useAppStore } from './store/useAppStore';
 import { focusFirstInMain, initSpatialNavigation, tryCloseActiveDialog } from './lib/spatialNav';
 import { applyPlatformDocumentAttributes, isTvPlatform } from './lib/platform';
@@ -7,6 +7,12 @@ import { HomePage } from './pages/HomePage';
 import { ProfilePickerModal } from './components/ProfilePickerModal';
 import { SeasonalBackdrop } from './components/SeasonalBackdrop';
 import { isNativeAndroidTv } from './lib/playerBridge';
+import {
+  clearShellCachesAndReload,
+  isChunkLoadError,
+  lazyWithRetry,
+  recoverFromStaleChunk,
+} from './lib/lazyWithRetry';
 import {
   autoDetectTransmuxServer,
   fetchAddonManifest,
@@ -31,20 +37,63 @@ import {
 import { decodeDevicePairingCode } from '@normandy/shared';
 import { Download, KeyRound, Loader2, QrCode, ShieldCheck, X } from 'lucide-react';
 
-const LiveTvPage = lazy(() => import('./pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
-const SportsHubPage = lazy(() => import('./pages/SportsHubPage').then((m) => ({ default: m.SportsHubPage })));
-const WeTubePage = lazy(() => import('./pages/WeTubePage').then((m) => ({ default: m.WeTubePage })));
-const ProfilesPage = lazy(() => import('./pages/ProfilesPage').then((m) => ({ default: m.ProfilesPage })));
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
-const ActorProfilePage = lazy(() =>
+const LiveTvPage = lazyWithRetry(() => import('./pages/LiveTvPage').then((m) => ({ default: m.LiveTvPage })));
+const SportsHubPage = lazyWithRetry(() => import('./pages/SportsHubPage').then((m) => ({ default: m.SportsHubPage })));
+const WeTubePage = lazyWithRetry(() => import('./pages/WeTubePage').then((m) => ({ default: m.WeTubePage })));
+const ProfilesPage = lazyWithRetry(() => import('./pages/ProfilesPage').then((m) => ({ default: m.ProfilesPage })));
+const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const ActorProfilePage = lazyWithRetry(() =>
   import('./pages/ActorProfilePage').then((m) => ({ default: m.ActorProfilePage })),
 );
-const VideoPlayerModal = lazy(() =>
+const VideoPlayerModal = lazyWithRetry(() =>
   import('./components/VideoPlayerModal').then((m) => ({ default: m.VideoPlayerModal })),
 );
-const TvQrLoginModalLazy = lazy(() =>
+const TvQrLoginModalLazy = lazyWithRetry(() =>
   import('./components/TvQrLoginModal').then((m) => ({ default: m.TvQrLoginModal })),
 );
+
+class AppErrorBoundary extends Component<
+  { children: ReactNode; label?: string },
+  { hasError: boolean; isChunkError: boolean }
+> {
+  state = { hasError: false, isChunkError: false };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, isChunkError: isChunkLoadError(error) };
+  }
+
+  componentDidCatch(error: Error, _info: ErrorInfo) {
+    if (isChunkLoadError(error)) {
+      recoverFromStaleChunk();
+    }
+  }
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div className="flex min-h-[45vh] w-full items-center justify-center p-6">
+        <div className="tv-glass max-w-sm space-y-3 rounded-3xl border border-white/15 p-6 text-center shadow-glass">
+          <div className="text-base font-bold text-white">
+            {this.state.isChunkError ? 'App updated' : this.props.label || 'Something went wrong'}
+          </div>
+          <p className="text-xs leading-relaxed text-zinc-300">
+            {this.state.isChunkError
+              ? 'A newer version of Citadel TV was deployed. Tap Reload to pull in the latest assets.'
+              : 'This view hit an unexpected error. Tap Reload to refresh and continue.'}
+          </p>
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => clearShellCachesAndReload()}
+            className="inline-flex items-center justify-center rounded-full bg-white px-5 py-2 text-xs font-bold text-black transition hover:bg-zinc-200"
+          >
+            Reload App
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
 
 const LazyFallback: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
   <div className="flex min-h-[40vh] w-full items-center justify-center p-8">
@@ -520,29 +569,35 @@ export const App: React.FC = () => {
                     : 'pt-[calc(env(safe-area-inset-top,0px)+4rem)] md:pl-[76px] md:pt-14'
           }
         >
-          <Suspense fallback={<LazyFallback />}>
-            {activeTab === 'home' && <HomePage />}
-            {activeTab === 'live' && <LiveTvPage />}
-            {activeTab === 'sports' && <SportsHubPage />}
-            {activeTab === 'wetube' && <WeTubePage />}
-            {activeTab === 'profiles' && <ProfilesPage />}
-            {activeTab === 'settings' && <SettingsPage />}
-          </Suspense>
+          <AppErrorBoundary label="Unable to load this section">
+            <Suspense fallback={<LazyFallback />}>
+              {activeTab === 'home' && <HomePage />}
+              {activeTab === 'live' && <LiveTvPage />}
+              {activeTab === 'sports' && <SportsHubPage />}
+              {activeTab === 'wetube' && <WeTubePage />}
+              {activeTab === 'profiles' && <ProfilesPage />}
+              {activeTab === 'settings' && <SettingsPage />}
+            </Suspense>
+          </AppErrorBoundary>
         </main>
       </div>
 
       {/* Actor Profile Fullscreen Modal */}
       {selectedActorId && (
-        <Suspense fallback={<LazyFallback label="Loading profile..." />}>
-          <ActorProfilePage />
-        </Suspense>
+        <AppErrorBoundary label="Unable to load actor profile">
+          <Suspense fallback={<LazyFallback label="Loading profile..." />}>
+            <ActorProfilePage />
+          </Suspense>
+        </AppErrorBoundary>
       )}
 
       {/* Strict Single-Instance Fullscreen Video Player Modal */}
       {activePlayback && (
-        <Suspense fallback={<LazyFallback label="Starting player..." />}>
-          <VideoPlayerModal />
-        </Suspense>
+        <AppErrorBoundary label="Unable to start player">
+          <Suspense fallback={<LazyFallback label="Starting player..." />}>
+            <VideoPlayerModal />
+          </Suspense>
+        </AppErrorBoundary>
       )}
 
       {/* Existing Profile Selection Modal on Interactive Sign-In */}

@@ -3,9 +3,17 @@ import ReactDOM from 'react-dom/client';
 import { Capacitor } from '@capacitor/core';
 import App from './App';
 import { applyPlatformDocumentAttributes } from './lib/platform';
+import { recoverFromStaleChunk } from './lib/lazyWithRetry';
 import './index.css';
 
 applyPlatformDocumentAttributes();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    recoverFromStaleChunk();
+  });
+}
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !Capacitor.isNativePlatform()) {
   window.addEventListener('load', () => {
@@ -25,7 +33,7 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !Capacitor.
       .then((reg) => {
         const checkUpdate = () => {
           const now = Date.now();
-          if (now - lastCheck < 15 * 60_000) return;
+          if (now - lastCheck < 60_000) return;
           lastCheck = now;
           void reg.update().catch(() => {});
         };
