@@ -79,19 +79,21 @@ private val SPORTS_CATEGORIES = listOf(
 
 private const val MAX_APPROVED_SPORTS_STREAMS = 25
 
-private val RES_4K_RE = Regex("\\b(?:4k|2160p|uhd|3840x2160)\\b", RegexOption.IGNORE_CASE)
-private val RES_1440_RE = Regex("\\b(?:1440p|2560x1440)\\b", RegexOption.IGNORE_CASE)
-private val RES_1080_RE = Regex("\\b(?:1080[pi]?|fhd|1920x1080)\\b", RegexOption.IGNORE_CASE)
-private val RES_720_RE = Regex("\\b(?:720[pi]?|1280x720)\\b", RegexOption.IGNORE_CASE)
+private val RES_4K_RE = Regex("\\b(?:4k|2160p|uhd|3840\\s*[x\u00d7]\\s*2160)\\b", RegexOption.IGNORE_CASE)
+private val RES_1440_RE = Regex("\\b(?:1440p|2560\\s*[x\u00d7]\\s*1440)\\b", RegexOption.IGNORE_CASE)
+private val RES_1080_RE = Regex("\\b(?:1080[pi]?|fhd|1920\\s*[x\u00d7]\\s*1080)\\b", RegexOption.IGNORE_CASE)
+private val RES_720_RE = Regex("\\b(?:720[pi]?|1280\\s*[x\u00d7]\\s*720)\\b", RegexOption.IGNORE_CASE)
 private val RES_HD_RE = Regex("\\bhd\\b", RegexOption.IGNORE_CASE)
-private val RES_DIM_RE = Regex("\\b(\\d{3,4})x(\\d{3,4})\\b", RegexOption.IGNORE_CASE)
+private val RES_DIM_RE = Regex("\\b(\\d{3,4})\\s*[x\u00d7]\\s*(\\d{3,4})\\b", RegexOption.IGNORE_CASE)
 private val RES_576_RE = Regex("\\b576[pi]?\\b", RegexOption.IGNORE_CASE)
 private val RES_540_RE = Regex("\\b540[pi]?\\b", RegexOption.IGNORE_CASE)
 private val RES_480_RE = Regex("\\b480[pi]?\\b", RegexOption.IGNORE_CASE)
 private val RES_360_RE = Regex("\\b360[pi]?\\b", RegexOption.IGNORE_CASE)
 private val RES_240_RE = Regex("\\b240[pi]?\\b", RegexOption.IGNORE_CASE)
+private val RES_GENERIC_LOW_RE = Regex("\\b([1-6]\\d{2})[pi]\\b", RegexOption.IGNORE_CASE)
 private val RES_SD_RE = Regex("\\b(?:sd|lq|low[\\s._-]?quality|low[\\s._-]?res)\\b", RegexOption.IGNORE_CASE)
 private val LOW_BITRATE_RE = Regex("(?:~?\\s*(?:0\\.\\d+|1\\.[0-5])\\s*mbps|\\b[2-9]\\d{2}\\s*kbps\\b)", RegexOption.IGNORE_CASE)
+private val SLATE_BITRATE_RE = Regex("(?:~?\\s*0\\.[0-6]\\d*\\s*mbps|\\b[1-6]\\d{2}\\s*kbps\\b|\\b\\d{1,2}\\s*kbps\\b)", RegexOption.IGNORE_CASE)
 private val FPS_HIGH_RE = Regex("\\b(?:50|60)\\s?fps\\b|\\b1080p?(?:50|60)\\b|\\b720p?(?:50|60)\\b", RegexOption.IGNORE_CASE)
 
 private fun detectSportsHeight(
@@ -122,6 +124,8 @@ private fun detectSportsHeight(
     if (RES_480_RE.containsMatchIn(combined)) return 480
     if (RES_360_RE.containsMatchIn(combined)) return 360
     if (RES_240_RE.containsMatchIn(combined)) return 240
+    val genericLow = RES_GENERIC_LOW_RE.find(combined)?.groupValues?.get(1)?.toIntOrNull()
+    if (genericLow != null && genericLow in 180..719) return genericLow
     if (RES_HD_RE.containsMatchIn(combined)) return 720
     if (RES_SD_RE.containsMatchIn(combined)) return 480
     return null
@@ -134,6 +138,7 @@ private fun isBelow720pSportsStream(
     val h = detectSportsHeight(stream, health)
     if (h != null && h < 720) return true
     val combined = listOfNotNull(stream.cleanTitle, stream.rawTitle, stream.subtitle).joinToString(" ")
+    if (SLATE_BITRATE_RE.containsMatchIn(combined)) return true
     if (h == null && LOW_BITRATE_RE.containsMatchIn(combined)) return true
     return false
 }

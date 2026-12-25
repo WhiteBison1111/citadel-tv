@@ -1882,10 +1882,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val sampled = mutableListOf<String>()
             val seenSampled = mutableSetOf<String>()
             var round = 0
-            while (sampled.size < 48) {
+            while (sampled.size < 64) {
                 var added = false
                 for (list in buckets.values) {
-                    if (round < list.size && sampled.size < 48) {
+                    if (round < list.size && sampled.size < 64) {
                         val candidate = list[round]
                         if (seenSampled.add(candidate)) sampled.add(candidate)
                         added = true

@@ -490,10 +490,10 @@ export const SportsHubPage: React.FC = () => {
     }
     const picked: string[] = [];
     let round = 0;
-    while (picked.length < 48) {
+    while (picked.length < 64) {
       let addedAny = false;
       for (const list of buckets.values()) {
-        if (round < list.length && picked.length < 48) {
+        if (round < list.length && picked.length < 64) {
           picked.push(list[round]);
           addedAny = true;
         }
@@ -600,9 +600,7 @@ export const SportsHubPage: React.FC = () => {
     if (!hideDeadStreams) {
       return [...rankedMatched.approved, ...rankedMatched.invalid];
     }
-    return rankedMatched.approved.length > 0
-      ? rankedMatched.approved
-      : rankedMatched.invalid.slice(0, MAX_APPROVED_SPORTS_STREAMS);
+    return rankedMatched.approved;
   }, [rankedMatched, streamHealth, hideDeadStreams, verifiedOnly, verifiedStreamsCount]);
 
   const loadSportsAddonCatalogs = async (overrideAddons = addons) => {

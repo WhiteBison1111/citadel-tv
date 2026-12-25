@@ -1,6 +1,9 @@
 package com.normandytv.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -898,6 +901,179 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         return obj["streams"].arrOrNull()?.mapNotNull { parseResolvedStream(it, item.addonName) } ?: emptyList()
     }
 
+    private suspend fun getExternalJson(url: String): JsonObject? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@runCatching null
+                val body = res.body?.string().orEmpty()
+                if (body.isBlank()) return@runCatching null
+                AppJson.decodeFromString<JsonObject>(body)
+            }
+        }.getOrNull()
+    }
+
+    private fun addonBaseUrl(manifestUrl: String): String =
+        manifestUrl.trim().substringBefore("?").removeSuffix("/manifest.json").trimEnd('/')
+
+    private fun hasWholeSportsToken(haystack: String, rawTerm: String): Boolean {
+        val clean = rawTerm.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty() || haystack.isEmpty()) return false
+        return Regex("(?:^|\\s)${Regex.escape(clean)}(?:\\s|$)").containsMatchIn(haystack)
+    }
+
+    private suspend fun fetchSportsStreamsDirectForAddon(
+        event: SportsEvent,
+        addon: InstalledAddon,
+    ): List<ResolvedStream> {
+        val manifestObj = getExternalJson(addon.manifestUrl) ?: return emptyList()
+        val addonDisplayName = manifestObj["name"].str() ?: addon.name
+        val catalogArr = manifestObj["catalogs"].arrOrNull() ?: return emptyList()
+        val replayRe = Regex("replay|re-?watch|watch[\\s._-]?again|highlight|full[\\s._-]?(?:match|game|race)|classic[\\s._-]?(?:match|game)|recap|catch[\\s._-]?up|nflvideo|condensed\\s+game", RegexOption.IGNORE_CASE)
+        val sportsTypes = setOf("tv", "channel", "channels", "sports", "sport", "live", "events", "other")
+        val sportsCatRe = Regex("sport|live|tv|ppv|nfl|nba|mlb|nhl|ufc|mma|soccer|football|f1|racing|espn|dazn|sky|fox|bein|daddy|usa|stream|channel|event|box|golf|tennis|cricket", RegexOption.IGNORE_CASE)
+        val leagueLower = event.leagueLabel.lowercase()
+        val sportLower = event.sport.lowercase()
+
+        data class CatRef(val type: String, val id: String, val score: Int)
+        val cats = catalogArr.mapNotNull { el ->
+            val o = el.objOrNull() ?: return@mapNotNull null
+            val type = o["type"].str() ?: return@mapNotNull null
+            val id = o["id"].str() ?: return@mapNotNull null
+            val name = o["name"].str().orEmpty()
+            val label = "$id $name".lowercase()
+            if (replayRe.containsMatchIn(label)) return@mapNotNull null
+            val isSports = type.lowercase() in sportsTypes || addon.kind == "sports" || sportsCatRe.containsMatchIn("$label $addonDisplayName")
+            if (!isSports) return@mapNotNull null
+            val extras = o["extra"].arrOrNull().orEmpty()
+            val requiresSearch = extras.any { e ->
+                val eo = e.objOrNull() ?: return@any false
+                eo["name"].str().equals("search", true) && eo["isRequired"].boolVal() == true
+            }
+            if (requiresSearch) return@mapNotNull null
+            var sc = 0
+            if (Regex("\\blive\\b|\\btoday\\b").containsMatchIn(label)) sc += 3
+            when (sportLower) {
+                "football" -> {
+                    if (Regex("american[\\s._-]*football|\\bnfl\\b|\\bcfl\\b|\\bncaa\\b").containsMatchIn(label)) sc += 10
+                    else if (Regex("\\bfootball\\b").containsMatchIn(label) && !label.contains("american")) sc -= 5
+                }
+                "soccer" -> {
+                    if (Regex("\\bsoccer\\b|\\bfootball\\b").containsMatchIn(label) && !label.contains("american")) sc += 10
+                }
+                else -> if (label.contains(sportLower)) sc += 10
+            }
+            if (leagueLower.isNotBlank() && label.contains(leagueLower)) sc += 8
+            CatRef(type, id, sc)
+        }.sortedByDescending { it.score }.take(5)
+        if (cats.isEmpty()) return emptyList()
+
+        val base = addonBaseUrl(addon.manifestUrl)
+        val homeTokens = listOf(event.home.shortName, event.home.name, event.home.abbreviation)
+            .map { it.lowercase() }.filter { it.length >= 3 }
+        val awayTokens = listOf(event.away.shortName, event.away.name, event.away.abbreviation)
+            .map { it.lowercase() }.filter { it.length >= 3 }
+        val matchupRe = Regex("\\b(?:vs\\.?|versus|at|v\\.?)\\b|@", RegexOption.IGNORE_CASE)
+
+        data class MatchedMeta(val id: String, val type: String, val name: String, val score: Int, val hitBoth: Boolean)
+        val discovered = coroutineScope {
+            cats.map { cat ->
+                async {
+                    val catUrl = "$base/catalog/${enc(cat.type)}/${enc(cat.id)}.json"
+                    val data = getExternalJson(catUrl) ?: return@async emptyList<MatchedMeta>()
+                    data["metas"].arrOrNull()?.mapNotNull { mEl ->
+                        val m = mEl.objOrNull() ?: return@mapNotNull null
+                        val mId = m["id"].str() ?: return@mapNotNull null
+                        val mName = m["name"].str().orEmpty()
+                        val mType = m["type"].str() ?: cat.type
+                        val desc = m["description"].str().orEmpty()
+                        val genres = m["genres"].arrOrNull()?.mapNotNull { it.str() }?.joinToString(" ").orEmpty()
+                        val rawText = "$mName $desc $genres"
+                        if (replayRe.containsMatchIn(rawText)) return@mapNotNull null
+                        val norm = rawText.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+                        val hitHome = homeTokens.any { hasWholeSportsToken(norm, it) }
+                        val hitAway = awayTokens.any { hasWholeSportsToken(norm, it) }
+                        if (matchupRe.containsMatchIn(mName) && !(hitHome && hitAway)) return@mapNotNull null
+                        if (!hitHome && !hitAway) return@mapNotNull null
+                        MatchedMeta(mId, mType, mName, if (hitHome && hitAway) 160 else 110, hitHome && hitAway)
+                    } ?: emptyList()
+                }
+            }.awaitAll().flatten()
+        }.distinctBy { it.id }.sortedByDescending { it.score }.take(5)
+        if (discovered.isEmpty()) return emptyList()
+
+        val drmRe = Regex("(clear\\s*key|clearkey|widevine|playready|fairplay|nebula\\s*player|plays?\\s+only\\s+in\\s+(?:the\\s+)?nebula|(?:^|[\\s(\\[·|])dash(?:$|[\\s)\\]·|])|\\.mpd(?:[?#]|$))", RegexOption.IGNORE_CASE)
+        val nonStreamUrlRe = Regex("/(?:configure|health)(?:[/?#]|$)|^https?://(?:www\\.)?google\\.com(?:/|$)|premium\\.highfly\\.to|(?:^|[/_.-])(?:_?slate|starting[_-]?soon|offline|placeholder|standby|no[_-]?signal|not[_-]?started|coming[_-]?soon|off[_-]?air|intermission|promo[_-]?loop)(?:[/_.-]|$)", RegexOption.IGNORE_CASE)
+        val promoRe = Regex("support us|donat|ko-fi|patreon|please reinstall|token required|upgrade to (?:premium|watch)|christmas sale|tip:\\s*use an external player|not scheduled|no sources have been scheduled|visit\\s+[\\w.-]+/configure", RegexOption.IGNORE_CASE)
+        val futureSlotRe = Regex("(?:[·|•]\\s*next\\s*(?:[·|•]|$)|(?:^|[·|•]\\s*)next\\s*[|·])|\\b(?:starting\\s+soon|will\\s+be\\s+starting\\s+soon|not\\s+started|coming\\s+soon|standby|off[\\s._-]?air)\\b", RegexOption.IGNORE_CASE)
+        val lowResRe = Regex("(?:\\b(?:576|540|480|360|240|[1-6]\\d{2})[pi]\\b|\\b(?:sd|lq|cam|hdcam|hdts|low[\\s._-]?quality|low[\\s._-]?res)\\b|~?\\s*0\\.[0-6]\\d*\\s*mbps|\\b[1-6]\\d{2}\\s*kbps\\b)", RegexOption.IGNORE_CASE)
+        val dimRe = Regex("\\b(\\d{3,4})\\s*[x\u00d7]\\s*(\\d{3,4})\\b", RegexOption.IGNORE_CASE)
+        val isLive = event.status.equals("live", true)
+
+        return coroutineScope {
+            discovered.map { meta ->
+                async {
+                    val encodedId = enc(meta.id).replace("+", "%20")
+                    val stUrl = "$base/stream/${enc(meta.type)}/$encodedId.json"
+                    val data = getExternalJson(stUrl) ?: return@async emptyList<ResolvedStream>()
+                    val out = mutableListOf<ResolvedStream>()
+                    data["streams"].arrOrNull()?.forEachIndexed { idx, sEl ->
+                        val s = sEl.objOrNull() ?: return@forEachIndexed
+                        val url = s["url"].str() ?: return@forEachIndexed
+                        if (!url.startsWith("http", true)) return@forEachIndexed
+                        if (nonStreamUrlRe.containsMatchIn(url) || drmRe.containsMatchIn(url)) return@forEachIndexed
+                        val sName = s["name"].str().orEmpty()
+                        val sTitle = s["title"].str().orEmpty()
+                        val sDesc = s["description"].str().orEmpty()
+                        val rawInfo = listOf(sName, sTitle, sDesc).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (drmRe.containsMatchIn(rawInfo) || promoRe.containsMatchIn(rawInfo) || replayRe.containsMatchIn(rawInfo)) {
+                            return@forEachIndexed
+                        }
+                        if (sportLower != "soccer" && Regex("\\bsoccer\\s+ppv\\b", RegexOption.IGNORE_CASE).containsMatchIn(rawInfo)) {
+                            return@forEachIndexed
+                        }
+                        if (isLive && futureSlotRe.containsMatchIn(rawInfo)) return@forEachIndexed
+                        val dimMatch = dimRe.find(rawInfo)
+                        val dimHeight = dimMatch?.groupValues?.get(2)?.toIntOrNull()
+                        if (dimHeight != null && dimHeight in 180..719) return@forEachIndexed
+                        if (lowResRe.containsMatchIn(rawInfo)) return@forEachIndexed
+
+                        val combinedLabel = when {
+                            sName.isNotBlank() && sTitle.isNotBlank() && !sTitle.contains(sName, true) -> "$sName · $sTitle"
+                            sTitle.isNotBlank() -> sTitle
+                            sName.isNotBlank() -> sName
+                            else -> meta.name
+                        }
+                        val resBadge = when {
+                            Regex("\\b(?:4k|2160p|uhd|3840\\s*[x\u00d7]\\s*2160)\\b", RegexOption.IGNORE_CASE).containsMatchIn(combinedLabel) -> "4K"
+                            Regex("\\b(?:1080[pi]?|fhd|1920\\s*[x\u00d7]\\s*1080)\\b", RegexOption.IGNORE_CASE).containsMatchIn(combinedLabel) -> "1080p"
+                            Regex("\\b(?:720[pi]?|hd|1280\\s*[x\u00d7]\\s*720)\\b", RegexOption.IGNORE_CASE).containsMatchIn(combinedLabel) -> "720p"
+                            else -> null
+                        }
+                        out.add(
+                            ResolvedStream(
+                                id = "direct-${addon.id}-${meta.id}-$idx",
+                                addonId = addon.id,
+                                addonName = addonDisplayName,
+                                rawTitle = combinedLabel,
+                                cleanTitle = combinedLabel,
+                                subtitle = if (meta.hitBoth) "${event.home.shortName.ifBlank { event.home.name }} vs ${event.away.shortName.ifBlank { event.away.name }}" else meta.name,
+                                url = url,
+                                badges = StreamBadges(resolution = resBadge),
+                                webCompatible = url.contains(".m3u8", true) || url.contains(".mp4", true) || url.contains("hls", true),
+                            ),
+                        )
+                    }
+                    out
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
     suspend fun fetchSportsStreams(event: SportsEvent, addons: List<InstalledAddon>): List<ResolvedStream> {
         val sportsAddons = addons.filter { it.enabled && it.manifestUrl.isNotBlank() }
         val body = buildJsonObject {
@@ -948,8 +1124,31 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             }
             put("includeFallback", true)
         }.toString()
-        val obj = postJson("/api/sports/streams", body)
-        return obj["streams"].arrOrNull()?.mapNotNull { parseResolvedStream(it) } ?: emptyList()
+
+        var workerFailed = false
+        val obj = runCatching { postJson("/api/sports/streams", body) }.getOrElse {
+            workerFailed = true
+            null
+        }
+        val streams = obj?.get("streams")?.arrOrNull()?.mapNotNull { parseResolvedStream(it) }?.toMutableList() ?: mutableListOf()
+        val failedIds = obj?.get("failedAddonIds")?.arrOrNull()?.mapNotNull { it.str() }.orEmpty().toSet()
+
+        val directCandidates = sportsAddons.filter { a ->
+            a.id in failedIds || (workerFailed && (a.kind == "sports" || a.kind == "nuvio" || a.kind == "stremio"))
+        }
+        if (directCandidates.isNotEmpty()) {
+            val directStreams = coroutineScope {
+                directCandidates.map { addon ->
+                    async { runCatching { fetchSportsStreamsDirectForAddon(event, addon) }.getOrDefault(emptyList()) }
+                }.awaitAll().flatten()
+            }
+            val seenUrls = streams.mapNotNull { it.url?.lowercase() }.toMutableSet()
+            for (ds in directStreams) {
+                val u = ds.url?.lowercase() ?: continue
+                if (seenUrls.add(u)) streams.add(ds)
+            }
+        }
+        return streams
     }
 
     suspend fun probeSportsStreams(urls: List<String>, force: Boolean = false): Map<String, StreamHealthInfo> = runCatching {

@@ -6,6 +6,8 @@ import {
   extractM3uHeaderEpgUrls,
   isBelow720pStream,
   isBlockedDrmOrDashStream,
+  isHlsSlateUrl,
+  isSportsPlaceholderOrNonStream,
   matchStreamsForGame,
   optimizeTitle,
   parseEspnMatchSummary,
@@ -1070,10 +1072,15 @@ sportsRoutes.post('/streams', async (c) => {
             if (isBlockedDrmOrDashStream(s)) continue;
             const rawInfo = [s.name, s.title, s.description].filter(Boolean).join(' · ');
             if (ADDON_NOT_A_STREAM_RE.test(rawInfo)) continue;
-            // Skip addon configuration / reinstall notices & token prompts
             if (
-              /please reinstall|token required|visit\s+[\w.-]+\/configure/i.test(rawInfo) ||
-              /\/configure(?:\?|$)/i.test(s.url)
+              isSportsPlaceholderOrNonStream({
+                url: s.url,
+                name: s.name,
+                title: s.title,
+                description: s.description,
+                matchStatus: body.match.status,
+                sport: body.match.sport,
+              })
             ) {
               continue;
             }
@@ -1259,6 +1266,103 @@ function extractMaxHlsHeight(masterPlaylistText: string): number | undefined {
   return maxHeight;
 }
 
+function extractMaxHlsBandwidth(masterPlaylistText: string): number | undefined {
+  let maxBw: number | undefined;
+  const re = /BANDWIDTH\s*=\s*(\d+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masterPlaylistText)) !== null) {
+    const bw = Number.parseInt(m[1], 10);
+    if (Number.isFinite(bw) && bw > 0) {
+      if (maxBw === undefined || bw > maxBw) maxBw = bw;
+    }
+  }
+  return maxBw;
+}
+
+function pickHighestVariantUri(masterPlaylistText: string, baseUrl: string): string | null {
+  const lines = masterPlaylistText.split(/\r?\n/);
+  let bestUri: string | null = null;
+  let bestHeight = -1;
+  let bestBw = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!/^#EXT-X-STREAM-INF:/i.test(line)) continue;
+    const resMatch = line.match(/RESOLUTION\s*=\s*\d+\s*x\s*(\d+)/i);
+    const bwMatch = line.match(/BANDWIDTH\s*=\s*(\d+)/i);
+    const height = resMatch ? Number.parseInt(resMatch[1], 10) : 0;
+    const bw = bwMatch ? Number.parseInt(bwMatch[1], 10) : 0;
+
+    let nextUri: string | null = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const candidate = lines[j].trim();
+      if (!candidate || candidate.startsWith('#')) continue;
+      nextUri = candidate;
+      break;
+    }
+    if (!nextUri) continue;
+    if (height > bestHeight || (height === bestHeight && bw > bestBw)) {
+      try {
+        bestUri = new URL(nextUri, baseUrl).toString();
+        bestHeight = height;
+        bestBw = bw;
+      } catch {
+        // ignore malformed URI
+      }
+    }
+  }
+
+  return bestUri ?? pickFirstPlaylistUri(masterPlaylistText, baseUrl);
+}
+
+function hasVodEndlistSlate(playlistText: string): boolean {
+  return /#EXT-X-ENDLIST\b/i.test(playlistText) || /#EXT-X-PLAYLIST-TYPE\s*:\s*VOD\b/i.test(playlistText);
+}
+
+function extractFirstExtinfSeconds(mediaPlaylistText: string): number | undefined {
+  const m = mediaPlaylistText.match(/#EXTINF\s*:\s*(\d+(?:\.\d+)?)/i);
+  if (!m) return undefined;
+  const val = Number.parseFloat(m[1]);
+  return Number.isFinite(val) && val > 0 ? val : undefined;
+}
+
+function parseTotalSegmentBytes(res: Response): number | undefined {
+  const contentRange = res.headers.get('content-range');
+  if (contentRange) {
+    const m = contentRange.match(/bytes\s+\d+-\d+\/(\d+)/i);
+    if (m) {
+      const total = Number.parseInt(m[1], 10);
+      if (Number.isFinite(total) && total > 0) return total;
+    }
+  }
+  if (res.status === 200) {
+    const contentLength = res.headers.get('content-length');
+    if (contentLength) {
+      const total = Number.parseInt(contentLength, 10);
+      if (Number.isFinite(total) && total > 0) return total;
+    }
+  }
+  return undefined;
+}
+
+function hasSlateSegmentUri(mediaPlaylistText: string, baseUrl: string): boolean {
+  let checked = 0;
+  for (const rawLine of mediaPlaylistText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    checked++;
+    let abs = line;
+    try {
+      abs = new URL(line, baseUrl).toString();
+    } catch {
+      // keep raw
+    }
+    if (isHlsSlateUrl(abs)) return true;
+    if (checked >= 3) break;
+  }
+  return false;
+}
+
 function formatHeightLabel(height: number): string {
   if (height >= 2160) return '4K';
   if (height >= 1440) return '1440p';
@@ -1275,8 +1379,11 @@ async function probeSingleStreamUrl(
   if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
     return { url: rawUrl, status: 'blocked', reason: 'Unsafe URL' };
   }
+  if (isHlsSlateUrl(rawUrl)) {
+    return { url: rawUrl, status: 'dead', reason: 'Stream starting soon (slate)' };
+  }
 
-  const cacheKey = `sports:probe:v2:${rawUrl}`;
+  const cacheKey = `sports:probe:v3:${rawUrl}`;
   if (!force) {
     const cached = await getCachedJson<StreamProbeResult>(env, cacheKey);
     if (cached) return cached;
@@ -1302,7 +1409,7 @@ async function probeSingleStreamUrl(
         Accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, video/*, */*',
         Range: 'bytes=0-16383',
       },
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(6000),
     });
     const latencyMs = Date.now() - start;
     const contentType = res.headers.get('content-type') || '';
@@ -1336,8 +1443,20 @@ async function probeSingleStreamUrl(
       }
 
       if (bodyText.trimStart().startsWith('#EXTM3U')) {
+        if (isHlsSlateUrl(finalUrl)) {
+          return finish({
+            url: rawUrl,
+            status: 'dead',
+            httpCode: res.status,
+            latencyMs,
+            reason: 'Stream starting soon (slate)',
+          });
+        }
+
         const isMaster = /#EXT-X-STREAM-INF/i.test(bodyText);
-        const firstUri = pickFirstPlaylistUri(bodyText, finalUrl);
+        const firstUri = isMaster
+          ? pickHighestVariantUri(bodyText, finalUrl)
+          : pickFirstPlaylistUri(bodyText, finalUrl);
         if (!firstUri) {
           return finish({ url: rawUrl, status: 'dead', httpCode: res.status, latencyMs, reason: 'Empty HLS' });
         }
@@ -1349,12 +1468,40 @@ async function probeSingleStreamUrl(
           detectedHeight = extractMaxHlsHeight(bodyText);
           if (detectedHeight !== undefined) {
             detectedResolution = formatHeightLabel(detectedHeight);
+            if (detectedHeight < 720) {
+              return finish({
+                url: rawUrl,
+                status: 'dead',
+                httpCode: res.status,
+                latencyMs,
+                reason: `Below 720p (${detectedResolution})`,
+              });
+            }
           }
-          // Hop 2: fetch first child media playlist (catches fake-200 -> 400/404 feeds like Kaizu/DaddyLive)
+          const maxBw = extractMaxHlsBandwidth(bodyText);
+          if (maxBw !== undefined && maxBw < 650_000) {
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: res.status,
+              latencyMs,
+              reason: 'Low-bitrate slate',
+            });
+          }
+          if (isHlsSlateUrl(firstUri)) {
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: res.status,
+              latencyMs,
+              reason: 'Stream starting soon (slate)',
+            });
+          }
+          // Hop 2: fetch highest-resolution child media playlist (catches fake-200 -> 400/404 feeds)
           const child = await fetchSafeExternal(firstUri, {
             method: 'GET',
             headers: { Accept: 'application/vnd.apple.mpegurl, */*' },
-            signal: AbortSignal.timeout(3000),
+            signal: AbortSignal.timeout(4500),
           });
           const childCt = child.response.headers.get('content-type') || '';
           if (child.response.status === 403) {
@@ -1387,14 +1534,42 @@ async function probeSingleStreamUrl(
               reason: 'Invalid child playlist',
             });
           }
+          if (isHlsSlateUrl(child.finalUrl) || hasSlateSegmentUri(childText, child.finalUrl)) {
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: child.response.status,
+              latencyMs: Date.now() - start,
+              reason: 'Stream starting soon (slate)',
+            });
+          }
+          if (hasVodEndlistSlate(childText)) {
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: child.response.status,
+              latencyMs: Date.now() - start,
+              reason: 'Placeholder slate (VOD)',
+            });
+          }
           const firstSeg = pickFirstPlaylistUri(childText, child.finalUrl);
           if (firstSeg && isSafeExternalUrl(firstSeg)) {
+            if (isHlsSlateUrl(firstSeg)) {
+              return finish({
+                url: rawUrl,
+                status: 'dead',
+                httpCode: child.response.status,
+                latencyMs: Date.now() - start,
+                reason: 'Stream starting soon (slate)',
+              });
+            }
             try {
               const seg = await fetchSafeExternal(firstSeg, {
                 method: 'GET',
                 headers: { Range: 'bytes=0-0' },
-                signal: AbortSignal.timeout(2200),
+                signal: AbortSignal.timeout(3000),
               });
+              const totalBytes = parseTotalSegmentBytes(seg.response);
               await seg.response.body?.cancel().catch(() => {});
               if (!seg.response.ok && seg.response.status !== 206) {
                 return finish({
@@ -1404,6 +1579,19 @@ async function probeSingleStreamUrl(
                   latencyMs: Date.now() - start,
                   reason: `Segment HTTP ${seg.response.status}`,
                 });
+              }
+              const extinf = extractFirstExtinfSeconds(childText);
+              if (extinf !== undefined && extinf >= 2 && totalBytes !== undefined && totalBytes > 0) {
+                const kbps = Math.round((totalBytes * 8) / (extinf * 1000));
+                if (kbps < 350) {
+                  return finish({
+                    url: rawUrl,
+                    status: 'dead',
+                    httpCode: seg.response.status,
+                    latencyMs: Date.now() - start,
+                    reason: `Static slate (~${kbps} kbps)`,
+                  });
+                }
               }
             } catch {
               return finish({
@@ -1415,13 +1603,32 @@ async function probeSingleStreamUrl(
             }
           }
         } else if (/#EXTINF/i.test(bodyText)) {
+          if (hasSlateSegmentUri(bodyText, finalUrl)) {
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: res.status,
+              latencyMs: Date.now() - start,
+              reason: 'Stream starting soon (slate)',
+            });
+          }
+          if (hasVodEndlistSlate(bodyText)) {
+            return finish({
+              url: rawUrl,
+              status: 'dead',
+              httpCode: res.status,
+              latencyMs: Date.now() - start,
+              reason: 'Placeholder slate (VOD)',
+            });
+          }
           // Single-level media playlist: verify the first segment responds
           try {
             const seg = await fetchSafeExternal(firstUri, {
               method: 'GET',
               headers: { Range: 'bytes=0-0' },
-              signal: AbortSignal.timeout(2500),
+              signal: AbortSignal.timeout(3000),
             });
+            const totalBytes = parseTotalSegmentBytes(seg.response);
             await seg.response.body?.cancel().catch(() => {});
             if (!seg.response.ok && seg.response.status !== 206) {
               return finish({
@@ -1431,6 +1638,19 @@ async function probeSingleStreamUrl(
                 latencyMs: Date.now() - start,
                 reason: `Segment HTTP ${seg.response.status}`,
               });
+            }
+            const extinf = extractFirstExtinfSeconds(bodyText);
+            if (extinf !== undefined && extinf >= 2 && totalBytes !== undefined && totalBytes > 0) {
+              const kbps = Math.round((totalBytes * 8) / (extinf * 1000));
+              if (kbps < 350) {
+                return finish({
+                  url: rawUrl,
+                  status: 'dead',
+                  httpCode: seg.response.status,
+                  latencyMs: Date.now() - start,
+                  reason: `Static slate (~${kbps} kbps)`,
+                });
+              }
             }
           } catch {
             return finish({

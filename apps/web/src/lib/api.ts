@@ -1,5 +1,7 @@
 import {
+  isBelow720pStream,
   isBlockedDrmOrDashStream,
+  isSportsPlaceholderOrNonStream,
   normalizeManifestUrl,
   optimizeTitle,
   type ActorProfile,
@@ -1086,11 +1088,19 @@ async function fetchMatchedSportStreamsDirect(
           const data = (await res.json()) as { streams?: StremioStream[] };
           for (const [idx, s] of (data.streams ?? []).entries()) {
             if (!s?.url || !/^https?:\/\//i.test(s.url)) continue;
+            if (isBlockedDrmOrDashStream(s)) continue;
             const rawInfo = [s.name, s.title, s.description].filter(Boolean).join(' · ');
             if (
-              /support us|donat|ko-fi|patreon|please reinstall|token required|\/configure|clearkey|widevine|plays only in|nebula player/i.test(rawInfo) ||
-              /\/configure(?:\?|$)/i.test(s.url) ||
-              DIRECT_REPLAY_RE.test(rawInfo)
+              /support us|donat|ko-fi|patreon/i.test(rawInfo) ||
+              DIRECT_REPLAY_RE.test(rawInfo) ||
+              isSportsPlaceholderOrNonStream({
+                url: s.url,
+                name: s.name,
+                title: s.title,
+                description: s.description,
+                matchStatus: match.status,
+                sport: match.sport,
+              })
             ) {
               continue;
             }
@@ -1099,6 +1109,17 @@ async function fetchMatchedSportStreamsDirect(
                 ? `${s.name} · ${s.title}`
                 : s.title || s.name || meta.name;
             const opt = optimizeTitle(combinedLabel, optimizerConfig);
+            if (isBelow720pStream(combinedLabel, opt.extractedBadges.resolution)) {
+              continue;
+            }
+            const qualText = `${opt.extractedBadges.resolution ?? ''} ${combinedLabel}`.toLowerCase();
+            let qualityBonus = 0;
+            if (/\b(?:4k|2160p|uhd)\b/.test(qualText)) qualityBonus = 14;
+            else if (/\b(?:1080p?|fhd)\b/.test(qualText)) qualityBonus = 10;
+            else if (/\b(?:720p?|hd)\b/.test(qualText)) qualityBonus = 5;
+            if (/\b(?:50|60)\s?fps\b|\b1080p?(?:50|60)\b|\b720p?(?:50|60)\b/.test(qualText)) {
+              qualityBonus += 3;
+            }
             matchesFound++;
             streams.push({
               id: `direct-${addon.id}-${meta.id}-${idx}`,
@@ -1112,7 +1133,7 @@ async function fetchMatchedSportStreamsDirect(
               logo: meta.poster,
               url: s.url,
               badges: opt.extractedBadges,
-              score,
+              score: score + qualityBonus,
               webCompatible: /\.(m3u8|mp4)(\?|$)|hls/i.test(s.url),
             });
           }
@@ -1213,7 +1234,7 @@ export async function probeSportsStreams(
     '/api/sports/probe-streams',
     { urls: clean, force: Boolean(options?.force) },
     undefined,
-    { timeoutMs: 16_000, signal: options?.signal },
+    { timeoutMs: 24_000, signal: options?.signal },
   );
   return Array.isArray(res.results) ? res.results : [];
 }

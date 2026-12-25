@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_APPROVED_SPORTS_STREAMS,
+  detectStreamHeight,
   getSportsStreamQualityScore,
   isBelow720pStream,
+  isHlsSlateUrl,
+  isSportsPlaceholderOrNonStream,
   rankAndTrimSportsStreams,
   type MatchedSportStream,
   type StreamProbeResult,
@@ -125,5 +128,86 @@ describe('sportsMatcher ranking, 720p minimum & top-25 trim', () => {
     expect(ranked.approved[24].id).toBe('ok-24');
     expect(ranked.invalidCount).toBe(3);
     expect(ranked.invalid.map((s) => s.id)).toEqual(['blocked-1', 'timeout-1', 'dead-1']);
+  });
+
+  it('catches 270p, Unicode × dimensions, and static slate bitrates even when labelled 720p', () => {
+    expect(detectStreamHeight('Feed 270p')).toBe(270);
+    expect(detectStreamHeight('Feed 480×270')).toBe(270);
+    expect(detectStreamHeight('Feed 960×540')).toBe(540);
+    expect(detectStreamHeight('Feed 1920×1080')).toBe(1080);
+    expect(isBelow720pStream('Feed 270p')).toBe(true);
+    expect(isBelow720pStream('Feed 480×270')).toBe(true);
+    expect(isBelow720pStream('Feed 640p')).toBe(true);
+    expect(isBelow720pStream('Soccer PPV 10 · 720p 30fps · ~171 kbps TS')).toBe(true);
+    expect(isBelow720pStream('Feed 720p · ~0.5 Mbps')).toBe(true);
+    expect(isBelow720pStream('Feed 1920×1080 · ~3.7 Mbps TS')).toBe(false);
+  });
+
+  it('detects HLS slate URLs and sports placeholder/future/wrong-sport slots', () => {
+    expect(isHlsSlateUrl('https://b2.papacito.cfd/_slate/A1/s_038.ts')).toBe(true);
+    expect(isHlsSlateUrl('https://cdn.example.com/live/starting_soon/index.m3u8')).toBe(true);
+    expect(isHlsSlateUrl('https://cdn.example.com/offline.m3u8')).toBe(true);
+    expect(isHlsSlateUrl('https://east.papacito.cfd/leaf/23332ca-tsn-1/1798095814/seg_23970.ts')).toBe(false);
+
+    const nowMs = Date.parse('2026-12-25T23:00:00Z');
+    expect(
+      isSportsPlaceholderOrNonStream({
+        url: 'https://www.google.com',
+        name: 'CDN (Premium)',
+        title: '🔒 Upgrade to watch',
+      }),
+    ).toBe(true);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        url: 'https://sports.highfly.to/health',
+        name: 'Tip: Use an external player',
+      }),
+    ).toBe(true);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        url: 'https://stream.example.com/live.m3u8',
+        name: 'Direct Stream · Kaizu | Soccer PPV 7 · CA · Next · Feed 2',
+        matchStatus: 'live',
+        sport: 'football',
+        nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        url: 'https://stream.example.com/live.m3u8',
+        name: 'Direct Stream · Kaizu | DAZN PPV 12 · CA · Next · Feed 1',
+        matchStatus: 'live',
+        sport: 'football',
+        nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        url: 'https://stream.example.com/live.m3u8',
+        name: 'US (ESPN+ 031) | NFL Football: Bills vs. Broncos (2026-12-26 03:00:00) · Feed 1',
+        matchStatus: 'live',
+        sport: 'football',
+        nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        url: 'https://stream.example.com/live.m3u8',
+        name: 'Stream will be starting soon',
+        matchStatus: 'live',
+        sport: 'football',
+        nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        url: 'https://papacito.cfd/m3u/23332ca-tsn-1/live.m3u8',
+        name: 'Leaf (Strong) · CA : TSN 1',
+        title: '1920x1080 · Stereo · ~6.6 Mbps · small delay',
+        matchStatus: 'live',
+        sport: 'football',
+        nowMs,
+      }),
+    ).toBe(false);
   });
 });
