@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Film, History, Loader2, Maximize2, Play, Radio, RefreshCw, Search, Star, Trophy, Tv, Wifi } from 'lucide-react';
 import {
+  MAX_APPROVED_SPORTS_STREAMS,
   SPORT_CATEGORIES,
   SPORT_LEAGUES,
   SPORTS_ADDON_PRESETS,
   findSportLeagueByKey,
   getSportCategory,
+  rankAndTrimSportsStreams,
   sportLeagueKey,
   type M3UChannel,
   type MatchedSportStream,
@@ -549,13 +551,14 @@ export const SportsHubPage: React.FC = () => {
         }
       }
       setStreamHealth((prev) => ({ ...prev, ...next }));
-      // If current preview stream is confirmed non-working, jump to the fastest verified working stream
-      const firstOk = streamsToProbe
-        .filter((s) => next[s.url]?.status === 'ok')
-        .sort((a, b) => (next[a.url]?.latencyMs ?? 9999) - (next[b.url]?.latencyMs ?? 9999))[0];
+      // If current preview stream is confirmed non-working, jump to the highest-quality, lowest-latency verified stream
+      const mergedHealth = { ...streamHealth, ...next };
+      const firstOk = rankAndTrimSportsStreams(streamsToProbe, mergedHealth, {
+        maxApproved: MAX_APPROVED_SPORTS_STREAMS,
+      }).approved.find((s) => mergedHealth[s.url]?.status === 'ok');
       if (firstOk) {
         setPreviewStream((cur) => {
-          const curStatus = cur ? next[cur.url]?.status : undefined;
+          const curStatus = cur ? mergedHealth[cur.url]?.status : undefined;
           return !cur || curStatus !== 'ok' ? firstOk : cur;
         });
       }
@@ -579,54 +582,28 @@ export const SportsHubPage: React.FC = () => {
     };
   }, [activeMatch?.id, matchedStreams]);
 
-  const sortedMatchedStreams = useMemo(() => {
-    const rank = (st: MatchedSportStream): number => {
-      const h = streamHealth[st.url];
-      if (!h) return 1;
-      if (h.status === 'ok') return 0;
-      if (h.status === 'blocked') return 2;
-      if (h.status === 'timeout') return 3;
-      return 4;
-    };
-    return [...matchedStreams].sort((a, b) => {
-      const ra = rank(a);
-      const rb = rank(b);
-      if (ra !== rb) return ra - rb;
-      if (ra === 0) {
-        const la = streamHealth[a.url]?.latencyMs ?? 9999;
-        const lb = streamHealth[b.url]?.latencyMs ?? 9999;
-        if (la !== lb) return la - lb;
-      }
-      return b.score - a.score;
-    });
-  }, [matchedStreams, streamHealth]);
-
-  const deadStreamsCount = useMemo(
+  const rankedMatched = useMemo(
     () =>
-      sortedMatchedStreams.filter((st) => {
-        const s = streamHealth[st.url]?.status;
-        return s === 'dead' || s === 'timeout' || s === 'blocked';
-      }).length,
-    [sortedMatchedStreams, streamHealth],
+      rankAndTrimSportsStreams(matchedStreams, streamHealth, {
+        maxApproved: MAX_APPROVED_SPORTS_STREAMS,
+      }),
+    [matchedStreams, streamHealth],
   );
 
-  const verifiedStreamsCount = useMemo(
-    () =>
-      sortedMatchedStreams.filter((st) => streamHealth[st.url]?.status === 'ok').length,
-    [sortedMatchedStreams, streamHealth],
-  );
+  const deadStreamsCount = rankedMatched.invalidCount;
+  const verifiedStreamsCount = rankedMatched.verifiedCount;
 
   const visibleMatchedStreams = useMemo(() => {
     if (verifiedOnly && verifiedStreamsCount > 0) {
-      return sortedMatchedStreams.filter((st) => streamHealth[st.url]?.status === 'ok');
+      return rankedMatched.approved.filter((st) => streamHealth[st.url]?.status === 'ok');
     }
-    if (!hideDeadStreams) return sortedMatchedStreams;
-    const filtered = sortedMatchedStreams.filter((st) => {
-      const s = streamHealth[st.url]?.status;
-      return s !== 'dead' && s !== 'timeout' && s !== 'blocked';
-    });
-    return filtered.length > 0 ? filtered : sortedMatchedStreams;
-  }, [sortedMatchedStreams, streamHealth, hideDeadStreams, verifiedOnly, verifiedStreamsCount]);
+    if (!hideDeadStreams) {
+      return [...rankedMatched.approved, ...rankedMatched.invalid];
+    }
+    return rankedMatched.approved.length > 0
+      ? rankedMatched.approved
+      : rankedMatched.invalid.slice(0, MAX_APPROVED_SPORTS_STREAMS);
+  }, [rankedMatched, streamHealth, hideDeadStreams, verifiedOnly, verifiedStreamsCount]);
 
   const loadSportsAddonCatalogs = async (overrideAddons = addons) => {
     setLoadingAddonCatalogs(true);
@@ -2543,6 +2520,18 @@ export const SportsHubPage: React.FC = () => {
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
                   <Tv className="h-3.5 w-3.5" />
                   <span>Matched Channels</span>
+                  {rankedMatched.approved.length > 0 && (
+                    <span
+                      title={
+                        rankedMatched.totalApprovedCount > rankedMatched.approved.length
+                          ? `Showing top ${rankedMatched.approved.length} of ${rankedMatched.totalApprovedCount} approved streams sorted by highest quality & lowest latency`
+                          : 'Sorted by highest quality & lowest latency'
+                      }
+                      className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-zinc-200"
+                    >
+                      Top {rankedMatched.approved.length}
+                    </span>
+                  )}
                   {probingStreams && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-zinc-300">
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />

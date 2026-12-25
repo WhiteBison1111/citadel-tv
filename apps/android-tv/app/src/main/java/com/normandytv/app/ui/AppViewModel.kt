@@ -1870,11 +1870,71 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     selectedMatchLoading = false,
                 )
             }
-            val urls = streams.mapNotNull { it.url }.distinct().take(24)
-            if (urls.isNotEmpty()) {
-                val health = runCatching { workerApi.probeSportsStreams(urls) }.getOrDefault(emptyMap())
+            // Sample up to 48 URLs round-robin across (addonName, hostname) so one dead provider
+            // cannot consume all probe slots before checking faster providers.
+            val buckets = linkedMapOf<String, MutableList<String>>()
+            for (s in streams) {
+                val u = s.url?.takeIf { it.startsWith("http", true) } ?: continue
+                val host = runCatching { java.net.URI(u).host?.lowercase() }.getOrNull().orEmpty().ifBlank { "other" }
+                val key = "${s.addonName}|$host"
+                buckets.getOrPut(key) { mutableListOf() }.add(u)
+            }
+            val sampled = mutableListOf<String>()
+            val seenSampled = mutableSetOf<String>()
+            var round = 0
+            while (sampled.size < 48) {
+                var added = false
+                for (list in buckets.values) {
+                    if (round < list.size && sampled.size < 48) {
+                        val candidate = list[round]
+                        if (seenSampled.add(candidate)) sampled.add(candidate)
+                        added = true
+                    }
+                }
+                if (!added) break
+                round++
+            }
+            if (sampled.isNotEmpty()) {
+                val chunks = sampled.chunked(24)
+                val merged = mutableMapOf<String, StreamHealthInfo>()
+                coroutineScope {
+                    val defs = chunks.map { chunk ->
+                        async { runCatching { workerApi.probeSportsStreams(chunk) }.getOrDefault(emptyMap()) }
+                    }
+                    defs.forEach { d -> merged.putAll(d.await()) }
+                }
+                // Infer failing status on untested URLs from hosts where >=2 probed links failed and 0 passed.
+                val hostOk = mutableMapOf<String, Int>()
+                val hostDead = mutableMapOf<String, Int>()
+                val hostReason = mutableMapOf<String, String>()
+                merged.forEach { (u, info) ->
+                    val host = runCatching { java.net.URI(u).host?.lowercase() }.getOrNull().orEmpty()
+                    if (host.isBlank()) return@forEach
+                    when (info.status) {
+                        "ok" -> hostOk[host] = (hostOk[host] ?: 0) + 1
+                        "dead", "blocked", "timeout" -> {
+                            hostDead[host] = (hostDead[host] ?: 0) + 1
+                            if (!hostReason.containsKey(host) && !info.reason.isNullOrBlank()) {
+                                hostReason[host] = info.reason
+                            }
+                        }
+                    }
+                }
+                streams.forEach { s ->
+                    val u = s.url?.takeIf { it.startsWith("http", true) } ?: return@forEach
+                    if (merged.containsKey(u)) return@forEach
+                    val host = runCatching { java.net.URI(u).host?.lowercase() }.getOrNull().orEmpty()
+                    if (host.isNotBlank() && (hostOk[host] ?: 0) == 0 && (hostDead[host] ?: 0) >= 2) {
+                        val r = hostReason[host]
+                        merged[u] = StreamHealthInfo(
+                            url = u,
+                            status = "dead",
+                            reason = if (r != null) "Host failing ($r)" else "Host failing",
+                        )
+                    }
+                }
                 if (_state.value.selectedMatch?.id == event.id) {
-                    _state.update { it.copy(selectedMatchHealth = health) }
+                    _state.update { it.copy(selectedMatchHealth = merged) }
                 }
             }
         }
@@ -1892,7 +1952,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun playSportsStream(event: SportsEvent, stream: ResolvedStream) {
+    fun playSportsStream(event: SportsEvent, stream: ResolvedStream, rankedStreams: List<ResolvedStream>? = null) {
         val url = stream.url
         if (url.isNullOrBlank()) {
             _state.update { it.copy(statusBanner = "Stream URL unavailable") }
@@ -1907,7 +1967,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     subtitle = "${event.leagueLabel} · ${stream.addonName.ifBlank { stream.cleanTitle }}",
                     url = url,
                     isLive = true,
-                    streams = it.selectedMatchStreams,
+                    streams = rankedStreams ?: it.selectedMatchStreams.take(25),
                 ),
             )
         }

@@ -1,4 +1,97 @@
-import type { M3UChannel, MatchedSportStream, SportMatch } from './types.js';
+import type { M3UChannel, MatchedSportStream, SportMatch, StreamProbeResult } from './types.js';
+
+export const MAX_APPROVED_SPORTS_STREAMS = 25;
+
+export function getSportsStreamQualityScore(
+  stream: Pick<MatchedSportStream, 'badges' | 'cleanTitle' | 'channelName' | 'subtitle'>,
+  latencyMs?: number,
+): number {
+  const combined = `${stream.badges?.resolution ?? ''} ${stream.cleanTitle ?? ''} ${stream.channelName ?? ''} ${stream.subtitle ?? ''}`.toLowerCase();
+  let score = 10;
+  if (/\b(?:4k|2160p|uhd|3840x2160)\b/.test(combined)) {
+    score = 40;
+  } else if (/\b(?:1080p?|fhd|1920x1080)\b/.test(combined)) {
+    score = 30;
+  } else if (/\b(?:720p?|hd|1280x720)\b/.test(combined)) {
+    score = 20;
+  } else if (/\b(?:sd|540p|480p|360p)\b/.test(combined)) {
+    score = 0;
+  }
+  if (/\b(?:50|60)\s?fps\b|\b1080p?(?:50|60)\b|\b720p?(?:50|60)\b/.test(combined)) {
+    score += 5;
+  }
+  if (typeof latencyMs === 'number' && latencyMs > 2500) {
+    score -= 15;
+  }
+  return score;
+}
+
+export interface RankedSportsStreams {
+  approved: MatchedSportStream[];
+  invalid: MatchedSportStream[];
+  totalApprovedCount: number;
+  verifiedCount: number;
+  invalidCount: number;
+}
+
+export function rankAndTrimSportsStreams(
+  streams: MatchedSportStream[],
+  streamHealth: Record<string, StreamProbeResult | undefined>,
+  options?: { maxApproved?: number },
+): RankedSportsStreams {
+  const maxApproved = options?.maxApproved ?? MAX_APPROVED_SPORTS_STREAMS;
+  const approvedAll: MatchedSportStream[] = [];
+  const invalid: MatchedSportStream[] = [];
+
+  for (const st of streams) {
+    const status = st.url ? streamHealth[st.url]?.status : undefined;
+    if (status === 'dead' || status === 'blocked' || status === 'timeout') {
+      invalid.push(st);
+    } else {
+      approvedAll.push(st);
+    }
+  }
+
+  approvedAll.sort((a, b) => {
+    const ha = a.url ? streamHealth[a.url] : undefined;
+    const hb = b.url ? streamHealth[b.url] : undefined;
+    const verifiedA = ha?.status === 'ok' ? 0 : 1;
+    const verifiedB = hb?.status === 'ok' ? 0 : 1;
+    if (verifiedA !== verifiedB) return verifiedA - verifiedB;
+
+    const qA = getSportsStreamQualityScore(a, ha?.latencyMs);
+    const qB = getSportsStreamQualityScore(b, hb?.latencyMs);
+    if (qA !== qB) return qB - qA;
+
+    if (verifiedA === 0) {
+      const lA = ha?.latencyMs ?? 9999;
+      const lB = hb?.latencyMs ?? 9999;
+      if (lA !== lB) return lA - lB;
+    }
+
+    return b.score - a.score;
+  });
+
+  const invalidOrder: Record<string, number> = { blocked: 0, timeout: 1, dead: 2 };
+  invalid.sort((a, b) => {
+    const sa = (a.url ? streamHealth[a.url]?.status : undefined) ?? 'dead';
+    const sb = (b.url ? streamHealth[b.url]?.status : undefined) ?? 'dead';
+    return (invalidOrder[sa] ?? 2) - (invalidOrder[sb] ?? 2);
+  });
+
+  const approved = approvedAll.slice(0, Math.max(0, maxApproved));
+  const verifiedCount = approved.filter(
+    (st) => st.url && streamHealth[st.url]?.status === 'ok',
+  ).length;
+
+  return {
+    approved,
+    invalid,
+    totalApprovedCount: approvedAll.length,
+    verifiedCount,
+    invalidCount: invalid.length,
+  };
+}
 
 const TEAM_ALIASES: Record<string, string[]> = {
   'manchester united': ['man utd', 'man united', 'mufc'],

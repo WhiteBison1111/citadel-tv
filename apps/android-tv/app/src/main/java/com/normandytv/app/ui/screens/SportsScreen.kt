@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -30,16 +33,21 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -69,33 +77,45 @@ private val SPORTS_CATEGORIES = listOf(
     "golf" to "Golf",
 )
 
+private const val MAX_APPROVED_SPORTS_STREAMS = 25
+
+private val RES_4K_RE = Regex("\\b(?:4k|2160p|uhd|3840x2160)\\b", RegexOption.IGNORE_CASE)
+private val RES_1080_RE = Regex("\\b(?:1080p?|fhd|1920x1080)\\b", RegexOption.IGNORE_CASE)
+private val RES_720_RE = Regex("\\b(?:720p?|hd|1280x720)\\b", RegexOption.IGNORE_CASE)
+private val RES_SD_RE = Regex("\\b(?:sd|540p|480p|360p)\\b", RegexOption.IGNORE_CASE)
+private val FPS_HIGH_RE = Regex("\\b(?:50|60)\\s?fps\\b|\\b1080p?(?:50|60)\\b|\\b720p?(?:50|60)\\b", RegexOption.IGNORE_CASE)
+
+private fun sportsQualityScore(stream: ResolvedStream, latencyMs: Int?): Int {
+    val combined = listOfNotNull(stream.badges.resolution, stream.cleanTitle, stream.rawTitle, stream.subtitle).joinToString(" ")
+    var score = when {
+        RES_4K_RE.containsMatchIn(combined) -> 40
+        RES_1080_RE.containsMatchIn(combined) -> 30
+        RES_720_RE.containsMatchIn(combined) -> 20
+        RES_SD_RE.containsMatchIn(combined) -> 0
+        else -> 10
+    }
+    if (FPS_HIGH_RE.containsMatchIn(combined)) score += 5
+    if (latencyMs != null && latencyMs > 2500) score -= 15
+    return score
+}
+
 @Composable
 fun SportsScreen(
     state: AppUiState,
     accentColor: Color,
+    gridState: LazyGridState = rememberLazyGridState(),
+    restoreFocusKey: String? = null,
+    onFocusRestored: () -> Unit = {},
     onSelectSport: (String) -> Unit,
     onSelectLeagueFilter: (String) -> Unit,
     onToggleFavoriteSport: (String) -> Unit,
     onOpenMatch: (SportsEvent) -> Unit,
-    onCloseMatch: () -> Unit,
-    onPlayMatchStream: (SportsEvent, ResolvedStream) -> Unit,
     onPlayAddonItem: (SportsAddonItem) -> Unit,
 ) {
-    // Full-pane Match Hub overlay when a game is selected.
-    val selectedMatch = state.selectedMatch
-    if (selectedMatch != null) {
-        SportsMatchHubOverlay(
-            match = selectedMatch,
-            state = state,
-            accentColor = accentColor,
-            onBack = onCloseMatch,
-            onPlayStream = { stream -> onPlayMatchStream(selectedMatch, stream) },
-        )
-        return
-    }
-
     var mode by remember { mutableStateOf("scores") } // scores | channels | replays
     var selectedAddonGroup by remember { mutableStateOf("All") }
+    val scoreboardPillFocusRequester = remember { FocusRequester() }
+    val restoreCardFocusRequester = remember { FocusRequester() }
 
     val orderedSports = remember(state.favoriteSports) {
         val favs = state.favoriteSports.toSet()
@@ -104,6 +124,27 @@ fun SportsScreen(
     val filteredMatches = remember(state.sportsEvents, state.sportsLeagueFilter) {
         if (state.sportsLeagueFilter == "all") state.sportsEvents
         else state.sportsEvents.filter { it.leagueId == state.sportsLeagueFilter }
+    }
+
+    LaunchedEffect(restoreFocusKey, filteredMatches.size) {
+        if (restoreFocusKey == null) return@LaunchedEffect
+        val exists = mode == "scores" && filteredMatches.any { "${it.leagueId}-${it.id}" == restoreFocusKey }
+        repeat(6) {
+            withFrameNanos { }
+            val target = if (exists) restoreCardFocusRequester else scoreboardPillFocusRequester
+            if (runCatching { target.requestFocus() }.isSuccess) {
+                onFocusRestored()
+                return@LaunchedEffect
+            }
+        }
+        onFocusRestored()
+    }
+
+    LaunchedEffect(state.sportsLoading) {
+        if (!state.sportsLoading && mode == "scores" && filteredMatches.isEmpty() && restoreFocusKey == null) {
+            withFrameNanos { }
+            runCatching { scoreboardPillFocusRequester.requestFocus() }
+        }
     }
 
     Column(
@@ -117,7 +158,13 @@ fun SportsScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvPillButton("Scoreboard", accentColor, selected = mode == "scores", onClick = { mode = "scores" })
+                TvPillButton(
+                    "Scoreboard",
+                    accentColor,
+                    selected = mode == "scores",
+                    modifier = Modifier.focusRequester(scoreboardPillFocusRequester),
+                    onClick = { mode = "scores" },
+                )
                 TvPillButton("Live Channels", accentColor, selected = mode == "channels", onClick = { mode = "channels"; selectedAddonGroup = "All" })
                 TvPillButton("Replays", accentColor, selected = mode == "replays", onClick = { mode = "replays"; selectedAddonGroup = "All" })
             }
@@ -188,6 +235,7 @@ fun SportsScreen(
                 }
             } else {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(265.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -195,7 +243,12 @@ fun SportsScreen(
                 ) {
                     items(filteredMatches, key = { "${it.leagueId}-${it.id}" }) { ev ->
                         val isLive = ev.isLive
-                        TvFocusableCard(accentColor = accentColor, onClick = { onOpenMatch(ev) }) {
+                        val cardKey = "${ev.leagueId}-${ev.id}"
+                        TvFocusableCard(
+                            accentColor = accentColor,
+                            modifier = if (cardKey == restoreFocusKey) Modifier.focusRequester(restoreCardFocusRequester) else Modifier,
+                            onClick = { onOpenMatch(ev) },
+                        ) {
                             Column(Modifier.padding(14.dp)) {
                                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Text(ev.leagueLabel, color = CitadelColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -287,39 +340,59 @@ fun SportsScreen(
 }
 
 @Composable
-private fun SportsMatchHubOverlay(
+fun SportsMatchHubOverlay(
     match: SportsEvent,
     state: AppUiState,
     accentColor: Color,
     onBack: () -> Unit,
-    onPlayStream: (ResolvedStream) -> Unit,
+    onPlayStream: (ResolvedStream, List<ResolvedStream>) -> Unit,
 ) {
     var hubTab by remember { mutableStateOf("streams") } // streams | stats | boxscore | plays
     var showInvalid by remember(state.appearance.autoHideInvalidSportsLinks) {
         mutableStateOf(!state.appearance.autoHideInvalidSportsLinks)
     }
     var boxTeamIdx by remember { mutableIntStateOf(0) }
+    val watchLiveFocusRequester = remember { FocusRequester() }
+    val firstStreamFocusRequester = remember { FocusRequester() }
+    var autoFocusedFirstStream by remember(match.id) { mutableStateOf(false) }
 
     val summary = state.selectedMatchSummary
     val healthMap = state.selectedMatchHealth
 
-    val (workingStreams, invalidStreams) = remember(state.selectedMatchStreams, healthMap) {
+    val (workingStreams, invalidStreams, totalApprovedCount) = remember(state.selectedMatchStreams, healthMap) {
         val good = mutableListOf<ResolvedStream>()
         val bad = mutableListOf<ResolvedStream>()
         state.selectedMatchStreams.forEach { s ->
             val st = s.url?.let { healthMap[it]?.status }
             if (st == "dead" || st == "blocked" || st == "timeout") bad.add(s) else good.add(s)
         }
-        val sortedGood = good.sortedBy { s ->
-            val lat = s.url?.let { healthMap[it]?.latencyMs }
-            val st = s.url?.let { healthMap[it]?.status }
-            when {
-                st == "ok" && lat != null -> lat
-                st == "ok" -> 5000
-                else -> 9999
+        val sortedGood = good.sortedWith(
+            compareBy<ResolvedStream> { s -> if (s.url?.let { healthMap[it]?.status } == "ok") 0 else 1 }
+                .thenByDescending { s -> sportsQualityScore(s, s.url?.let { healthMap[it]?.latencyMs }) }
+                .thenBy { s -> s.url?.let { healthMap[it]?.latencyMs } ?: 9999 },
+        )
+        val invalidOrder = mapOf("blocked" to 0, "timeout" to 1, "dead" to 2)
+        val sortedBad = bad.sortedBy { s -> invalidOrder[s.url?.let { healthMap[it]?.status }] ?: 2 }
+        Triple(sortedGood.take(MAX_APPROVED_SPORTS_STREAMS), sortedBad, sortedGood.size)
+    }
+
+    LaunchedEffect(match.id) {
+        repeat(6) {
+            withFrameNanos { }
+            if (runCatching { watchLiveFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+
+    LaunchedEffect(state.selectedMatchLoading, workingStreams.size, hubTab) {
+        if (!state.selectedMatchLoading && hubTab == "streams" && workingStreams.isNotEmpty() && !autoFocusedFirstStream) {
+            repeat(6) {
+                withFrameNanos { }
+                if (runCatching { firstStreamFocusRequester.requestFocus() }.isSuccess) {
+                    autoFocusedFirstStream = true
+                    return@LaunchedEffect
+                }
             }
         }
-        sortedGood to bad
     }
 
     Column(
@@ -365,7 +438,13 @@ private fun SportsMatchHubOverlay(
 
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TvPillButton("Watch Live (${workingStreams.size})", accentColor, selected = hubTab == "streams", onClick = { hubTab = "streams" })
+            TvPillButton(
+                "Watch Live (${workingStreams.size})",
+                accentColor,
+                selected = hubTab == "streams",
+                modifier = Modifier.focusRequester(watchLiveFocusRequester),
+                onClick = { hubTab = "streams" },
+            )
             TvPillButton("Stats & Leaders", accentColor, selected = hubTab == "stats", onClick = { hubTab = "stats" })
             TvPillButton("Box Score", accentColor, selected = hubTab == "boxscore", onClick = { hubTab = "boxscore" })
             TvPillButton("Key Plays", accentColor, selected = hubTab == "plays", onClick = { hubTab = "plays" })
@@ -384,15 +463,33 @@ private fun SportsMatchHubOverlay(
             ) {
                 when (hubTab) {
                     "streams" -> {
-                        if (invalidStreams.isNotEmpty()) {
-                            item {
-                                TvPillButton(
-                                    label = if (showInvalid) "Hide Invalid Links (${invalidStreams.size})" else "Show Invalid Links (${invalidStreams.size})",
-                                    icon = if (showInvalid) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    accentColor = CitadelColors.Rose,
-                                    selected = showInvalid,
-                                    onClick = { showInvalid = !showInvalid },
-                                )
+                        item {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (workingStreams.isNotEmpty()) {
+                                    Text(
+                                        if (totalApprovedCount > workingStreams.size) {
+                                            "Top ${workingStreams.size} of $totalApprovedCount · Highest Quality & Lowest Latency"
+                                        } else {
+                                            "Sorted by Highest Quality & Lowest Latency"
+                                        },
+                                        color = CitadelColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (invalidStreams.isNotEmpty()) {
+                                    TvPillButton(
+                                        label = if (showInvalid) "Hide Invalid Links (${invalidStreams.size})" else "Show Invalid Links (${invalidStreams.size})",
+                                        icon = if (showInvalid) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        accentColor = CitadelColors.Rose,
+                                        selected = showInvalid,
+                                        onClick = { showInvalid = !showInvalid },
+                                    )
+                                }
                             }
                         }
                         if (workingStreams.isEmpty() && !showInvalid) {
@@ -405,12 +502,13 @@ private fun SportsMatchHubOverlay(
                             }
                         }
                         val shown = if (showInvalid) workingStreams + invalidStreams else workingStreams
-                        items(shown, key = { "${it.id}-${it.url.orEmpty()}" }) { s ->
+                        itemsIndexed(shown, key = { idx, it -> "$idx-${it.id}-${it.url.orEmpty()}" }) { idx, s ->
                             val health = s.url?.let { healthMap[it] }
                             val isBad = health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout"
                             TvFocusableCard(
                                 accentColor = if (isBad) CitadelColors.Rose else accentColor,
-                                onClick = { onPlayStream(s) },
+                                modifier = if (idx == 0) Modifier.focusRequester(firstStreamFocusRequester) else Modifier,
+                                onClick = { onPlayStream(s, workingStreams) },
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -429,6 +527,16 @@ private fun SportsMatchHubOverlay(
                                         }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (!s.badges.resolution.isNullOrBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0x26FFFFFF))
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                            ) {
+                                                Text(s.badges.resolution!!, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
                                         when (health?.status) {
                                             "ok" -> Text(
                                                 if (health.latencyMs != null) "● ${health.latencyMs}ms" else "● LIVE",
@@ -443,7 +551,27 @@ private fun SportsMatchHubOverlay(
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
-                                        TvPillButton("Play", accentColor, icon = Icons.Rounded.PlayArrow, selected = !isBad, onClick = { onPlayStream(s) })
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(if (isBad) Color(0x33F43F5E) else accentColor)
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = if (isBad) Color.White else Color.Black,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                "Play",
+                                                color = if (isBad) Color.White else Color.Black,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
                                     }
                                 }
                             }

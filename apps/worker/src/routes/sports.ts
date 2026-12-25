@@ -1098,6 +1098,14 @@ sportsRoutes.post('/streams', async (c) => {
               (s.behaviorHints as { proxyHeaders?: { request?: Record<string, string> } } | undefined)
                 ?.proxyHeaders?.request,
             );
+            const qualText = `${optimized.extractedBadges.resolution ?? ''} ${combinedLabel}`.toLowerCase();
+            let qualityBonus = 0;
+            if (/\b(?:4k|2160p|uhd)\b/.test(qualText)) qualityBonus = 14;
+            else if (/\b(?:1080p?|fhd)\b/.test(qualText)) qualityBonus = 10;
+            else if (/\b(?:720p?|hd)\b/.test(qualText)) qualityBonus = 5;
+            if (/\b(?:50|60)\s?fps\b|\b1080p?(?:50|60)\b|\b720p?(?:50|60)\b/.test(qualText)) {
+              qualityBonus += 3;
+            }
             const subtitle = hitBothTeams
               ? `${body.match.home.shortName} vs ${body.match.away.shortName}`
               : optimizeTitle(meta.name, optConfig).cleanTitle || meta.name;
@@ -1113,7 +1121,7 @@ sportsRoutes.post('/streams', async (c) => {
               logo: meta.poster,
               url: s.url,
               badges: optimized.extractedBadges,
-              score: needsCustomHeaders ? matchScore - 30 : matchScore,
+              score: (needsCustomHeaders ? matchScore - 30 : matchScore) + qualityBonus,
               webCompatible: s.url.includes('.m3u8') || s.url.includes('.mp4') || s.url.includes('hls'),
             });
           }

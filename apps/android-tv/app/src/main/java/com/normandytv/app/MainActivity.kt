@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +60,7 @@ import com.normandytv.app.ui.screens.LiveTvScreen
 import com.normandytv.app.ui.screens.ProfilesScreen
 import com.normandytv.app.ui.screens.SearchScreen
 import com.normandytv.app.ui.screens.SettingsScreen
+import com.normandytv.app.ui.screens.SportsMatchHubOverlay
 import com.normandytv.app.ui.screens.SportsScreen
 import com.normandytv.app.ui.screens.TitleDetailScreen
 import com.normandytv.app.ui.screens.TvQrSetupDialog
@@ -120,6 +122,16 @@ class MainActivity : ComponentActivity() {
                     val now = System.currentTimeMillis()
                     if (now - lastBackMs < 2000L) {
                         finish()
+                    } else if (state.selectedMatch != null) {
+                        // Full-screen Sports Match Hub without NavRail so focus cannot jump back to Profile while loading/browsing streams.
+                        val match = state.selectedMatch!!
+                        SportsMatchHubOverlay(
+                            match = match,
+                            state = state,
+                            accentColor = accent,
+                            onBack = { vm.closeSportsMatch() },
+                            onPlayStream = { stream, approvedList -> vm.playSportsStream(match, stream, approvedList) },
+                        )
                     } else {
                         lastBackMs = now
                         Toast.makeText(this@MainActivity, "Press Back again to exit Citadel TV", Toast.LENGTH_SHORT).show()
@@ -143,6 +155,8 @@ class MainActivity : ComponentActivity() {
                 val homeListState = rememberLazyListState()
                 val homeShelfStates = remember { mutableMapOf<String, LazyListState>() }
                 var lastOpenedHomeCardKey by remember { mutableStateOf<String?>(null) }
+                val sportsGridState = rememberLazyGridState()
+                var lastOpenedMatchKey by remember { mutableStateOf<String?>(null) }
                 var prevHomeProfileId by remember { mutableStateOf(state.activeProfileId) }
                 var prevHomeGenre by remember { mutableStateOf(state.activeGenre) }
                 LaunchedEffect(state.activeProfileId, state.activeGenre) {
@@ -216,6 +230,16 @@ class MainActivity : ComponentActivity() {
                             onToggleEpisodeWatched = { item, imdb, s, e -> vm.toggleEpisodeWatched(item, imdb, s, e) },
                             onLoadEpisodeStreams = { item, s, e -> vm.loadEpisodeStreams(item, s, e) },
                         )
+                    } else if (state.selectedMatch != null) {
+                        // Full-screen Sports Match Hub without NavRail so focus cannot jump back to Profile while loading/browsing streams.
+                        val match = state.selectedMatch!!
+                        SportsMatchHubOverlay(
+                            match = match,
+                            state = state,
+                            accentColor = accent,
+                            onBack = { vm.closeSportsMatch() },
+                            onPlayStream = { stream, approvedList -> vm.playSportsStream(match, stream, approvedList) },
+                        )
                     } else {
                         // True side-by-side Row so Left/Right D-pad jumps cleanly between NavRail and the page at ANY scroll depth.
                         Row(Modifier.fillMaxSize()) {
@@ -286,12 +310,16 @@ class MainActivity : ComponentActivity() {
                                         AppTab.SPORTS -> SportsScreen(
                                             state = state,
                                             accentColor = accent,
+                                            gridState = sportsGridState,
+                                            restoreFocusKey = lastOpenedMatchKey,
+                                            onFocusRestored = { lastOpenedMatchKey = null },
                                             onSelectSport = { vm.refreshSports(it) },
                                             onSelectLeagueFilter = { vm.selectSportsLeagueFilter(it) },
                                             onToggleFavoriteSport = { vm.toggleFavoriteSport(it) },
-                                            onOpenMatch = { vm.openSportsMatch(it) },
-                                            onCloseMatch = { vm.closeSportsMatch() },
-                                            onPlayMatchStream = { ev, st -> vm.playSportsStream(ev, st) },
+                                            onOpenMatch = { ev ->
+                                                lastOpenedMatchKey = "${ev.leagueId}-${ev.id}"
+                                                vm.openSportsMatch(ev)
+                                            },
                                             onPlayAddonItem = { vm.playSportsAddonItem(it) },
                                         )
                                         AppTab.WETUBE -> WeTubeScreen(
