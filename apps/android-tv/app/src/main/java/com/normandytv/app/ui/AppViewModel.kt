@@ -32,6 +32,7 @@ import com.normandytv.app.data.SportLeagueSummary
 import com.normandytv.app.data.SportsAddonItem
 import com.normandytv.app.data.SportsEvent
 import com.normandytv.app.data.SportsMatchSummary
+import com.normandytv.app.data.StreamConnectingState
 import com.normandytv.app.data.StreamHealthInfo
 import com.normandytv.app.data.SupabaseConfig
 import com.normandytv.app.data.SupabaseSyncClient
@@ -47,6 +48,7 @@ import com.normandytv.app.data.canonicalWatchMediaId
 import com.normandytv.app.data.dedupeWatchHistory
 import com.normandytv.app.data.isSameWatchShow
 import com.normandytv.app.data.normalizeWatchTitle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -55,6 +57,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import java.time.Instant
 
@@ -128,6 +131,7 @@ data class AppUiState(
     val wetubeCategory: String = "all",
     val wetubeLoading: Boolean = false,
     val activePlayback: PlaybackRequest? = null,
+    val streamConnecting: StreamConnectingState? = null,
     val showQrDialog: Boolean = false,
     val statusBanner: String? = null,
     val cwMenuEntry: WatchHistoryEntry? = null,
@@ -217,6 +221,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             s.activePlayback != null -> _state.update { it.copy(activePlayback = null) }
+            s.streamConnecting != null -> cancelStreamConnecting()
             s.selectedTitle != null -> _state.update { it.copy(selectedTitle = null, selectedDetails = null) }
             s.selectedMatch != null -> closeSportsMatch()
             s.activeTab != AppTab.HOME -> _state.update { it.copy(activeTab = AppTab.HOME) }
@@ -938,6 +943,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var prefetchedNextKey: String? = null
     private var prefetchedNextRequest: PlaybackRequest? = null
     private var prefetchingKey: String? = null
+    private var playMediaJob: Job? = null
+    private var activePlayRequestId: Long = 0L
+
+    fun cancelStreamConnecting() {
+        activePlayRequestId++
+        playMediaJob?.cancel()
+        playMediaJob = null
+        _state.update { it.copy(streamConnecting = null) }
+    }
 
     private suspend fun resolveNextEpisode(mediaId: String, currentSeason: Int, currentEpisode: Int): EpisodeItem? {
         val currentSeasonEps = _state.value.seasonEpisodes
@@ -1062,7 +1076,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefetchedNextKey = null
         prefetchedNextRequest = null
         prefetchingKey = null
-        viewModelScope.launch {
+        playMediaJob?.cancel()
+        val reqId = ++activePlayRequestId
+        playMediaJob = viewModelScope.launch {
             var resolvedSeason = season
             var resolvedEpisode = episode
             var resolvedEpisodeTitle = episodeTitle
@@ -1086,85 +1102,174 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     resolvedEpisode = 1
                 }
             }
-            _state.update { it.copy(statusBanner = "Finding best stream for ${item.name}...") }
-            val details = _state.value.selectedDetails?.takeIf {
-                it.id == item.id || (!it.imdbId.isNullOrBlank() && it.imdbId == item.imdbId)
-            }
-            val baseImdb = details?.imdbId ?: item.imdbId ?: item.id
-            val initialCast = details?.cast.orEmpty().ifEmpty { creditsCache["${item.type}:${item.id}"].orEmpty() }
-            if (initialCast.isNotEmpty()) {
-                creditsCache["${item.type}:${item.id}"] = initialCast
-            }
-            val streamId = if (resolvedSeason != null && resolvedEpisode != null) "$baseImdb:$resolvedSeason:$resolvedEpisode" else baseImdb
-            val streams = if (explicitStream != null) {
-                listOf(explicitStream) + _state.value.titleStreams
-            } else {
-                runCatching { workerApi.fetchStreamsForTitle(_state.value.addons, item.type, streamId) }.getOrDefault(emptyList())
-            }
-            val chosen = explicitStream ?: streams.firstOrNull { !it.url.isNullOrBlank() } ?: streams.firstOrNull()
-            if (chosen == null) {
-                _state.update { it.copy(statusBanner = "No playable streams found for ${item.name}") }
-                return@launch
-            }
-            val directUrl = if (!chosen.url.isNullOrBlank()) chosen.url else runCatching { workerApi.resolveDebridUrl(chosen) }.getOrNull()
-            if (directUrl.isNullOrBlank()) {
-                _state.update { it.copy(statusBanner = "Stream requires Debrid token (configure on Web/PC)") }
-                return@launch
-            }
-            val subs = runCatching {
-                workerApi.fetchSubtitles(
-                    addons = _state.value.addons,
-                    type = item.type,
-                    id = streamId,
-                    filename = chosen.rawTitle,
-                    title = item.name,
-                    releaseYear = (details?.releaseDate ?: item.releaseInfo)?.take(4),
-                    season = resolvedSeason,
-                    episode = resolvedEpisode,
-                    preferredLanguages = listOf(_state.value.appearance.preferredSubLang),
-                )
-            }.getOrDefault(emptyList())
-            val segs = if (baseImdb.isNotBlank()) runCatching { workerApi.fetchSegments(baseImdb, item.type, resolvedSeason, resolvedEpisode) }.getOrNull() else null
+            val epSubtitle = if (resolvedSeason != null && resolvedEpisode != null) {
+                "S${"%02d".format(resolvedSeason)}E${"%02d".format(resolvedEpisode)}${if (!resolvedEpisodeTitle.isNullOrBlank()) " · $resolvedEpisodeTitle" else ""}"
+            } else null
             _state.update {
                 it.copy(
                     statusBanner = null,
-                    activePlayback = PlaybackRequest(
-                        mediaId = item.id,
-                        mediaType = item.type,
+                    streamConnecting = StreamConnectingState(
                         title = item.name,
-                        subtitle = if (resolvedSeason != null && resolvedEpisode != null) "S${"%02d".format(resolvedSeason)}E${"%02d".format(resolvedEpisode)}${if (!resolvedEpisodeTitle.isNullOrBlank()) " · $resolvedEpisodeTitle" else ""}" else chosen.addonName,
-                        poster = item.poster,
-                        backdrop = item.background,
-                        season = resolvedSeason,
-                        episode = resolvedEpisode,
-                        episodeTitle = resolvedEpisodeTitle,
-                        url = directUrl,
-                        startPositionSec = resolvedResumeSec,
-                        externalSubtitles = subs,
-                        streams = streams,
-                        segments = segs,
-                        imdbId = baseImdb,
-                        originalLanguage = details?.originalLanguage,
-                        cast = initialCast,
+                        subtitle = epSubtitle,
+                        backdrop = item.background ?: item.poster,
+                        stage = "Searching for streams...",
                     ),
                 )
             }
-            if (item.isSeries && resolvedSeason != null && resolvedEpisode != null) {
-                attachNextEpisodeAsync(item.id, resolvedSeason, resolvedEpisode)
-            }
-            // Prefetch cast credits in background when started from Continue Watching / Hero quick-play
-            if (initialCast.isEmpty()) {
-                launch {
-                    val fetched = ensureCastFor(item.type, item.id, baseImdb)
-                    if (fetched.isNotEmpty()) {
-                        _state.update {
-                            if (it.activePlayback?.mediaId == item.id) {
-                                it.copy(activePlayback = it.activePlayback.copy(cast = fetched))
-                            } else {
-                                it
+            try {
+                var details = _state.value.selectedDetails?.takeIf {
+                    it.id == item.id || (!it.imdbId.isNullOrBlank() && it.imdbId == item.imdbId)
+                }
+                var baseImdb = details?.imdbId ?: item.imdbId ?: item.id
+                // Ensure Continue Watching / Hero / Quick-Play TMDB IDs resolve to IMDb IDs before querying addons
+                if (!baseImdb.startsWith("tt") && item.id.startsWith("tmdb:")) {
+                    val fetchedDetails = runCatching {
+                        withTimeoutOrNull(4_500L) { workerApi.fetchTitleDetails(item.type, item.id) }
+                    }.getOrNull()
+                    if (reqId != activePlayRequestId) return@launch
+                    if (fetchedDetails != null) {
+                        details = fetchedDetails
+                        baseImdb = fetchedDetails.imdbId?.takeIf { it.isNotBlank() } ?: baseImdb
+                    }
+                }
+                val initialCast = details?.cast.orEmpty().ifEmpty { creditsCache["${item.type}:${item.id}"].orEmpty() }
+                if (initialCast.isNotEmpty()) {
+                    creditsCache["${item.type}:${item.id}"] = initialCast
+                }
+                val streamId = if (resolvedSeason != null && resolvedEpisode != null) "$baseImdb:$resolvedSeason:$resolvedEpisode" else baseImdb
+                var streams = if (explicitStream != null) {
+                    (listOf(explicitStream) + _state.value.titleStreams).distinctBy { it.url ?: it.infoHash ?: it.id }
+                } else {
+                    runCatching { workerApi.fetchStreamsForTitle(_state.value.addons, item.type, streamId) }.getOrDefault(emptyList())
+                }
+                if (reqId != activePlayRequestId) return@launch
+                if (explicitStream == null && streams.isEmpty() && baseImdb != item.id) {
+                    val fallbackId = if (resolvedSeason != null && resolvedEpisode != null) "${item.id}:$resolvedSeason:$resolvedEpisode" else item.id
+                    streams = runCatching { workerApi.fetchStreamsForTitle(_state.value.addons, item.type, fallbackId) }.getOrDefault(emptyList())
+                    if (reqId != activePlayRequestId) return@launch
+                }
+                val externalOnlyRe = Regex("clearkey|nebula player|plays only in", RegexOption.IGNORE_CASE)
+                val rankedCandidates = if (explicitStream != null) {
+                    listOf(explicitStream) + streams.filter { it.id != explicitStream.id }
+                } else {
+                    val httpPlayable = streams.filter {
+                        val u = it.url.orEmpty()
+                        (u.startsWith("http://", true) || u.startsWith("https://", true)) &&
+                            !externalOnlyRe.containsMatchIn("${it.rawTitle} ${it.cleanTitle} ${it.subtitle.orEmpty()}")
+                    }
+                    val otherHttp = streams.filter {
+                        val u = it.url.orEmpty()
+                        (u.startsWith("http://", true) || u.startsWith("https://", true)) && it !in httpPlayable
+                    }
+                    val hashOnly = streams.filter { it.url.isNullOrBlank() && !it.infoHash.isNullOrBlank() }
+                    httpPlayable + otherHttp + hashOnly
+                }
+                if (rankedCandidates.isEmpty()) {
+                    _state.update { it.copy(streamConnecting = null, statusBanner = "No playable streams found for ${item.name}") }
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        streamConnecting = it.streamConnecting?.copy(stage = "Connecting to stream..."),
+                    )
+                }
+                var chosen: ResolvedStream? = null
+                var directUrl: String? = null
+                for (cand in rankedCandidates.take(3)) {
+                    val u = cand.url
+                    val resolved = if (!u.isNullOrBlank() && (u.startsWith("http://", true) || u.startsWith("https://", true))) {
+                        u
+                    } else {
+                        runCatching { withTimeoutOrNull(4_000L) { workerApi.resolveDebridUrl(cand) } }.getOrNull()
+                    }
+                    if (reqId != activePlayRequestId) return@launch
+                    if (!resolved.isNullOrBlank()) {
+                        chosen = cand
+                        directUrl = resolved
+                        break
+                    }
+                }
+                if (chosen == null || directUrl.isNullOrBlank()) {
+                    _state.update { it.copy(streamConnecting = null, statusBanner = "Stream requires Debrid token (configure on Web/PC)") }
+                    return@launch
+                }
+                val (subs, segs) = coroutineScope {
+                    val subsDef = async {
+                        runCatching {
+                            withTimeoutOrNull(3_500L) {
+                                workerApi.fetchSubtitles(
+                                    addons = _state.value.addons,
+                                    type = item.type,
+                                    id = streamId,
+                                    filename = chosen.rawTitle,
+                                    title = item.name,
+                                    releaseYear = (details?.releaseDate ?: item.releaseInfo)?.take(4),
+                                    season = resolvedSeason,
+                                    episode = resolvedEpisode,
+                                    preferredLanguages = listOf(_state.value.appearance.preferredSubLang),
+                                )
+                            }
+                        }.getOrNull().orEmpty()
+                    }
+                    val segsDef = async {
+                        if (baseImdb.isNotBlank()) {
+                            runCatching {
+                                withTimeoutOrNull(3_000L) {
+                                    workerApi.fetchSegments(baseImdb, item.type, resolvedSeason, resolvedEpisode)
+                                }
+                            }.getOrNull()
+                        } else null
+                    }
+                    subsDef.await() to segsDef.await()
+                }
+                if (reqId != activePlayRequestId) return@launch
+                val orderedStreams = (listOf(chosen) + rankedCandidates.filter { it.id != chosen.id }).ifEmpty { streams }
+                _state.update {
+                    it.copy(
+                        statusBanner = null,
+                        streamConnecting = null,
+                        activePlayback = PlaybackRequest(
+                            mediaId = item.id,
+                            mediaType = item.type,
+                            title = item.name,
+                            subtitle = epSubtitle ?: chosen.addonName,
+                            poster = item.poster,
+                            backdrop = item.background,
+                            season = resolvedSeason,
+                            episode = resolvedEpisode,
+                            episodeTitle = resolvedEpisodeTitle,
+                            url = directUrl,
+                            startPositionSec = resolvedResumeSec,
+                            externalSubtitles = subs,
+                            streams = orderedStreams,
+                            segments = segs,
+                            imdbId = baseImdb,
+                            originalLanguage = details?.originalLanguage,
+                            cast = initialCast,
+                        ),
+                    )
+                }
+                if (item.isSeries && resolvedSeason != null && resolvedEpisode != null) {
+                    attachNextEpisodeAsync(item.id, resolvedSeason, resolvedEpisode)
+                }
+                // Prefetch cast credits in background when started from Continue Watching / Hero quick-play
+                if (initialCast.isEmpty()) {
+                    launch {
+                        val fetched = ensureCastFor(item.type, item.id, baseImdb)
+                        if (fetched.isNotEmpty()) {
+                            _state.update {
+                                if (it.activePlayback?.mediaId == item.id) {
+                                    it.copy(activePlayback = it.activePlayback.copy(cast = fetched))
+                                } else {
+                                    it
+                                }
                             }
                         }
                     }
+                }
+            } finally {
+                if (reqId == activePlayRequestId) {
+                    _state.update { it.copy(streamConnecting = null) }
                 }
             }
         }

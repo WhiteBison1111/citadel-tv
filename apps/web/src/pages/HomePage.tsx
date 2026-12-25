@@ -1500,7 +1500,11 @@ export const HomePage: React.FC = () => {
 
     const cleanName = optimizeTitle(meta.name, titleOptimizer).cleanTitle;
     if (!explicitStream) {
-      setResolvingPlaybackMsg(`Finding best stream for ${cleanName}...`);
+      const epTag =
+        resumeEntry?.season !== undefined && resumeEntry?.episode !== undefined
+          ? ` S${String(resumeEntry.season).padStart(2, '0')}E${String(resumeEntry.episode).padStart(2, '0')}`
+          : '';
+      setResolvingPlaybackMsg(`Searching for streams for ${cleanName}${epTag}...`);
     }
 
     try {
@@ -1679,6 +1683,10 @@ export const HomePage: React.FC = () => {
       if (!chosen) {
         openTitleDetail(resolvedMeta);
         return;
+      }
+
+      if (!explicitStream) {
+        setResolvingPlaybackMsg(`Connecting to stream for ${cleanName}...`);
       }
 
       // Start playback immediately without blocking on credits; VideoPlayerModal fetches cast on pause if needed
@@ -3534,11 +3542,14 @@ export const HomePage: React.FC = () => {
         </section>
       )}
 
-      {/* Autoplay Stream Resolving Indicator Pill */}
+      {/* Autoplay Stream Connecting Overlay */}
       {resolvingPlaybackMsg && (
-        <div className="tv-glass fixed bottom-5 right-5 z-40 flex items-center gap-2.5 rounded-full border border-white/20 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl">
-          <Loader2 className="h-4 w-4 animate-spin accent-text" />
-          <span>{resolvingPlaybackMsg}</span>
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+          <div className="tv-glass flex w-full max-w-sm flex-col items-center gap-2.5 rounded-3xl border border-white/15 px-7 py-6 text-center shadow-2xl">
+            <Loader2 className="h-8 w-8 animate-spin accent-text" />
+            <div className="text-sm font-bold text-white">Connecting Stream</div>
+            <div className="text-xs text-zinc-300">{resolvingPlaybackMsg}</div>
+          </div>
         </div>
       )}
 

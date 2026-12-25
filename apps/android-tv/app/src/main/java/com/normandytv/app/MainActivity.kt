@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -31,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -40,6 +43,7 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.normandytv.app.data.MediaItem
 import com.normandytv.app.player.CitadelPlayerScreen
 import com.normandytv.app.ui.AppTab
 import com.normandytv.app.ui.AppViewModel
@@ -57,6 +61,7 @@ import com.normandytv.app.ui.screens.WatchlistScreen
 import com.normandytv.app.ui.screens.WeTubeScreen
 import com.normandytv.app.ui.theme.CitadelColors
 import com.normandytv.app.ui.theme.CitadelTvTheme
+import com.normandytv.app.ui.theme.TvPillButton
 import com.normandytv.app.ui.theme.accentColorFor
 import kotlinx.coroutines.delay
 
@@ -141,8 +146,19 @@ class MainActivity : ComponentActivity() {
                                     val match = state.selectedMatch
                                     val title = state.selectedTitle
                                     when {
-                                        title != null -> vm.playMedia(title, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, 0, stream)
+                                        title != null -> vm.playMedia(title, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, activePlayback.startPositionSec, stream)
                                         match != null -> vm.playSportsStream(match, stream)
+                                        else -> {
+                                            val fallback = MediaItem(
+                                                id = activePlayback.mediaId,
+                                                type = activePlayback.mediaType,
+                                                name = activePlayback.title,
+                                                poster = activePlayback.poster,
+                                                background = activePlayback.backdrop,
+                                                imdbId = activePlayback.imdbId,
+                                            )
+                                            vm.playMedia(fallback, activePlayback.season, activePlayback.episode, activePlayback.episodeTitle, activePlayback.startPositionSec, stream)
+                                        }
                                     }
                                 },
                                 onClose = { vm.handleBack() },
@@ -310,6 +326,64 @@ class MainActivity : ComponentActivity() {
                             accentColor = accent,
                             onClose = { vm.openQrDialog(false) },
                         )
+                    }
+
+                    state.streamConnecting?.let { conn ->
+                        if (activePlayback == null) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xDD09090B)),
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .width(420.dp)
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(Color(0xF512121A))
+                                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                                        .padding(horizontal = 28.dp, vertical = 24.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = accent,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(38.dp),
+                                    )
+                                    Text(
+                                        conn.title,
+                                        color = Color.White,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    conn.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                                        Text(
+                                            sub,
+                                            color = CitadelColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        conn.stage,
+                                        color = accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    TvPillButton(
+                                        label = "Cancel",
+                                        accentColor = accent,
+                                        compact = true,
+                                        onClick = { vm.cancelStreamConnecting() },
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     state.statusBanner?.let { msg ->

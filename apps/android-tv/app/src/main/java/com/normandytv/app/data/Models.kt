@@ -668,6 +668,13 @@ data class PlaybackRequest(
     val nextEpisodePrefetched: Boolean = false,
 )
 
+data class StreamConnectingState(
+    val title: String,
+    val subtitle: String? = null,
+    val backdrop: String? = null,
+    val stage: String = "Searching for streams...",
+)
+
 @Serializable
 data class XRayActorResult(
     val id: Int = 0,

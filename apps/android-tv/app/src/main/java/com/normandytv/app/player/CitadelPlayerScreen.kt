@@ -105,9 +105,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -312,6 +314,12 @@ fun CitadelPlayerScreen(
     val currentOnPrefetchNext by rememberUpdatedState(onPrefetchNextEpisode)
     val currentOnPlayNext by rememberUpdatedState(onPlayNextEpisode)
     var currentUrl by remember(request.url) { mutableStateOf(request.url) }
+    var includeExternalSubs by remember(request.url) { mutableStateOf(true) }
+    var triedUrls by remember(request.url) { mutableStateOf(setOf(request.url)) }
+    var connectingNote by remember(request.url) { mutableStateOf("Connecting to stream...") }
+    var resumeOverrideMs by remember(request.url) {
+        mutableLongStateOf(if (!request.isLive && request.startPositionSec > 5) request.startPositionSec * 1000L else 0L)
+    }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -400,7 +408,14 @@ fun CitadelPlayerScreen(
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 60_000, 2_000, 4_000)
             .build()
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(25_000)
+        val mediaSourceFactory = DefaultMediaSourceFactory(context).setDataSourceFactory(httpFactory)
         ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setLoadControl(loadControl)
@@ -426,19 +441,21 @@ fun CitadelPlayerScreen(
         }
     }
 
-    fun buildMediaItem(url: String): MediaItem {
+    fun buildMediaItem(url: String, withExternalSubs: Boolean): MediaItem {
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
-        val subConfigs = request.externalSubtitles.take(16).mapIndexedNotNull { idx, sub ->
-            if (sub.url.isBlank()) return@mapIndexedNotNull null
-            val mime = if (sub.url.contains(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                .setId("ext-sub-$idx")
-                .setMimeType(mime)
-                .setLanguage(sub.lang)
-                .setLabel(sub.label)
-                .build()
+        if (withExternalSubs) {
+            val subConfigs = request.externalSubtitles.take(16).mapIndexedNotNull { idx, sub ->
+                if (!sub.url.startsWith("http://", true) && !sub.url.startsWith("https://", true)) return@mapIndexedNotNull null
+                val mime = if (sub.url.contains(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                    .setId("ext-sub-$idx")
+                    .setMimeType(mime)
+                    .setLanguage(sub.lang)
+                    .setLabel(sub.label)
+                    .build()
+            }
+            if (subConfigs.isNotEmpty()) builder.setSubtitleConfigurations(subConfigs)
         }
-        if (subConfigs.isNotEmpty()) builder.setSubtitleConfigurations(subConfigs)
         return builder.build()
     }
 
@@ -528,7 +545,7 @@ fun CitadelPlayerScreen(
         if (attachedSessionId > 0) applyLoudnessBoost(attachedSessionId, appearance.audioBoostDb)
     }
 
-    LaunchedEffect(currentUrl) {
+    LaunchedEffect(currentUrl, includeExternalSubs) {
         errorMsg = null
         isBuffering = true
         val params = player.trackSelectionParameters.buildUpon().apply {
@@ -543,9 +560,9 @@ fun CitadelPlayerScreen(
             }
         }.build()
         player.trackSelectionParameters = params
-        player.setMediaItem(buildMediaItem(currentUrl))
-        if (!request.isLive && request.startPositionSec > 5) {
-            player.seekTo(request.startPositionSec * 1000L)
+        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs))
+        if (!currentRequest.isLive && resumeOverrideMs > 5_000L) {
+            player.seekTo(resumeOverrideMs)
         }
         player.playWhenReady = true
         player.prepare()
@@ -676,7 +693,35 @@ fun CitadelPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                errorMsg = error.localizedMessage ?: "Playback failed for this source."
+                // 1) Retry without external subtitle merging if a broken subtitle URL poisoned the source.
+                if (includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() && posMs < 5_000L) {
+                    connectingNote = "Retrying stream without external subtitles..."
+                    errorMsg = null
+                    isBuffering = true
+                    includeExternalSubs = false
+                    return
+                }
+                // 2) Auto-failover to the next direct HTTP stream (up to 4 attempts total).
+                if (triedUrls.size < 4) {
+                    val nextUrl = currentRequest.streams
+                        .mapNotNull { it.url?.takeIf { u -> u.startsWith("http://", true) || u.startsWith("https://", true) } }
+                        .firstOrNull { it !in triedUrls }
+                    if (nextUrl != null) {
+                        if (posMs > 5_000L) resumeOverrideMs = posMs
+                        val nextAttempt = triedUrls.size + 1
+                        triedUrls = triedUrls + nextUrl
+                        connectingNote = "Source unavailable — trying backup stream ($nextAttempt/4)..."
+                        errorMsg = null
+                        isBuffering = true
+                        includeExternalSubs = true
+                        currentUrl = nextUrl
+                        return
+                    }
+                }
+                val detail = error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: error.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: error.errorCodeName
+                errorMsg = detail
                 controlsVisible = true
             }
         }
@@ -1007,7 +1052,37 @@ fun CitadelPlayerScreen(
         )
 
         if (isBuffering && errorMsg == null) {
-            CircularProgressIndicator(color = accentColor, modifier = Modifier.align(Alignment.Center).size(48.dp))
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xD9111118))
+                    .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = accentColor,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(34.dp),
+                )
+                Text(
+                    if (posMs <= 0L) connectingNote else "Buffering...",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (posMs <= 0L) {
+                    Text(
+                        request.subtitle?.takeIf { it.isNotBlank() } ?: request.title,
+                        color = CitadelColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         skipToast?.let { msg ->
