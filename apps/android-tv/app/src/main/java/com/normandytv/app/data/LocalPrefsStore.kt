@@ -18,18 +18,6 @@ class LocalPrefsStore(context: Context) {
     fun getSupabase(): SupabaseConfig = decode("supabase") ?: SupabaseConfig()
     fun saveSupabase(cfg: SupabaseConfig) = encode("supabase", cfg)
 
-    fun getAppearance(): AppearancePrefs {
-        val loaded = decode<AppearancePrefs>("appearance") ?: AppearancePrefs()
-        if (!prefs.getBoolean("audio_boost_v10_migrated", false)) {
-            val upgraded = if (loaded.audioBoostDb == 6) loaded.copy(audioBoostDb = 10) else loaded
-            if (upgraded != loaded) saveAppearance(upgraded)
-            prefs.edit().putBoolean("audio_boost_v10_migrated", true).apply()
-            return upgraded
-        }
-        return loaded
-    }
-    fun saveAppearance(prefsVal: AppearancePrefs) = encode("appearance", prefsVal)
-
     fun getActiveProfileId(): String = prefs.getString("active_profile_id", "default") ?: "default"
     fun saveActiveProfileId(id: String) {
         prefs.edit().putString("active_profile_id", id).apply()
@@ -38,47 +26,132 @@ class LocalPrefsStore(context: Context) {
     fun getProfiles(): List<UserProfile> = decode("profiles") ?: listOf(UserProfile())
     fun saveProfiles(items: List<UserProfile>) = encode("profiles", items)
 
-    fun getAddons(): List<InstalledAddon> = decode("addons") ?: defaultAddons()
-    fun saveAddons(items: List<InstalledAddon>) = encode("addons", items)
+    private fun pKey(base: String, profileId: String = getActiveProfileId()): String = "p_${profileId}__$base"
 
-    fun getPlaylists(): List<M3UPlaylistConfig> = decode("playlists") ?: emptyList()
-    fun savePlaylists(items: List<M3UPlaylistConfig>) = encode("playlists", items)
+    private fun isPrimaryProfile(profileId: String): Boolean =
+        profileId == "default" || profileId == getProfiles().firstOrNull()?.id
 
-    fun getWatchlist(): List<MediaItem> = decode("watchlist") ?: emptyList()
-    fun saveWatchlist(items: List<MediaItem>) = encode("watchlist", items)
-
-    fun getWatchedIds(): Set<String> = (decode<List<String>>("watched_ids") ?: emptyList()).toSet()
-    fun saveWatchedIds(ids: Set<String>) = encode("watched_ids", ids.take(1500))
-
-    fun getWatchHistory(): List<WatchHistoryEntry> = decode("watch_history") ?: emptyList()
-    fun saveWatchHistory(items: List<WatchHistoryEntry>) = encode("watch_history", items.take(60))
-
-    fun getFavoriteChannels(): Set<String> = prefs.getStringSet("fav_channels", emptySet())?.toSet() ?: emptySet()
-    fun saveFavoriteChannels(ids: Set<String>) {
-        prefs.edit().putStringSet("fav_channels", ids).apply()
+    private inline fun <reified T> decodeProfile(base: String, profileId: String = getActiveProfileId()): T? {
+        val scoped = decode<T>(pKey(base, profileId))
+        if (scoped != null) return scoped
+        return if (isPrimaryProfile(profileId)) decode<T>(base) else null
     }
 
-    fun getFavoriteLeagues(): List<String> = decode("fav_leagues") ?: listOf("nfl", "nba", "mlb", "nhl")
-    fun saveFavoriteLeagues(ids: List<String>) = encode("fav_leagues", ids)
+    private inline fun <reified T> encodeProfile(base: String, value: T, profileId: String = getActiveProfileId()) {
+        encode(pKey(base, profileId), value)
+    }
 
-    fun getFavoriteSports(): List<String> =
-        decode("fav_sports") ?: listOf("football", "basketball", "baseball", "hockey")
-    fun saveFavoriteSports(ids: List<String>) = encode("fav_sports", ids)
+    fun getAppearance(profileId: String = getActiveProfileId()): AppearancePrefs {
+        val loaded = decodeProfile<AppearancePrefs>("appearance", profileId) ?: AppearancePrefs()
+        val migKey = "audio_boost_v10_migrated_$profileId"
+        if (!prefs.getBoolean(migKey, false)) {
+            val upgraded = if (loaded.audioBoostDb == 6) loaded.copy(audioBoostDb = 10) else loaded
+            if (upgraded != loaded) saveAppearance(upgraded, profileId)
+            prefs.edit().putBoolean(migKey, true).apply()
+            return upgraded
+        }
+        return loaded
+    }
+
+    fun saveAppearance(prefsVal: AppearancePrefs, profileId: String = getActiveProfileId()) =
+        encodeProfile("appearance", prefsVal, profileId)
+
+    fun getAddons(profileId: String = getActiveProfileId()): List<InstalledAddon> {
+        val scoped = decodeProfile<List<InstalledAddon>>("addons", profileId)
+        if (!scoped.isNullOrEmpty()) return scoped
+        val primaryId = getProfiles().firstOrNull()?.id
+        if (!primaryId.isNullOrBlank() && primaryId != profileId) {
+            val primaryAddons = decodeProfile<List<InstalledAddon>>("addons", primaryId)
+            if (!primaryAddons.isNullOrEmpty()) return primaryAddons
+        }
+        return defaultAddons()
+    }
+
+    fun saveAddons(items: List<InstalledAddon>, profileId: String = getActiveProfileId()) =
+        encodeProfile("addons", items, profileId)
+
+    fun getPlaylists(profileId: String = getActiveProfileId()): List<M3UPlaylistConfig> {
+        val scoped = decodeProfile<List<M3UPlaylistConfig>>("playlists", profileId)
+        if (!scoped.isNullOrEmpty()) return scoped
+        val primaryId = getProfiles().firstOrNull()?.id
+        if (!primaryId.isNullOrBlank() && primaryId != profileId) {
+            val primaryPlaylists = decodeProfile<List<M3UPlaylistConfig>>("playlists", primaryId)
+            if (!primaryPlaylists.isNullOrEmpty()) return primaryPlaylists
+        }
+        return emptyList()
+    }
+
+    fun savePlaylists(items: List<M3UPlaylistConfig>, profileId: String = getActiveProfileId()) =
+        encodeProfile("playlists", items, profileId)
+
+    fun getWatchlist(profileId: String = getActiveProfileId()): List<MediaItem> =
+        decodeProfile("watchlist", profileId) ?: emptyList()
+
+    fun saveWatchlist(items: List<MediaItem>, profileId: String = getActiveProfileId()) =
+        encodeProfile("watchlist", items, profileId)
+
+    fun getWatchedIds(profileId: String = getActiveProfileId()): Set<String> =
+        (decodeProfile<List<String>>("watched_ids", profileId) ?: emptyList()).toSet()
+
+    fun saveWatchedIds(ids: Set<String>, profileId: String = getActiveProfileId()) =
+        encodeProfile("watched_ids", ids.take(1500), profileId)
+
+    fun getWatchHistory(profileId: String = getActiveProfileId()): List<WatchHistoryEntry> =
+        decodeProfile("watch_history", profileId) ?: emptyList()
+
+    fun saveWatchHistory(items: List<WatchHistoryEntry>, profileId: String = getActiveProfileId()) =
+        encodeProfile("watch_history", items.take(60), profileId)
+
+    fun getFavoriteChannels(profileId: String = getActiveProfileId()): Set<String> {
+        val scopedKey = pKey("fav_channels", profileId)
+        if (prefs.contains(scopedKey)) {
+            return prefs.getStringSet(scopedKey, emptySet())?.toSet() ?: emptySet()
+        }
+        return if (isPrimaryProfile(profileId)) {
+            prefs.getStringSet("fav_channels", emptySet())?.toSet() ?: emptySet()
+        } else {
+            emptySet()
+        }
+    }
+
+    fun saveFavoriteChannels(ids: Set<String>, profileId: String = getActiveProfileId()) {
+        prefs.edit().putStringSet(pKey("fav_channels", profileId), ids).apply()
+    }
+
+    fun getFavoriteLeagues(profileId: String = getActiveProfileId()): List<String> =
+        decodeProfile("fav_leagues", profileId) ?: listOf("nfl", "nba", "mlb", "nhl")
+
+    fun saveFavoriteLeagues(ids: List<String>, profileId: String = getActiveProfileId()) =
+        encodeProfile("fav_leagues", ids, profileId)
+
+    fun getFavoriteSports(profileId: String = getActiveProfileId()): List<String> =
+        decodeProfile("fav_sports", profileId) ?: listOf("football", "basketball", "baseball", "hockey")
+
+    fun saveFavoriteSports(ids: List<String>, profileId: String = getActiveProfileId()) =
+        encodeProfile("fav_sports", ids, profileId)
 
     fun getLastSport(): String = prefs.getString("last_sport", "") ?: ""
     fun saveLastSport(sport: String) {
         prefs.edit().putString("last_sport", sport).apply()
     }
 
-    fun getEnabledPublicPresets(): List<String> =
-        decode("public_presets") ?: emptyList()
-    fun saveEnabledPublicPresets(ids: List<String>) = encode("public_presets", ids)
+    fun getEnabledPublicPresets(profileId: String = getActiveProfileId()): List<String> =
+        decodeProfile("public_presets", profileId) ?: emptyList()
 
-    fun getWeTubeHistory(): List<WeTubeVideo> = decode("wetube_history") ?: emptyList()
-    fun saveWeTubeHistory(items: List<WeTubeVideo>) = encode("wetube_history", items.take(50))
+    fun saveEnabledPublicPresets(ids: List<String>, profileId: String = getActiveProfileId()) =
+        encodeProfile("public_presets", ids, profileId)
 
-    fun getTasteProfile(): ProfileTasteState = decode("taste_profile") ?: ProfileTasteState()
-    fun saveTasteProfile(taste: ProfileTasteState) = encode("taste_profile", taste)
+    fun getWeTubeHistory(profileId: String = getActiveProfileId()): List<WeTubeVideo> =
+        decodeProfile("wetube_history", profileId) ?: emptyList()
+
+    fun saveWeTubeHistory(items: List<WeTubeVideo>, profileId: String = getActiveProfileId()) =
+        encodeProfile("wetube_history", items.take(50), profileId)
+
+    fun getTasteProfile(profileId: String = getActiveProfileId()): ProfileTasteState =
+        decodeProfile("taste_profile", profileId) ?: ProfileTasteState()
+
+    fun saveTasteProfile(taste: ProfileTasteState, profileId: String = getActiveProfileId()) =
+        encodeProfile("taste_profile", taste, profileId)
 
     fun readCache(key: String): Pair<String, Boolean>? {
         val raw = cachePrefs.getString(key, null) ?: return null

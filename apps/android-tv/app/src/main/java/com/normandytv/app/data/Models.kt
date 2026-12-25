@@ -90,7 +90,12 @@ data class UserProfile(
     val language: String = "system",
     @SerialName("max_rating") val maxRating: String = "R",
 ) {
-    val isKids: Boolean get() = profileType == "kids"
+    val isKids: Boolean
+        get() = profileType.equals("kids", ignoreCase = true) ||
+            maxRating.equals("G", ignoreCase = true) ||
+            maxRating.equals("TV-Y", ignoreCase = true) ||
+            maxRating.equals("TV-Y7", ignoreCase = true) ||
+            maxRating.equals("TV-G", ignoreCase = true)
 }
 
 @Serializable

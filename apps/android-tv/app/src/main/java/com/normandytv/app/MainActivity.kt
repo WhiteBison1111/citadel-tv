@@ -227,6 +227,7 @@ class MainActivity : ComponentActivity() {
                                             onToggleTasteFavorite = { vm.toggleTasteFavorite(it) },
                                             onDismissForYouShelf = { vm.dismissForYouShelf(it) },
                                             onRestoreForYouShelves = { vm.restoreDismissedForYouShelves() },
+                                            onToggleKidsMode = { vm.toggleKidsMode() },
                                         )
                                         AppTab.SEARCH -> SearchScreen(
                                             state = state,

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -89,6 +90,16 @@ private val GENRE_PILLS = listOf(
     "adventure" to "Adventure",
 )
 
+private val KIDS_GENRE_PILLS = listOf(
+    "all" to "All Kids",
+    "animation" to "Animation",
+    "family" to "Family",
+    "adventure" to "Adventure",
+    "comedy" to "Comedy",
+    "scifi" to "Sci-Fi & Fantasy",
+    "documentary" to "Nature & Docs",
+)
+
 @Composable
 fun HomeScreen(
     state: AppUiState,
@@ -112,6 +123,7 @@ fun HomeScreen(
     onToggleTasteFavorite: (MediaItem) -> Unit,
     onDismissForYouShelf: (String) -> Unit,
     onRestoreForYouShelves: () -> Unit,
+    onToggleKidsMode: () -> Unit = {},
 ) {
     val posterWidth = remember(state.appearance.cardScale) {
         when (state.appearance.cardScale) {
@@ -213,7 +225,10 @@ fun HomeScreen(
                 item(key = "top_spacer") { Spacer(Modifier.height(8.dp)) }
             }
 
-            if (state.activeGenre == "all" && state.watchHistory.isNotEmpty()) {
+            val showCw = state.activeGenre == "all" &&
+                state.watchHistory.isNotEmpty() &&
+                (!state.appearance.kidsModeOverride || state.activeProfile.isKids)
+            if (showCw) {
                 item(key = "continue_watching") {
                     Column(Modifier.padding(start = 24.dp)) {
                         Box(Modifier.padding(end = 28.dp)) {
@@ -310,13 +325,27 @@ fun HomeScreen(
                 }
             }
 
-            // Genre / Category Pills
+            // Kids Mode Toggle + Genre / Category Pills
             item(key = "genres") {
+                val activeGenres = if (state.isKids) KIDS_GENRE_PILLS else GENRE_PILLS
                 LazyRow(
                     contentPadding = PaddingValues(start = 24.dp, end = 28.dp, top = 6.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(GENRE_PILLS, key = { it.first }) { (id, label) ->
+                    item(key = "kids_mode_toggle") {
+                        TvPillButton(
+                            label = when {
+                                state.activeProfile.isKids -> "Kids Profile"
+                                state.appearance.kidsModeOverride -> "Kids Mode: ON"
+                                else -> "Kids Mode: Off"
+                            },
+                            icon = Icons.Rounded.Shield,
+                            selected = state.isKids,
+                            accentColor = CitadelColors.Sky,
+                            onClick = onToggleKidsMode,
+                        )
+                    }
+                    items(activeGenres, key = { it.first }) { (id, label) ->
                         TvPillButton(
                             label = label,
                             selected = state.activeGenre == id,

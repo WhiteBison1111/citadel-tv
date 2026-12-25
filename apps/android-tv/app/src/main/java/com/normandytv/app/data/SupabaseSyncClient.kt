@@ -238,8 +238,8 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         val remoteWatchedIds = catalogs?.get("watchedIds")?.let { it as? JsonArray }?.mapNotNull {
             it.jsonPrimitive.contentOrNull?.takeIf { s -> s.isNotBlank() }
         }?.toSet() ?: emptySet()
-        val mergedWatchedIds = (remoteWatchedIds + store.getWatchedIds()).take(1500).toSet()
-        if (mergedWatchedIds.isNotEmpty()) store.saveWatchedIds(mergedWatchedIds)
+        val mergedWatchedIds = (remoteWatchedIds + store.getWatchedIds(activeId)).take(1500).toSet()
+        store.saveWatchedIds(mergedWatchedIds, activeId)
         val favSports = catalogs?.get("favoriteSports")?.let { it as? JsonArray }?.mapNotNull {
             it.jsonPrimitive.contentOrNull
         } ?: emptyList()
@@ -273,11 +273,9 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 ProfileTasteState(seedFavorites = seedFavs, ratings = ratings, likedTitles = liked, dismissedShelfIds = dismissed)
             }.getOrNull()
         }
-        if (tasteProfile != null) {
-            store.saveTasteProfile(tasteProfile)
-        }
+        store.saveTasteProfile(tasteProfile ?: ProfileTasteState(), activeId)
 
-        val curApp = store.getAppearance()
+        val curApp = store.getAppearance(activeId)
         val appearanceObj = settingsRow?.appearance
         val playbackObj = settingsRow?.playback
         val appearancePatch = if (appearanceObj != null || playbackObj != null) {
@@ -302,27 +300,29 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 audioBoostDb = playbackObj?.get("audioBoostDb")?.jsonPrimitive?.intOrNull ?: curApp.audioBoostDb,
                 onlyShowPreferredAudio = playbackObj?.get("onlyShowPreferredAudioLanguages")?.jsonPrimitive?.booleanOrNull ?: curApp.onlyShowPreferredAudio,
                 includeOriginalAudio = playbackObj?.get("includeOriginalAudio")?.jsonPrimitive?.booleanOrNull ?: curApp.includeOriginalAudio,
-            ).also { store.saveAppearance(it) }
+            ).also { store.saveAppearance(it, activeId) }
         } else null
 
         if (settingsRow != null && settingsRow.addons.isNotEmpty()) {
-            store.saveAddons(settingsRow.addons)
+            store.saveAddons(settingsRow.addons, activeId)
         }
         if (settingsRow != null && settingsRow.playlists.isNotEmpty()) {
-            store.savePlaylists(settingsRow.playlists)
+            store.savePlaylists(settingsRow.playlists, activeId)
         }
-        if (watchlist.isNotEmpty()) store.saveWatchlist(watchlist)
+        store.saveWatchlist(watchlist, activeId)
         val (dedupedHistory, supersededRemote) = dedupeWatchHistory(history)
         if (supersededRemote.isNotEmpty()) {
             for (old in supersededRemote) {
                 runCatching { deleteWatchProgress(old.mediaId, old.season, old.episode) }
             }
         }
-        if (dedupedHistory.isNotEmpty()) store.saveWatchHistory(dedupedHistory)
-        if (favSports.isNotEmpty()) store.saveFavoriteSports(favSports)
-        if (favLeagues.isNotEmpty()) store.saveFavoriteLeagues(favLeagues)
-        if (favChannels.isNotEmpty()) store.saveFavoriteChannels(favChannels)
-        if (livePresets.isNotEmpty()) store.saveEnabledPublicPresets(livePresets)
+        store.saveWatchHistory(dedupedHistory, activeId)
+        if (favSports.isNotEmpty()) store.saveFavoriteSports(favSports, activeId)
+        if (favLeagues.isNotEmpty()) store.saveFavoriteLeagues(favLeagues, activeId)
+        if (catalogs != null) {
+            store.saveFavoriteChannels(favChannels, activeId)
+            store.saveEnabledPublicPresets(livePresets, activeId)
+        }
 
         CloudSnapshot(
             profiles = profiles,

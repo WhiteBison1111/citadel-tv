@@ -243,16 +243,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(statusBanner = null) }
     }
 
+    private var homeRefreshGen: Long = 0L
+    private var forYouRefreshGen: Long = 0L
+    private var syncGen: Long = 0L
+
+    private fun homeCacheKey(kids: Boolean): String = "home_shelves_v3_${if (kids) "kids" else "std"}"
+    private fun forYouCacheKey(profileId: String, kids: Boolean): String =
+        "for_you_v2_${profileId}_${if (kids) "kids" else "std"}"
+
+    fun toggleKidsMode() {
+        val cur = _state.value
+        if (cur.activeProfile.isKids) {
+            _state.update { it.copy(statusBanner = "Kids Mode is always on for ${cur.activeProfile.name}") }
+            return
+        }
+        updateAppearance { it.copy(kidsModeOverride = !it.kidsModeOverride) }
+    }
+
     fun updateAppearance(transform: (AppearancePrefs) -> AppearancePrefs) {
         val prev = _state.value.appearance
         val next = transform(prev)
         store.saveAppearance(next)
-        _state.update { it.copy(appearance = next) }
-        if (
+        val kidsToggled = prev.kidsModeOverride != next.kidsModeOverride
+        _state.update {
+            if (kidsToggled) {
+                it.copy(
+                    appearance = next,
+                    homeShelves = emptyList(),
+                    heroItems = emptyList(),
+                    forYouShelves = emptyList(),
+                    forYouTasteSummary = null,
+                    discoverItems = emptyList(),
+                    activeGenre = "all",
+                    homeLoading = true,
+                    statusBanner = if (next.kidsModeOverride) "Kids Mode ON" else "Kids Mode OFF",
+                )
+            } else {
+                it.copy(appearance = next)
+            }
+        }
+        if (kidsToggled) {
+            homeRefreshGen++
+            forYouRefreshGen++
+            loadCachedHome()
+            refreshHome(force = true)
+            refreshForYou(forceRefresh = true)
+        } else if (
             prev.showStreamingShelves != next.showStreamingShelves ||
             prev.showStudioShelves != next.showStudioShelves ||
-            prev.showAddonShelves != next.showAddonShelves ||
-            prev.kidsModeOverride != next.kidsModeOverride
+            prev.showAddonShelves != next.showAddonShelves
         ) {
             refreshHome(force = true)
         }
@@ -421,9 +460,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncFromCloud() {
+        val mySyncGen = ++syncGen
+        val targetProfileId = _state.value.activeProfileId
         viewModelScope.launch {
             _state.update { it.copy(syncStatus = "syncing") }
             val snap = supabaseSync.pullAccountSnapshot()
+            if (mySyncGen != syncGen || _state.value.activeProfileId != targetProfileId) return@launch
             if (snap != null) {
                 var byok = _state.value.byok
                 snap.syncedByokKeys?.let { k ->
@@ -436,29 +478,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (!k.customWorkerUrl.isNullOrBlank()) byok = byok.copy(customWorkerUrl = k.customWorkerUrl.trimEnd('/'))
                     store.saveByok(byok)
                 }
-                val favSports = snap.favoriteSports.ifEmpty { store.getFavoriteSports() }
-                val nextPresets = snap.enabledPublicLivePresets.ifEmpty { store.getEnabledPublicPresets() }
+                val resolvedActiveId = store.getActiveProfileId()
+                val favSports = snap.favoriteSports.ifEmpty { store.getFavoriteSports(resolvedActiveId) }
+                val nextPresets = snap.enabledPublicLivePresets.ifEmpty { store.getEnabledPublicPresets(resolvedActiveId) }
                 _state.update {
                     it.copy(
                         byok = byok,
-                        appearance = snap.appearancePatch ?: it.appearance,
+                        appearance = snap.appearancePatch ?: store.getAppearance(resolvedActiveId),
                         profiles = snap.profiles.ifEmpty { it.profiles },
-                        activeProfileId = store.getActiveProfileId(),
-                        addons = store.getAddons(),
-                        playlists = store.getPlaylists(),
-                        watchlist = store.getWatchlist(),
-                        watchedIds = store.getWatchedIds(),
-                        watchHistory = dedupeWatchHistory(store.getWatchHistory()).first,
-                        favoriteChannels = store.getFavoriteChannels(),
+                        activeProfileId = resolvedActiveId,
+                        addons = store.getAddons(resolvedActiveId),
+                        playlists = store.getPlaylists(resolvedActiveId),
+                        watchlist = snap.watchlist,
+                        watchedIds = snap.watchedIds,
+                        watchHistory = dedupeWatchHistory(snap.watchHistory).first,
+                        favoriteChannels = store.getFavoriteChannels(resolvedActiveId),
                         favoriteSports = favSports,
-                        favoriteLeagues = store.getFavoriteLeagues(),
+                        favoriteLeagues = store.getFavoriteLeagues(resolvedActiveId),
                         enabledPresets = nextPresets,
-                        tasteProfile = snap.tasteProfile ?: store.getTasteProfile(),
+                        tasteProfile = snap.tasteProfile ?: store.getTasteProfile(resolvedActiveId),
                         syncStatus = "synced",
                     )
                 }
                 refreshHome(force = true)
-                refreshForYou(forceRefresh = false)
+                refreshForYou(forceRefresh = true)
             } else {
                 _state.update { it.copy(syncStatus = "error") }
             }
@@ -472,13 +515,61 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectProfile(profileId: String) {
+        homeRefreshGen++
+        forYouRefreshGen++
+        syncGen++
         store.saveActiveProfileId(profileId)
-        _state.update { it.copy(activeProfileId = profileId, activeTab = AppTab.HOME) }
-        if (_state.value.supabase.isSignedIn) syncFromCloud() else refreshHome(force = true)
+        val nextAppearance = store.getAppearance(profileId)
+        val nextAddons = store.getAddons(profileId)
+        val nextPlaylists = store.getPlaylists(profileId)
+        val nextWatchlist = store.getWatchlist(profileId)
+        val nextWatchedIds = store.getWatchedIds(profileId)
+        val nextHistory = dedupeWatchHistory(store.getWatchHistory(profileId)).first
+        val nextTaste = store.getTasteProfile(profileId)
+        val nextFavChannels = store.getFavoriteChannels(profileId)
+        val nextFavSports = store.getFavoriteSports(profileId)
+        val nextFavLeagues = store.getFavoriteLeagues(profileId)
+        val nextPresets = store.getEnabledPublicPresets(profileId)
+        val nextWeTubeHistory = store.getWeTubeHistory(profileId)
+        _state.update {
+            it.copy(
+                activeProfileId = profileId,
+                activeTab = AppTab.HOME,
+                appearance = nextAppearance,
+                addons = nextAddons,
+                playlists = nextPlaylists,
+                watchlist = nextWatchlist,
+                watchedIds = nextWatchedIds,
+                watchHistory = nextHistory,
+                tasteProfile = nextTaste,
+                favoriteChannels = nextFavChannels,
+                favoriteSports = nextFavSports,
+                favoriteLeagues = nextFavLeagues,
+                enabledPresets = nextPresets,
+                wetubeHistory = nextWeTubeHistory,
+                homeShelves = emptyList(),
+                heroItems = emptyList(),
+                forYouShelves = emptyList(),
+                forYouTasteSummary = null,
+                discoverItems = emptyList(),
+                activeGenre = "all",
+                openBoxKeys = emptySet(),
+                homeLoading = true,
+            )
+        }
+        loadCachedHome()
+        if (_state.value.supabase.isSignedIn) {
+            syncFromCloud()
+        } else {
+            refreshHome(force = true)
+            refreshForYou(forceRefresh = true)
+        }
     }
 
     private fun loadCachedHome() {
-        val cached = store.readCache("home_shelves_v2")
+        val pid = _state.value.activeProfileId
+        val kids = _state.value.isKids
+        val cached = store.readCache(homeCacheKey(kids))
         if (cached != null) {
             runCatching {
                 val shelves = AppJson.decodeFromString<List<MediaShelf>>(cached.first)
@@ -488,7 +579,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        val cachedRecs = store.readCache("for_you_v1")
+        val cachedRecs = store.readCache(forYouCacheKey(pid, kids))
         if (cachedRecs != null) {
             runCatching {
                 val res = AppJson.decodeFromString<RecommendationsResult>(cachedRecs.first)
@@ -537,19 +628,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val dislikedTitles = dislikedIds.mapNotNull { knownTitlesById[it] }.distinct().take(20)
 
+        val gen = ++forYouRefreshGen
+        val pid = s.activeProfileId
+        val kids = s.isKids
         viewModelScope.launch {
             _state.update { it.copy(forYouLoading = true) }
             val result = workerApi.fetchForYouRecommendations(
-                profileId = s.activeProfileId,
+                profileId = pid,
                 profileName = s.activeProfile.name,
-                kids = s.isKids,
+                kids = kids,
                 seeds = seeds.take(24),
                 excludeIds = excludeIds,
                 dislikedTitles = dislikedTitles,
                 forceRefresh = forceRefresh,
             )
+            if (gen != forYouRefreshGen || _state.value.activeProfileId != pid || _state.value.isKids != kids) {
+                return@launch
+            }
             if (result != null && result.shelves.isNotEmpty()) {
-                store.writeCache("for_you_v1", AppJson.encodeToString(result))
+                store.writeCache(forYouCacheKey(pid, kids), AppJson.encodeToString(result))
                 _state.update {
                     it.copy(
                         forYouShelves = result.shelves,
@@ -707,12 +804,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshHome(force: Boolean = false) {
         if (!_state.value.workerConfigured) return
-        val cached = store.readCache("home_shelves_v2")
+        val kids = _state.value.isKids
+        val cacheKey = homeCacheKey(kids)
+        val cached = store.readCache(cacheKey)
         if (!force && cached != null && cached.second && _state.value.homeShelves.isNotEmpty()) return
 
+        val gen = ++homeRefreshGen
         viewModelScope.launch {
             _state.update { it.copy(homeLoading = it.homeShelves.isEmpty(), homeError = null) }
-            val kids = _state.value.isKids
+            val appPrefs = _state.value.appearance
             val currentAddons = _state.value.addons
             val shelves = mutableListOf<MediaShelf>()
 
@@ -721,6 +821,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val kidsDef = async { runCatching { workerApi.fetchKidsCatalogs() }.getOrDefault(emptyList()) }
                     val movDef = async { runCatching { workerApi.fetchPopular("movie", true, 1) }.getOrNull() }
                     val tvDef = async { runCatching { workerApi.fetchPopular("series", true, 1) }.getOrNull() }
+                    val streamDef = async {
+                        if (appPrefs.showStreamingShelves) runCatching { workerApi.fetchStreamingShelves("US", true) }.getOrDefault(emptyList())
+                        else emptyList()
+                    }
+                    val studioDef = async {
+                        if (appPrefs.showStudioShelves) runCatching { workerApi.fetchStudioShelves(true) }.getOrDefault(emptyList())
+                        else emptyList()
+                    }
 
                     shelves.addAll(kidsDef.await())
                     movDef.await()?.let { (items, more) ->
@@ -729,8 +837,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     tvDef.await()?.let { (items, more) ->
                         if (items.isNotEmpty()) shelves.add(MediaShelf("pop-tv-kids", "Kids Shows", badge = "TMDB", items = items, hasMore = more))
                     }
+                    shelves.addAll(streamDef.await())
+                    shelves.addAll(studioDef.await())
                 } else {
-                    val appPrefs = _state.value.appearance
                     val movDef = async { runCatching { workerApi.fetchPopular("movie", false, 1) }.getOrNull() }
                     val tvDef = async { runCatching { workerApi.fetchPopular("series", false, 1) }.getOrNull() }
                     val streamDef = async {
@@ -813,8 +922,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
+            if (gen != homeRefreshGen || _state.value.isKids != kids) return@launch
             if (shelves.isNotEmpty()) {
-                store.writeCache("home_shelves_v2", AppJson.encodeToString(shelves))
+                store.writeCache(cacheKey, AppJson.encodeToString(shelves))
                 val hero = pickHeroItems(shelves)
                 _state.update { it.copy(homeShelves = shelves, heroItems = hero, homeLoading = false, homeError = null) }
                 refreshForYou(forceRefresh = false)
