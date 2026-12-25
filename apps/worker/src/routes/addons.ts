@@ -835,8 +835,9 @@ function scoreSubtitleSync(
 addonRoutes.post('/addons/subtitles', async (c) => {
   const body = await c.req.json<{
     addons?: InstalledAddon[];
-    type: string;
-    id: string;
+    type?: string;
+    id?: string;
+    imdbId?: string;
     filename?: string;
     title?: string;
     releaseYear?: string | number;
@@ -844,6 +845,12 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     episode?: number;
     preferredLanguages?: string[];
   }>();
+
+  const rawId = (body.id ?? body.imdbId ?? '').trim();
+  const rawType = (body.type ?? '').trim();
+  if (!rawId || !rawType) {
+    return c.json({ error: 'type and id are required', subtitles: [], sources: [] }, 400);
+  }
 
   const tmdbKey = c.req.header('X-TMDB-Key')?.trim() || c.env.TMDB_API_KEY;
   const enabledSafeAddons = (body.addons ?? [])
@@ -899,8 +906,8 @@ addonRoutes.post('/addons/subtitles', async (c) => {
   const effectiveId = await resolveImdbIdForSubtitles(
     c.env,
     tmdbKey,
-    body.type,
-    body.id,
+    rawType,
+    rawId,
   );
 
   const idParts = effectiveId.split(':');
@@ -964,7 +971,7 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     base: string;
     configurationRequired: boolean;
   }) => {
-    const typeEnc = encodeURIComponent(body.type);
+    const typeEnc = encodeURIComponent(rawType);
     const idEnc = encodeURIComponent(effectiveId);
     const baseSubUrl = `${target.base}/subtitles/${typeEnc}/${idEnc}.json`;
     const isBareSubsense =
@@ -1002,7 +1009,7 @@ addonRoutes.post('/addons/subtitles', async (c) => {
             if (!s.url || !isSafeExternalUrl(s.url)) return false;
             const detail = [s.releaseName, s.label, s.title, s.name].filter(Boolean).join(' ').trim();
             return isValidSubtitleForTarget(detail, s.url, {
-              type: body.type,
+              type: rawType,
               imdbId: targetImdbId,
               title: body.title,
               year: targetYear,

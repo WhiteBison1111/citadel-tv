@@ -1110,4 +1110,43 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(data.details.relatedFranchise?.[0]?.type).toBe('movie');
     expect(data.details.recommendations.map((r) => r.tmdbId)).toEqual([60059, 69740]);
   });
+
+  it('validates /api/addons/subtitles and accepts imdbId fallback', async () => {
+    const badRes = await app.request(
+      'http://localhost/api/addons/subtitles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'movie' }),
+      },
+      {},
+    );
+    expect(badRes.status).toBe(400);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            subtitles: [
+              { id: '1', url: 'https://subs.example.com/en.srt', lang: 'eng', title: 'Inception' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    const okRes = await app.request(
+      'http://localhost/api/addons/subtitles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imdbId: 'tt1375666', type: 'movie', addons: [] }),
+      },
+      {},
+    );
+    expect(okRes.status).toBe(200);
+    const data = (await okRes.json()) as { subtitles: Array<{ url: string }> };
+    expect(data.subtitles).toHaveLength(1);
+  });
 });
