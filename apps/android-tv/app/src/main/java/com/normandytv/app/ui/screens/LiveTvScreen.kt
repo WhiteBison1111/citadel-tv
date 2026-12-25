@@ -154,7 +154,9 @@ fun LiveTvScreen(
                 ) {
                     items(filtered, key = { it.id }) { ch ->
                         val isFav = ch.id in state.favoriteChannels || ch.cleanName.lowercase() in state.favoriteChannels
-                        val nowTitle = state.liveNowPlaying[ch.id]?.nowTitle
+                        val nowNext = state.liveNowPlaying[ch.id]
+                        val nowTitle = nowNext?.nowTitle
+                        val nextTitle = nowNext?.nextTitle
                         TvFocusableCard(
                             accentColor = accentColor,
                             onClick = { onPlayChannel(ch) },
@@ -209,6 +211,15 @@ fun LiveTvScreen(
                                                 nowTitle,
                                                 color = CitadelColors.Emerald,
                                                 fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (!nextTitle.isNullOrBlank()) {
+                                            Text(
+                                                "Next: $nextTitle",
+                                                color = CitadelColors.TextSecondary,
+                                                fontSize = 9.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )

@@ -579,7 +579,9 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(data.loadedPresets).toEqual(['iptv-org-sports']);
     expect(data.channels).toHaveLength(1);
     expect(data.channels[0]?.priority).toBe('fallback');
-    expect(data.epgUrls).toEqual(['https://guide.example.com/guide.xml.gz']);
+    expect(data.epgUrls[0]).toBe('https://guide.example.com/guide.xml.gz');
+    expect(data.epgUrls).toContain('https://epgshare01.online/epgshare01/epg_ripper_US_SPORTS1.xml.gz');
+    expect(data.epgUrls).toContain('https://epgshare01.online/epgshare01/epg_ripper_PLEX1.xml.gz');
   });
 
   it('parses NFL match summary into real football stats with no soccer fallback', async () => {

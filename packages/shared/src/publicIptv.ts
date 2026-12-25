@@ -14,7 +14,19 @@ export interface PublicIptvPreset {
   includeKeywords?: string[];
 }
 
-const IPTV_ORG_US_EPG = 'https://epg.kanya.io/us/guide.xml.gz';
+const EPG_US_IPTV = 'https://epg.kanya.io/us/guide.xml.gz';
+const EPG_US_SPORTS = 'https://epgshare01.online/epgshare01/epg_ripper_US_SPORTS1.xml.gz';
+const EPG_PLEX_FAST = 'https://epgshare01.online/epgshare01/epg_ripper_PLEX1.xml.gz';
+const EPG_UK = 'https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz';
+const EPG_DISTRO = 'https://epgshare01.online/epgshare01/epg_ripper_DISTROTV1.xml.gz';
+
+export const DEFAULT_PUBLIC_EPG_URLS: string[] = [
+  EPG_US_IPTV,
+  EPG_US_SPORTS,
+  EPG_PLEX_FAST,
+  EPG_UK,
+  EPG_DISTRO,
+];
 
 export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
   {
@@ -25,7 +37,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'Health-checked free-to-air & sports channels verified every 30 min by your Worker.',
     url: '',
     kind: 'd1-verified',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_US_IPTV,
   },
   {
     id: 'iptv-org-us',
@@ -35,7 +47,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'Public US broadcast, local news, weather, and free streaming channels (iptv-org).',
     url: 'https://iptv-org.github.io/iptv/countries/us.m3u',
     kind: 'm3u',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_US_IPTV,
   },
   {
     id: 'iptv-org-sports',
@@ -45,7 +57,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'Public free-to-air sports networks worldwide (iptv-org sports).',
     url: 'https://iptv-org.github.io/iptv/categories/sports.m3u',
     kind: 'm3u',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_US_SPORTS,
   },
   {
     id: 'iptv-org-news',
@@ -55,7 +67,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: '24/7 international and US news networks (iptv-org news).',
     url: 'https://iptv-org.github.io/iptv/categories/news.m3u',
     kind: 'm3u',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_US_IPTV,
   },
   {
     id: 'iptv-org-movies',
@@ -65,7 +77,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'Free ad-supported & public cinema channels (iptv-org movies).',
     url: 'https://iptv-org.github.io/iptv/categories/movies.m3u',
     kind: 'm3u',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_PLEX_FAST,
   },
   {
     id: 'iptv-org-entertainment',
@@ -75,7 +87,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'General entertainment, reality, and lifestyle channels (iptv-org entertainment).',
     url: 'https://iptv-org.github.io/iptv/categories/entertainment.m3u',
     kind: 'm3u',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_PLEX_FAST,
   },
   {
     id: 'iptv-org-kids',
@@ -85,7 +97,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'Cartoons and family-friendly public broadcasts (iptv-org kids).',
     url: 'https://iptv-org.github.io/iptv/categories/kids.m3u',
     kind: 'm3u',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_US_IPTV,
   },
   {
     id: 'iptv-org-music',
@@ -95,7 +107,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'Live music video and concert channels worldwide (iptv-org music).',
     url: 'https://iptv-org.github.io/iptv/categories/music.m3u',
     kind: 'm3u',
-    epgUrl: IPTV_ORG_US_EPG,
+    epgUrl: EPG_US_IPTV,
   },
   {
     id: 'free-tv-global',
@@ -105,6 +117,7 @@ export const PUBLIC_IPTV_PRESETS: PublicIptvPreset[] = [
     description: 'Hand-curated global list of legal free-to-air TV streams (Free-TV/IPTV).',
     url: 'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
     kind: 'm3u',
+    epgUrl: EPG_UK,
   },
   {
     id: 'free-tv-sports',

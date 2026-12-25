@@ -23,6 +23,8 @@ import {
   PUBLIC_IPTV_PRESETS,
   buildXtreamEpgUrl,
   isBlockedDrmOrDashStream,
+  normalizeEpgChannelId,
+  normalizeEpgChannelName,
   type EpgProgram,
   type M3UChannel,
   type PublicIptvPreset,
@@ -476,9 +478,9 @@ export const LiveTvPage: React.FC = () => {
               .map((c) => c.tvgId?.trim())
               .filter((id): id is string => Boolean(id)),
           ),
-        ).slice(0, 250);
+        ).slice(0, 600);
         const channelNames = Array.from(
-          new Set(allChannels.slice(0, 250).map((c) => (c.cleanName || c.name).trim())),
+          new Set(allChannels.slice(0, 600).map((c) => (c.cleanName || c.name).trim())),
         ).filter(Boolean);
 
         const res = await fetchLiveTvEpg({
@@ -497,9 +499,10 @@ export const LiveTvPage: React.FC = () => {
           channelDisplayNames: res.channelDisplayNames,
           totalPrograms: res.totalPrograms,
         };
+        const matchedChannels = Object.keys(res.programsByChannel).length;
         setEpgStatus(
           res.totalPrograms > 0
-            ? `${res.totalPrograms} programs from ${res.sourcesLoaded} guide(s)`
+            ? `${matchedChannels} channels · ${res.totalPrograms} programs from ${res.sourcesLoaded} guide(s)`
             : res.errors.length > 0
               ? `Guide error: ${res.errors[0]}`
               : 'No matching guide entries found',
@@ -543,19 +546,51 @@ export const LiveTvPage: React.FC = () => {
     }
   }, [effectiveEpgUrls, refreshEpg]);
 
-  // Lookup EPG programs for a channel by tvgId, cleanName, or raw name
+  // O(1) normalized EPG index supporting exact IDs, base IDs (no @SD/@HD), and cleaned display names.
+  const epgIndex = useMemo(() => {
+    const exactId = new Map<string, EpgProgram[]>();
+    const baseId = new Map<string, EpgProgram[]>();
+    for (const [k, progs] of Object.entries(epgPrograms)) {
+      const lower = k.toLowerCase();
+      if (!exactId.has(lower)) exactId.set(lower, progs);
+      const base = normalizeEpgChannelId(lower);
+      if (base && !baseId.has(base)) baseId.set(base, progs);
+    }
+    const displayMap = new Map<string, string>();
+    for (const [k, v] of Object.entries(epgDisplayNames)) {
+      const lower = k.toLowerCase();
+      if (!displayMap.has(lower)) displayMap.set(lower, v);
+      const norm = normalizeEpgChannelName(k);
+      if (norm && !displayMap.has(norm)) displayMap.set(norm, v);
+    }
+    return { exactId, baseId, displayMap };
+  }, [epgPrograms, epgDisplayNames]);
+
+  // Lookup EPG programs for a channel by exact/normalized tvgId, cleanName, or raw name
   const programsForChannel = useCallback(
     (ch: M3UChannel): EpgProgram[] => {
-      if (ch.tvgId && epgPrograms[ch.tvgId]) return epgPrograms[ch.tvgId];
       if (ch.tvgId) {
-        const lower = ch.tvgId.toLowerCase();
-        const exactKey = Object.keys(epgPrograms).find((k) => k.toLowerCase() === lower);
-        if (exactKey) return epgPrograms[exactKey];
+        const lower = ch.tvgId.trim().toLowerCase();
+        const direct = epgIndex.exactId.get(lower);
+        if (direct) return direct;
+        const base = normalizeEpgChannelId(lower);
+        const byBase = base ? epgIndex.baseId.get(base) : undefined;
+        if (byBase) return byBase;
       }
-      const cleanMapped = epgDisplayNames[(ch.cleanName || '').toLowerCase()];
-      if (cleanMapped && epgPrograms[cleanMapped]) return epgPrograms[cleanMapped];
-      const nameMapped = epgDisplayNames[(ch.name || '').toLowerCase()];
-      if (nameMapped && epgPrograms[nameMapped]) return epgPrograms[nameMapped];
+      for (const rawName of [ch.cleanName, ch.name]) {
+        if (!rawName) continue;
+        const lower = rawName.trim().toLowerCase();
+        const mapped =
+          epgIndex.displayMap.get(lower) ??
+          epgIndex.displayMap.get(normalizeEpgChannelName(rawName));
+        if (mapped) {
+          const mLower = mapped.toLowerCase();
+          const hit =
+            epgIndex.exactId.get(mLower) ??
+            epgIndex.baseId.get(normalizeEpgChannelId(mLower));
+          if (hit) return hit;
+        }
+      }
       // Fallback: Worker-attached now/next for public channels (no full guide loaded).
       const pub = publicNowNext[ch.id];
       if (pub) {
@@ -566,7 +601,7 @@ export const LiveTvPage: React.FC = () => {
       }
       return [];
     },
-    [epgPrograms, epgDisplayNames, publicNowNext],
+    [epgIndex, publicNowNext],
   );
 
   // Case-insensitive sets for favorites/hidden matching

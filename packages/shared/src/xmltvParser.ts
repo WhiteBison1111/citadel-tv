@@ -4,8 +4,29 @@ export interface ParseXmltvOptions {
   windowStartMs?: number;
   windowEndMs?: number;
   channelIds?: Set<string>;
+  channelNames?: Set<string>;
   shiftMinutes?: number;
   maxPrograms?: number;
+  maxProgramsPerChannel?: number;
+}
+
+export function normalizeEpgChannelId(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return '';
+  return trimmed.replace(/@.*$/, '').trim();
+}
+
+export function normalizeEpgChannelName(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/^(?:us|uk|gb|ca|au|nz|eu|int|en)\s*[:|\-–—]\s*/i, ' ')
+    .replace(/\b(?:4k|2160p|uhd|fhd|hd|sd|1080p?|720p?|540p|480p|360p|50fps|60fps|hevc|h\.?264|h\.?265|geo-?blocked|not\s*24\/7)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export interface ParsedXmltvResult {
@@ -79,6 +100,17 @@ export function parseXmltvTimestamp(raw: string): number | null {
   return Number.isFinite(utcMs) ? utcMs : null;
 }
 
+function extractAllTagTexts(block: string, tag: string): string[] {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'gi');
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(block)) !== null) {
+    const cleaned = decodeXmlEntities(m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, '')).trim();
+    if (cleaned) out.push(cleaned);
+  }
+  return out;
+}
+
 export function parseXmltvEpg(
   xml: string,
   options: ParseXmltvOptions = {},
@@ -87,30 +119,66 @@ export function parseXmltvEpg(
   const windowStartMs = options.windowStartMs ?? now - 2 * 3_600_000;
   const windowEndMs = options.windowEndMs ?? now + 18 * 3_600_000;
   const shiftMs = (options.shiftMinutes ?? 0) * 60_000;
-  const maxPrograms = options.maxPrograms ?? 3000;
-  const filterSet =
-    options.channelIds && options.channelIds.size > 0
-      ? new Set(Array.from(options.channelIds, (id) => id.trim().toLowerCase()))
-      : null;
+  const maxPrograms = options.maxPrograms ?? 25_000;
+  const maxPerChannel = options.maxProgramsPerChannel;
+
+  const hasIdFilter = Boolean(options.channelIds && options.channelIds.size > 0);
+  const hasNameFilter = Boolean(options.channelNames && options.channelNames.size > 0);
+  const wantedExactIds = new Set<string>();
+  const wantedBaseIds = new Set<string>();
+  if (hasIdFilter && options.channelIds) {
+    for (const id of options.channelIds) {
+      const lower = id.trim().toLowerCase();
+      if (!lower) continue;
+      wantedExactIds.add(lower);
+      const base = normalizeEpgChannelId(lower);
+      if (base) wantedBaseIds.add(base);
+    }
+  }
+  const wantedExactNames = new Set<string>();
+  const wantedNormNames = new Set<string>();
+  if (hasNameFilter && options.channelNames) {
+    for (const n of options.channelNames) {
+      const lower = n.trim().toLowerCase();
+      if (!lower) continue;
+      wantedExactNames.add(lower);
+      const norm = normalizeEpgChannelName(lower);
+      if (norm) wantedNormNames.add(norm);
+    }
+  }
 
   const channelDisplayNames: Record<string, string> = {};
   const programsByChannel: Record<string, EpgProgram[]> = {};
   let totalPrograms = 0;
 
-  // Extract <channel id="..."> display names
+  const allowedByDisplayIds = new Set<string>();
+
+  // Extract <channel id="..."> display names (all <display-name> tags per channel)
   const channelRegex = /<channel\b([^>]*)>([\s\S]*?)<\/channel>/gi;
   let chMatch: RegExpExecArray | null;
   while ((chMatch = channelRegex.exec(xml)) !== null) {
     const id = getAttr(chMatch[1], 'id');
     if (!id) continue;
-    const displayName = extractTagText(chMatch[2], 'display-name');
-    if (displayName) {
+    const idLower = id.toLowerCase();
+    const displayNames = extractAllTagTexts(chMatch[2], 'display-name');
+    for (const displayName of displayNames) {
       const key = displayName.toLowerCase();
       if (!channelDisplayNames[key]) {
         channelDisplayNames[key] = id;
       }
+      const normKey = normalizeEpgChannelName(displayName);
+      if (normKey && !channelDisplayNames[normKey]) {
+        channelDisplayNames[normKey] = id;
+      }
+      if (hasNameFilter && (wantedExactNames.has(key) || (normKey && wantedNormNames.has(normKey)))) {
+        allowedByDisplayIds.add(idLower);
+        const base = normalizeEpgChannelId(idLower);
+        if (base) allowedByDisplayIds.add(base);
+      }
     }
   }
+
+  const useFilter = hasIdFilter || hasNameFilter;
 
   // Extract <programme ...> entries within the requested time window
   const progRegex = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
@@ -120,7 +188,19 @@ export function parseXmltvEpg(
     const attrs = pMatch[1];
     const channelId = getAttr(attrs, 'channel');
     if (!channelId) continue;
-    if (filterSet && !filterSet.has(channelId.toLowerCase())) continue;
+    if (useFilter) {
+      const chLower = channelId.toLowerCase();
+      const chBase = normalizeEpgChannelId(chLower);
+      const matched =
+        wantedExactIds.has(chLower) ||
+        (chBase.length > 0 && wantedBaseIds.has(chBase)) ||
+        allowedByDisplayIds.has(chLower) ||
+        (chBase.length > 0 && allowedByDisplayIds.has(chBase));
+      if (!matched) continue;
+    }
+
+    const existingList = programsByChannel[channelId];
+    if (maxPerChannel && existingList && existingList.length >= maxPerChannel) continue;
 
     const rawStart = getAttr(attrs, 'start');
     const rawStop = getAttr(attrs, 'stop');
@@ -142,7 +222,7 @@ export function parseXmltvEpg(
     const iconMatch = body.match(/<icon\b([^>]*)\/?>/i);
     const icon = iconMatch ? getAttr(iconMatch[1], 'src') : undefined;
 
-    const list = programsByChannel[channelId] ?? (programsByChannel[channelId] = []);
+    const list = existingList ?? (programsByChannel[channelId] = []);
     list.push({
       channelId,
       title,

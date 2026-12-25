@@ -1,11 +1,14 @@
 import { Hono } from 'hono';
 import {
   BUNDLE_PUBLIC_IPTV_PRESET_IDS,
+  DEFAULT_PUBLIC_EPG_URLS,
   DEFAULT_TITLE_OPTIMIZER_CONFIG,
   buildXtreamPlayerApiUrl,
   buildXtreamSeriesStreamUrl,
   buildXtreamVodStreamUrl,
   isBlockedDrmOrDashStream,
+  normalizeEpgChannelId,
+  normalizeEpgChannelName,
   optimizeTitle,
   parseM3U,
   parseXmltvEpg,
@@ -99,7 +102,7 @@ liveTvRoutes.post('/epg', async (c) => {
   const rawSources = Array.isArray(body?.epgUrls) ? body!.epgUrls : [];
   const sources = rawSources
     .filter((s) => s && typeof s.url === 'string' && isSafeExternalUrl(s.url.trim()))
-    .slice(0, 4)
+    .slice(0, 6)
     .map((s) => ({
       url: s.url.trim(),
       shiftMinutes:
@@ -112,29 +115,22 @@ liveTvRoutes.post('/epg', async (c) => {
 
   const now = Date.now();
   const windowHours = Math.min(24, Math.max(4, Number(body?.windowHours) || 18));
-  // When only a handful of channels are requested, fetch a wider window then trim to the
-  // requested slice below so each channel keeps a full listing.
   const channelIdList = Array.isArray(body?.channelIds)
-    ? body!.channelIds.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    ? body!.channelIds.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).slice(0, 600)
     : [];
   const channelNameList = Array.isArray(body?.channelNames)
-    ? body!.channelNames.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    ? body!.channelNames.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).slice(0, 600)
     : [];
-  const narrowRequest =
-    (channelIdList.length > 0 || channelNameList.length > 0) &&
-    channelIdList.length + channelNameList.length <= 80;
   const compact = Boolean((body as { compact?: boolean } | null)?.compact);
-  // Public guides are large (tens of thousands of programmes). When no channel filter is
-  // supplied, allow a bigger scan so each channel still gets a full window of listings.
   const unfiltered = channelIdList.length === 0 && channelNameList.length === 0;
-  const effectiveMaxPrograms = unfiltered ? 30_000 : Math.max(3_000, channelIdList.length * 250);
 
   const hourBucket = Math.floor(Date.now() / 3_600_000);
   const cacheSig = quickHash(
     JSON.stringify({
+      v: 2,
       sources,
-      channelIds: channelIdList.slice(0, 250).sort(),
-      channelNames: channelNameList.slice(0, 250).sort(),
+      channelIds: [...channelIdList].sort(),
+      channelNames: [...channelNameList].sort(),
       windowHours,
       compact,
     }),
@@ -151,9 +147,7 @@ liveTvRoutes.post('/epg', async (c) => {
   if (cached) return c.json(cached);
 
   const windowStartMs = now - 2 * 3_600_000;
-  const parseWindowHours = narrowRequest ? 12 : Math.max(windowHours, 18);
-  const windowEndMs = now + windowHours * 3_600_000;
-  const parseWindowEndMs = now + parseWindowHours * 3_600_000;
+  const parseWindowEndMs = now + Math.max(windowHours, 12) * 3_600_000;
 
   const programsByChannel: Record<string, EpgProgram[]> = {};
   const channelDisplayNames: Record<string, string> = {};
@@ -161,60 +155,43 @@ liveTvRoutes.post('/epg', async (c) => {
   let sourcesLoaded = 0;
   const errors: string[] = [];
 
-  const normalizedWantedIds = new Set(channelIdList.map((id) => id.toLowerCase()));
-  const normalizedWantedNames = new Set(channelNameList.map((n) => n.toLowerCase()));
+  const filterIdsSet = channelIdList.length > 0 ? new Set(channelIdList) : undefined;
+  const filterNamesSet = channelNameList.length > 0 ? new Set(channelNameList) : undefined;
+  const maxTotal = unfiltered ? 45_000 : 15_000;
 
-  const results = await Promise.allSettled(
-    sources.map(async (src) => {
+  // Parse guides sequentially so only one decompressed XML string resides in Worker memory at once.
+  for (const src of sources) {
+    try {
       const xml = await fetchTextMaybeGzip(src.url);
-      // First pass without strict ID filter so display names can resolve channels missing tvg-id
-      const hasNameHints = normalizedWantedNames.size > 0;
-      const filterIds =
-        normalizedWantedIds.size > 0 && !hasNameHints ? new Set(channelIdList) : undefined;
       const parsed = parseXmltvEpg(xml, {
         windowStartMs,
         windowEndMs: parseWindowEndMs,
         shiftMinutes: src.shiftMinutes,
-        channelIds: filterIds,
-        maxPrograms: hasNameHints ? 5000 : effectiveMaxPrograms,
+        channelIds: filterIdsSet,
+        channelNames: filterNamesSet,
+        maxPrograms: unfiltered ? 40_000 : 30_000,
+        maxProgramsPerChannel: unfiltered ? 8 : 12,
       });
-      return { parsed, src };
-    }),
-  );
+      sourcesLoaded++;
 
-  for (let i = 0; i < results.length; i++) {
-    const r = results[i];
-    if (r.status === 'rejected') {
-      errors.push(`${sources[i].url}: ${r.reason instanceof Error ? r.reason.message : 'failed'}`);
-      continue;
-    }
-    sourcesLoaded++;
-    const { parsed } = r.value;
+      for (const [displayLower, chId] of Object.entries(parsed.channelDisplayNames)) {
+        if (!channelDisplayNames[displayLower]) {
+          channelDisplayNames[displayLower] = chId;
+        }
+      }
 
-    const allowedByDisplay = new Set<string>();
-    for (const [displayLower, chId] of Object.entries(parsed.channelDisplayNames)) {
-      if (!channelDisplayNames[displayLower]) {
-        channelDisplayNames[displayLower] = chId;
+      for (const [chId, progs] of Object.entries(parsed.programsByChannel)) {
+        if (programsByChannel[chId]?.length) continue;
+        const existing = programsByChannel[chId] ?? (programsByChannel[chId] = []);
+        for (const p of progs) {
+          if (totalPrograms >= maxTotal) break;
+          existing.push(p);
+          totalPrograms++;
+        }
+        existing.sort((a, b) => a.startMs - b.startMs);
       }
-      if (normalizedWantedNames.has(displayLower)) {
-        allowedByDisplay.add(chId.toLowerCase());
-      }
-    }
-
-    const useFilter = normalizedWantedIds.size > 0 || normalizedWantedNames.size > 0;
-    const maxTotal = unfiltered ? 60_000 : 3500;
-    for (const [chId, progs] of Object.entries(parsed.programsByChannel)) {
-      const chLower = chId.toLowerCase();
-      if (useFilter && !normalizedWantedIds.has(chLower) && !allowedByDisplay.has(chLower)) {
-        continue;
-      }
-      const existing = programsByChannel[chId] ?? (programsByChannel[chId] = []);
-      for (const p of progs) {
-        if (totalPrograms >= maxTotal) break;
-        existing.push(p);
-        totalPrograms++;
-      }
-      existing.sort((a, b) => a.startMs - b.startMs);
+    } catch (err) {
+      errors.push(`${src.url}: ${err instanceof Error ? err.message : 'failed'}`);
     }
   }
 
@@ -483,7 +460,7 @@ interface D1ChannelRow {
 
 const MAX_PUBLIC_CHANNELS_PER_PRESET = 300;
 const MAX_PUBLIC_CHANNELS_TOTAL = 600;
-const PUBLIC_GUIDE_CACHE_KEY = 'livetv:public-guide:v1';
+const PUBLIC_GUIDE_CACHE_KEY = 'livetv:public-guide:v2';
 
 export type PublicNowNext = {
   now?: EpgProgram;
@@ -537,27 +514,27 @@ async function buildPublicGuide(
   fetchedAt: number;
 }> {
   const now = Date.now();
-  const windowStartMs = now - 3 * 3_600_000;
-  const windowEndMs = now + 18 * 3_600_000;
+  const windowStartMs = now - 2 * 3_600_000;
+  const windowEndMs = now + 8 * 3_600_000;
   const programsByChannel: Record<string, EpgProgram[]> = {};
   const channelDisplayNames: Record<string, string> = {};
 
-  for (const url of guideUrls.slice(0, 2)) {
+  for (const url of guideUrls.slice(0, 5)) {
     if (!isSafeExternalUrl(url)) continue;
     try {
       const xml = await fetchTextMaybeGzip(url, 20_000);
       const parsed = parseXmltvEpg(xml, {
         windowStartMs,
         windowEndMs,
-        maxPrograms: 30_000,
+        maxPrograms: 50_000,
+        maxProgramsPerChannel: 4,
       });
       for (const [displayLower, chId] of Object.entries(parsed.channelDisplayNames)) {
         if (!channelDisplayNames[displayLower]) channelDisplayNames[displayLower] = chId;
       }
       for (const [chId, progs] of Object.entries(parsed.programsByChannel)) {
-        const existing = programsByChannel[chId] ?? (programsByChannel[chId] = []);
-        existing.push(...progs);
-        existing.sort((a, b) => a.startMs - b.startMs);
+        if (programsByChannel[chId]?.length) continue;
+        programsByChannel[chId] = progs.slice(0, 4).sort((a, b) => a.startMs - b.startMs);
       }
     } catch {
       // Try the next guide URL.
@@ -571,12 +548,13 @@ async function buildPublicGuide(
 export async function refreshPublicGuideCache(env: WorkerEnv): Promise<{ channels: number; programs: number }> {
   const { presets } = await loadPublicIptvPresets(env);
   const guideUrls = Array.from(
-    new Set(
-      presets
+    new Set([
+      ...DEFAULT_PUBLIC_EPG_URLS,
+      ...presets
         .map((p) => p.epgUrl?.trim())
         .filter((u): u is string => Boolean(u)),
-    ),
-  );
+    ]),
+  ).slice(0, 5);
   if (guideUrls.length === 0) return { channels: 0, programs: 0 };
   const fresh = await buildPublicGuide(env, guideUrls);
   if (Object.keys(fresh.programsByChannel).length > 0) {
@@ -614,12 +592,18 @@ function extractM3uEpgUrl(m3uText: string): string | undefined {
   const match = head.match(/(?:x-tvg-url|url-tvg)="([^"]+)"/i) ?? head.match(/(?:x-tvg-url|url-tvg)=([^,\s]+)/i);
   const raw = match?.[1]?.trim();
   if (!raw) return undefined;
-  // Some playlists advertise several comma/space-separated XMLTV URLs; only the first is used.
-  const first = raw
+  const candidates = raw
     .split(/[,\s]+/)
     .map((u) => u.trim())
-    .find((u) => u.length > 0 && isSafeExternalUrl(u));
-  return first;
+    .filter((u) => u.length > 0 && isSafeExternalUrl(u));
+  if (candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0];
+  // Multi-country playlists (e.g. Free-TV/IPTV) list dozens of regions alphabetically starting with Albania (AL1).
+  // Prefer major English/FAST/sports guides; otherwise fall back to the preset's curated EPG URL.
+  const preferred = candidates.find((u) =>
+    /(?:_us\d|_us_sports|_uk\d|_plex|_distro|\/us\/)/i.test(u),
+  );
+  return preferred;
 }
 
 const PUBLIC_D1_GUIDE_URL = 'https://epg.kanya.io/us/guide.xml.gz';
@@ -815,36 +799,66 @@ liveTvRoutes.get('/public/channels', async (c) => {
     if (channels.length >= MAX_PUBLIC_CHANNELS_TOTAL) break;
   }
 
-  // Attach now/next for public channels from the cached public guide, matched by tvgId,
-  // then by display name (covers channels whose id differs between M3U and guide).
-  // Only use an already-cached parse so channel lists return fast; if the cache is cold,
-  // warm it in the background (the scheduled job refreshes it every 30 minutes).
+  for (const url of DEFAULT_PUBLIC_EPG_URLS) {
+    if (!epgUrls.includes(url)) epgUrls.push(url);
+  }
+
+  // Attach now/next for public channels from the cached multi-region public guide using
+  // normalized tvgId (strips @SD/@HD/@feed) and normalized display names (strips (1080p)/[Geo-blocked]).
   const nowPlayingByChannel: Record<string, PublicNowNext> = {};
+  const forceRefreshGuide = c.req.query('refreshGuide') === '1';
   if (epgUrls.length > 0) {
     try {
-      const cachedGuide = await getCachedJson<{
-        programsByChannel: Record<string, EpgProgram[]>;
-        channelDisplayNames: Record<string, string>;
-        fetchedAt: number;
-      }>(c.env, PUBLIC_GUIDE_CACHE_KEY);
+      let cachedGuide = forceRefreshGuide
+        ? null
+        : await getCachedJson<{
+            programsByChannel: Record<string, EpgProgram[]>;
+            channelDisplayNames: Record<string, string>;
+            fetchedAt: number;
+          }>(c.env, PUBLIC_GUIDE_CACHE_KEY);
+      if (forceRefreshGuide) {
+        await refreshPublicGuideCache(c.env);
+        cachedGuide = await getCachedJson<{
+          programsByChannel: Record<string, EpgProgram[]>;
+          channelDisplayNames: Record<string, string>;
+          fetchedAt: number;
+        }>(c.env, PUBLIC_GUIDE_CACHE_KEY);
+      }
       if (
         cachedGuide &&
         cachedGuide.programsByChannel &&
         Date.now() - (cachedGuide.fetchedAt || 0) < 6 * 3_600_000
       ) {
         const compact = compactNowNextMap(cachedGuide.programsByChannel, Date.now());
-        const idToNow = new Map<string, PublicNowNext>();
-        for (const [chId, nn] of Object.entries(compact)) idToNow.set(chId.toLowerCase(), nn);
+        const exactIdToNow = new Map<string, PublicNowNext>();
+        const baseIdToNow = new Map<string, PublicNowNext>();
+        for (const [chId, nn] of Object.entries(compact)) {
+          const lower = chId.toLowerCase();
+          if (!exactIdToNow.has(lower)) exactIdToNow.set(lower, nn);
+          const base = normalizeEpgChannelId(lower);
+          if (base && !baseIdToNow.has(base)) baseIdToNow.set(base, nn);
+        }
+        const lookupByDisplay = (key: string): PublicNowNext | undefined => {
+          const mapped = cachedGuide!.channelDisplayNames[key];
+          if (!mapped) return undefined;
+          const mLower = mapped.toLowerCase();
+          return exactIdToNow.get(mLower) ?? baseIdToNow.get(normalizeEpgChannelId(mLower));
+        };
         eachChannel: for (const ch of channels) {
-          const candidates = [ch.tvgId, ch.cleanName, ch.name]
-            .filter((s): s is string => Boolean(s && s.trim()))
-            .map((s) => s.trim().toLowerCase());
-          for (const candidate of candidates) {
-            const hit =
-              idToNow.get(candidate) ||
-              (cachedGuide.channelDisplayNames[candidate]
-                ? idToNow.get(cachedGuide.channelDisplayNames[candidate].toLowerCase())
-                : undefined);
+          if (ch.tvgId && ch.tvgId.trim()) {
+            const lower = ch.tvgId.trim().toLowerCase();
+            const base = normalizeEpgChannelId(lower);
+            const hit = exactIdToNow.get(lower) ?? (base ? baseIdToNow.get(base) : undefined);
+            if (hit) {
+              nowPlayingByChannel[ch.id] = hit;
+              continue eachChannel;
+            }
+          }
+          for (const rawName of [ch.cleanName, ch.name]) {
+            if (!rawName || !rawName.trim()) continue;
+            const lower = rawName.trim().toLowerCase();
+            const norm = normalizeEpgChannelName(rawName);
+            const hit = lookupByDisplay(lower) ?? (norm ? lookupByDisplay(norm) : undefined);
             if (hit) {
               nowPlayingByChannel[ch.id] = hit;
               continue eachChannel;
