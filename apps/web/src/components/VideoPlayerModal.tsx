@@ -23,6 +23,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   buildExternalPlayerUrl,
@@ -48,6 +49,7 @@ import {
   getActivePlayerPosition,
   getActivePlayerPositionSync,
   getDeviceLocale,
+  getLiveWindowInfo,
   getPlayerTracks,
   isIosDevice,
   isLikelyBrowserSilentCodec,
@@ -57,6 +59,7 @@ import {
   pauseActivePlayer,
   resumeActivePlayer,
   seekActivePlayer,
+  seekLivePlayerBy,
   selectPlayerTrack,
   setActivePlayerAspectMode,
   setActivePlayerSpeed,
@@ -188,6 +191,7 @@ function formatTime(sec: number): string {
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+const LIVE_SPEEDS = [1, 1.1, 1.25] as const;
 const ASPECT_CYCLE: Array<'contain' | 'cover' | 'fill'> = ['contain', 'cover', 'fill'];
 const ASPECT_LABELS: Record<'contain' | 'cover' | 'fill', string> = {
   contain: 'Fit',
@@ -441,6 +445,9 @@ export const VideoPlayerModal: React.FC = () => {
   const [externalSubSources, setExternalSubSources] = useState<SubtitleSourceDiagnostic[]>([]);
   const [loadingExternalSubs, setLoadingExternalSubs] = useState(false);
   const [syncingLiveEdge, setSyncingLiveEdge] = useState(false);
+  const [liveLowLatency, setLiveLowLatency] = useState(false);
+  const [liveBehindSec, setLiveBehindSec] = useState(0);
+  const [liveSeekable, setLiveSeekable] = useState(false);
   const [embeddedTracks, setEmbeddedTracks] = useState<{
     audio: Array<{ id: string; label: string; lang?: string }>;
     subtitles: Array<{ id: string; label: string; lang?: string }>;
@@ -1432,6 +1439,7 @@ export const VideoPlayerModal: React.FC = () => {
                 title: activePlayback.title,
                 positionSec: posRef.current.currentTime || activePlayback.initialPositionSec,
                 isLive: activePlayback.isLive,
+                lowLatencyLive: liveLowLatency,
                 useCorsProxy: autoProxyWebStreams,
                 volume: playerVolume,
                 muted: playerMuted,
@@ -1462,6 +1470,7 @@ export const VideoPlayerModal: React.FC = () => {
         title: activePlayback.title,
         positionSec: requestedStartSec,
         isLive: activePlayback.isLive,
+        lowLatencyLive: liveLowLatency,
         useCorsProxy: autoProxyWebStreams,
         volume: playerVolume,
         muted: playerMuted,
@@ -1773,6 +1782,10 @@ export const VideoPlayerModal: React.FC = () => {
         posRef.current = { currentTime: pos.positionSec, duration: pos.durationSec };
         setCurrentTime(pos.positionSec);
         if (pos.durationSec > 0) setDuration(pos.durationSec);
+        if (activePlayback.isLive) {
+          setLiveSeekable(Boolean(pos.liveSeekable));
+          setLiveBehindSec(Math.max(0, Math.round(pos.behindLiveSec ?? 0)));
+        }
         setIsPaused(!pos.isPlaying);
       });
     }, 1000);
@@ -1794,6 +1807,15 @@ export const VideoPlayerModal: React.FC = () => {
         if (st.positionSec >= 0) {
           posRef.current.currentTime = st.positionSec;
           setCurrentTime(st.positionSec);
+        }
+        if (activePlayback.isLive) {
+          if (st.durationSec > 2 && st.positionSec >= 0) {
+            setLiveSeekable(true);
+            setLiveBehindSec(Math.max(0, Math.round(st.durationSec - st.positionSec)));
+          } else {
+            setLiveSeekable(false);
+            setLiveBehindSec(0);
+          }
         }
         setIsPaused(st.paused);
         setMpvBuffering(Boolean(st.buffering));
@@ -2395,6 +2417,52 @@ export const VideoPlayerModal: React.FC = () => {
 
   const seekBy = useCallback(
     (delta: number) => {
+      if (activePlayback?.isLive) {
+        if (embeddedMpv && nativeMpvActive) {
+          const dur = posRef.current.duration;
+          if (dur > 2) {
+            const edgeMargin = liveLowLatency ? 0.6 : 1.5;
+            const maxPos = Math.max(0, dur - edgeMargin);
+            const target = Math.max(0, Math.min(maxPos, posRef.current.currentTime + delta));
+            const behind = Math.max(0, Math.round(dur - target));
+            posRef.current.currentTime = target;
+            setCurrentTime(target);
+            setLiveBehindSec(behind);
+            setLiveSeekable(true);
+            void getDesktopBridgeInfo()?.mpv?.seek?.(target);
+            setSponsorToast(
+              behind <= 2
+                ? `${delta >= 0 ? '+' : ''}${delta}s · Live Edge`
+                : `${delta >= 0 ? '+' : ''}${delta}s · -${behind}s behind`,
+            );
+          } else {
+            setSponsorToast('Live stream has no seek window — try 1.1x or Low Latency');
+          }
+          window.setTimeout(() => setSponsorToast(null), 2200);
+          return;
+        }
+        void seekLivePlayerBy(videoRef.current, delta, { lowLatency: liveLowLatency }).then((res) => {
+          if (res.ok && res.seekable) {
+            const behind = Math.max(0, Math.round(res.behindLiveSec ?? 0));
+            setLiveSeekable(true);
+            setLiveBehindSec(behind);
+            if (typeof res.positionSec === 'number') {
+              posRef.current.currentTime = res.positionSec;
+              setCurrentTime(res.positionSec);
+            }
+            setSponsorToast(
+              behind <= 2
+                ? `${delta >= 0 ? '+' : ''}${delta}s · Live Edge`
+                : `${delta >= 0 ? '+' : ''}${delta}s · -${behind}s behind`,
+            );
+          } else {
+            setSponsorToast('Live stream has no seek window — try 1.1x or Low Latency');
+          }
+          window.setTimeout(() => setSponsorToast(null), 2200);
+        });
+        return;
+      }
+
       const usingNativePos = nativeAndroid || moviActive || (embeddedMpv && nativeMpvActive);
       const currentPos = usingNativePos
         ? posRef.current.currentTime
@@ -2430,7 +2498,7 @@ export const VideoPlayerModal: React.FC = () => {
         }
       }, 220);
     },
-    [nativeAndroid, embeddedMpv, nativeMpvActive, moviActive],
+    [activePlayback?.isLive, liveLowLatency, nativeAndroid, embeddedMpv, nativeMpvActive, moviActive],
   );
 
   const readCurrentPosAndDur = useCallback((): { posSec: number; durSec: number } => {
@@ -2447,10 +2515,13 @@ export const VideoPlayerModal: React.FC = () => {
     };
   }, [nativeAndroid, nativeMpvActive, moviActive]);
 
-  // Reset skipped SponsorBlock markers when switching videos
+  // Reset skipped SponsorBlock markers & live latency state when switching videos
   useEffect(() => {
     skippedSponsorKeysRef.current.clear();
     setSponsorToast(null);
+    setLiveLowLatency(false);
+    setLiveBehindSec(0);
+    setLiveSeekable(false);
   }, [activePlayback?.mediaId]);
 
   // SponsorBlock auto-skip for WeTube direct playback
@@ -2493,37 +2564,98 @@ export const VideoPlayerModal: React.FC = () => {
     try {
       if (embeddedMpv && nativeMpvActive) {
         const mpv = getDesktopBridgeInfo()?.mpv;
-        await mpv?.play({ url: liveUrl, title: activePlayback.title, startSec: 0 });
-      } else if (nativeAndroid) {
-        const resolvedLangName = resolvePreferredLanguage(
-          playback.preferredAudioLang,
-          getDeviceLocale(),
-        );
-        const preferredIsoLang =
-          resolvedLangName !== 'Original' ? LANG_SHORT_CODES[resolvedLangName] : undefined;
-        await switchActiveSource(videoRef.current, liveUrl, {
-          title: activePlayback.title,
-          positionSec: 0,
-          isLive: true,
-          aspectMode,
-          volume: playerVolume,
-          muted: playerMuted,
-          playbackRate: playbackSpeed,
-          preferredAudioLang: preferredIsoLang,
-        });
+        const dur = posRef.current.duration;
+        const cur = posRef.current.currentTime;
+        const edgeMargin = liveLowLatency ? 0.6 : 1.5;
+        if (dur > 2) {
+          const target = Math.max(0, dur - edgeMargin);
+          if (target > cur + 0.8) {
+            const jumped = Math.max(1, Math.round(target - cur));
+            await mpv?.seek?.(target);
+            posRef.current.currentTime = target;
+            setCurrentTime(target);
+            setLiveBehindSec(Math.max(0, Math.round(dur - target)));
+            setSponsorToast(`Pushed +${jumped}s to live edge`);
+          } else {
+            setSponsorToast(
+              liveLowLatency
+                ? 'At live edge (Low Latency)'
+                : 'At live edge · try Low Latency to push closer',
+            );
+          }
+        } else {
+          await mpv?.play({ url: liveUrl, title: activePlayback.title, startSec: 0 });
+          setSponsorToast('Reconnected to live edge');
+        }
       } else {
-        await syncActivePlayerToLiveEdge(
+        const res = await syncActivePlayerToLiveEdge(
           videoRef.current,
           liveUrl,
           autoProxyWebStreams,
+          liveLowLatency,
         );
+        if (res.jumpedSec >= 1) {
+          setSponsorToast(`Pushed +${Math.round(res.jumpedSec)}s to live edge`);
+        } else if (res.alreadyAtEdge) {
+          setSponsorToast(
+            liveLowLatency
+              ? 'At live edge (Low Latency)'
+              : 'At live edge · try Low Latency to push closer',
+          );
+        } else {
+          setSponsorToast('Reconnected to live edge');
+        }
       }
-      setSponsorToast('Synced to Live Edge');
-      window.setTimeout(() => setSponsorToast(null), 2200);
+      window.setTimeout(() => setSponsorToast(null), 2400);
     } finally {
       window.setTimeout(() => setSyncingLiveEdge(false), 500);
     }
-  }, [activePlayback, embeddedMpv, nativeMpvActive, nativeAndroid, autoProxyWebStreams]);
+  }, [activePlayback, embeddedMpv, nativeMpvActive, autoProxyWebStreams, liveLowLatency]);
+
+  const handleToggleLiveLowLatency = useCallback(async () => {
+    const liveUrl = activePlayback?.currentStream.url;
+    if (!activePlayback?.isLive || !liveUrl) return;
+    const next = !liveLowLatency;
+    setLiveLowLatency(next);
+    setSponsorToast(
+      next
+        ? 'Low Latency ON — closer to live (may buffer more)'
+        : 'Low Latency OFF — smoother buffer',
+    );
+    window.setTimeout(() => setSponsorToast(null), 2800);
+    if (embeddedMpv && nativeMpvActive) {
+      return;
+    }
+    const resolvedLangName = resolvePreferredLanguage(
+      playback.preferredAudioLang,
+      getDeviceLocale(),
+    );
+    const preferredIsoLang =
+      resolvedLangName !== 'Original' ? LANG_SHORT_CODES[resolvedLangName] : undefined;
+    await switchActiveSource(videoRef.current, liveUrl, {
+      title: activePlayback.title,
+      positionSec: 0,
+      isLive: true,
+      lowLatencyLive: next,
+      useCorsProxy: autoProxyWebStreams,
+      aspectMode,
+      volume: playerVolume,
+      muted: playerMuted,
+      playbackRate: playbackSpeed,
+      preferredAudioLang: preferredIsoLang,
+    });
+  }, [
+    activePlayback,
+    liveLowLatency,
+    embeddedMpv,
+    nativeMpvActive,
+    playback.preferredAudioLang,
+    autoProxyWebStreams,
+    aspectMode,
+    playerVolume,
+    playerMuted,
+    playbackSpeed,
+  ]);
 
   const handleRefreshSubtitles = useCallback(async () => {
     if (!activePlayback || activePlayback.isLive) return;
@@ -3270,6 +3402,11 @@ export const VideoPlayerModal: React.FC = () => {
             setCurrentTime(positionSec);
             if (Number.isFinite(durationSec) && durationSec > 0 && durationSec !== duration) {
               setDuration(durationSec);
+            }
+            if (activePlayback.isLive) {
+              const win = getLiveWindowInfo(e.currentTarget);
+              setLiveSeekable(win.isSeekable);
+              setLiveBehindSec(win.isSeekable ? Math.round(win.behindLiveSec) : 0);
             }
           }
         }}
@@ -4913,9 +5050,20 @@ export const VideoPlayerModal: React.FC = () => {
                   </a>
                 )}
               {activePlayback.isLive && (
-                <span className="rounded-full bg-rose-500/85 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
-                  LIVE
-                </span>
+                <>
+                  {liveLowLatency && (
+                    <span className="rounded-full bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                      LOW LATENCY
+                    </span>
+                  )}
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold uppercase text-white ${
+                      liveSeekable && liveBehindSec > 4 ? 'bg-amber-600/90' : 'bg-rose-500/85'
+                    }`}
+                  >
+                    {liveSeekable && liveBehindSec > 4 ? `LIVE · -${liveBehindSec}s` : 'LIVE'}
+                  </span>
+                </>
               )}
             </div>
             <div className="mt-0.5 line-clamp-1 text-xs font-medium text-zinc-200 sm:text-sm">{displayTitle}</div>
@@ -5201,16 +5349,24 @@ export const VideoPlayerModal: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Speed Cycle */}
-            {!nativeAndroid && !activePlayback.isLive && (
+            {/* Speed Cycle (VOD full speeds, Live catch-up 1x / 1.1x / 1.25x) */}
+            {!nativeAndroid && (
               <button
                 data-focusable="true"
                 onClick={() => {
-                  const idx = SPEEDS.indexOf(playbackSpeed as (typeof SPEEDS)[number]);
-                  setPlaybackSpeed(SPEEDS[(idx + 1) % SPEEDS.length]);
+                  const list = activePlayback.isLive ? LIVE_SPEEDS : SPEEDS;
+                  const idx = (list as readonly number[]).indexOf(playbackSpeed);
+                  const nextSpeed = list[(idx + 1) % list.length];
+                  setPlaybackSpeed(nextSpeed);
+                  if (activePlayback.isLive) {
+                    setSponsorToast(
+                      nextSpeed > 1 ? `Catch-up speed ${nextSpeed}x` : 'Normal speed 1x',
+                    );
+                    window.setTimeout(() => setSponsorToast(null), 1800);
+                  }
                 }}
                 className="flex items-center gap-1 rounded-full border border-white/15 bg-zinc-900/80 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/15"
-                title="Playback Speed"
+                title={activePlayback.isLive ? 'Live Catch-Up Speed' : 'Playback Speed'}
               >
                 <Gauge className="h-3.5 w-3.5" />
                 <span>{playbackSpeed}x</span>
@@ -5370,17 +5526,33 @@ export const VideoPlayerModal: React.FC = () => {
             )}
 
             {activePlayback.isLive && (
-              <button
-                type="button"
-                data-focusable="true"
-                onClick={() => void handleSyncToLiveEdge()}
-                disabled={syncingLiveEdge}
-                title="Refresh stream to the latest live edge (reduces latency)"
-                className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncingLiveEdge ? 'animate-spin' : ''}`} />
-                <span>Sync Live</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => void handleSyncToLiveEdge()}
+                  disabled={syncingLiveEdge}
+                  title="Jump forward to the true live edge without flushing buffer"
+                  className="flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingLiveEdge ? 'animate-spin' : ''}`} />
+                  <span>Live Edge</span>
+                </button>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => void handleToggleLiveLowLatency()}
+                  title="Push closer to live edge (may buffer more)"
+                  className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    liveLowLatency
+                      ? 'border-emerald-400 bg-emerald-500 text-black'
+                      : 'border-white/15 bg-zinc-900/80 text-zinc-200 hover:bg-white/15'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>Low Latency</span>
+                </button>
+              </>
             )}
 
             <button

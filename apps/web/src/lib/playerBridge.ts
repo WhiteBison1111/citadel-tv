@@ -76,6 +76,7 @@ export interface ExoPlayerBridgePlugin {
     title: string;
     positionSec?: number;
     isLive?: boolean;
+    lowLatencyLive?: boolean;
     preferredAudioLang?: string;
     aspectMode?: 'contain' | 'cover' | 'fill';
     volume?: number;
@@ -85,10 +86,23 @@ export interface ExoPlayerBridgePlugin {
   pause(): Promise<void>;
   resume(): Promise<void>;
   seekTo(options: { positionSec: number }): Promise<void>;
+  syncLiveEdge(options?: { lowLatency?: boolean }): Promise<{
+    jumpedSec: number;
+    alreadyAtEdge: boolean;
+    seekable: boolean;
+    reconnected?: boolean;
+  }>;
+  seekLiveBy(options: { deltaSec: number; lowLatency?: boolean }): Promise<{
+    ok: boolean;
+    seekable: boolean;
+    positionSec?: number;
+    behindLiveSec?: number;
+  }>;
   switchSource(options: {
     url: string;
     positionSec?: number;
     isLive?: boolean;
+    lowLatencyLive?: boolean;
     preferredAudioLang?: string;
     aspectMode?: 'contain' | 'cover' | 'fill';
     volume?: number;
@@ -104,7 +118,13 @@ export interface ExoPlayerBridgePlugin {
     subtitles: Array<{ id: string; label: string; lang?: string; enabled?: boolean }>;
   }>;
   selectTrack(options: { kind: 'audio' | 'subtitle'; trackId: string }): Promise<void>;
-  getPosition(): Promise<{ positionSec: number; durationSec: number; isPlaying: boolean }>;
+  getPosition(): Promise<{
+    positionSec: number;
+    durationSec: number;
+    isPlaying: boolean;
+    behindLiveSec?: number;
+    liveSeekable?: boolean;
+  }>;
   stop(): Promise<void>;
 }
 
@@ -211,6 +231,7 @@ export async function mountSinglePlayer(
     title: string;
     positionSec?: number;
     isLive?: boolean;
+    lowLatencyLive?: boolean;
     useCorsProxy?: boolean;
     volume?: number;
     muted?: boolean;
@@ -234,6 +255,7 @@ export async function mountSinglePlayer(
       title: options.title,
       positionSec: options.positionSec ?? 0,
       isLive: options.isLive ?? false,
+      lowLatencyLive: Boolean(options.lowLatencyLive),
       preferredAudioLang: options.preferredAudioLang,
       aspectMode: options.aspectMode,
       volume: typeof options.volume === 'number' ? Math.max(0, Math.min(1, options.volume)) : 1,
@@ -458,11 +480,23 @@ export async function mountSinglePlayer(
   }
 
   if (isHlsStream && !isIos && Hls.isSupported()) {
+    const lowLat = Boolean(options.lowLatencyLive);
     const hls = new Hls({
       enableWorker: true,
       lowLatencyMode: Boolean(options.isLive),
-      maxBufferLength: 24,
-      maxMaxBufferLength: 40,
+      ...(options.isLive
+        ? {
+            liveSyncDurationCount: lowLat ? 1 : 2,
+            liveMaxLatencyDurationCount: lowLat ? 2.5 : 4.5,
+            maxLiveSyncPlaybackRate: lowLat ? 1.25 : 1.1,
+            maxBufferLength: lowLat ? 6 : 14,
+            maxMaxBufferLength: lowLat ? 12 : 24,
+            backBufferLength: 60,
+          }
+        : {
+            maxBufferLength: 24,
+            maxMaxBufferLength: 40,
+          }),
     });
     activeHlsInstance = hls;
     hls.loadSource(resolvedUrl);
@@ -543,6 +577,7 @@ export async function switchActiveSource(
     title: string;
     positionSec: number;
     isLive?: boolean;
+    lowLatencyLive?: boolean;
     useCorsProxy?: boolean;
     forceCorsProxy?: boolean;
     volume?: number;
@@ -561,6 +596,7 @@ export async function switchActiveSource(
       url: rawUrl,
       positionSec: options.isLive ? 0 : options.positionSec,
       isLive: options.isLive ?? false,
+      lowLatencyLive: Boolean(options.lowLatencyLive),
       preferredAudioLang: options.preferredAudioLang,
       aspectMode: options.aspectMode,
       volume: typeof options.volume === 'number' ? Math.max(0, Math.min(1, options.volume)) : 1,
@@ -676,7 +712,13 @@ export function getActivePlayerPositionSync(videoEl: HTMLVideoElement | null): {
 
 export async function getActivePlayerPosition(
   videoEl: HTMLVideoElement | null,
-): Promise<{ positionSec: number; durationSec: number; isPlaying: boolean }> {
+): Promise<{
+  positionSec: number;
+  durationSec: number;
+  isPlaying: boolean;
+  behindLiveSec?: number;
+  liveSeekable?: boolean;
+}> {
   if (isNativeAndroidTv()) {
     try {
       return await ExoPlayerNative.getPosition();
@@ -1217,40 +1259,138 @@ export async function captureProxiedVideoFrame(
   });
 }
 
+export interface LiveWindowInfo {
+  seekableStart: number;
+  seekableEnd: number;
+  currentTime: number;
+  behindLiveSec: number;
+  isSeekable: boolean;
+}
+
+export function getLiveWindowInfo(videoEl: HTMLVideoElement | null): LiveWindowInfo {
+  if (!videoEl || !videoEl.seekable || videoEl.seekable.length === 0) {
+    return {
+      seekableStart: 0,
+      seekableEnd: 0,
+      currentTime: videoEl?.currentTime ?? 0,
+      behindLiveSec: 0,
+      isSeekable: false,
+    };
+  }
+  try {
+    const start = videoEl.seekable.start(0);
+    const end = videoEl.seekable.end(videoEl.seekable.length - 1);
+    const cur = videoEl.currentTime || 0;
+    const valid = Number.isFinite(start) && Number.isFinite(end) && end - start > 2;
+    return {
+      seekableStart: valid ? start : 0,
+      seekableEnd: valid ? end : 0,
+      currentTime: cur,
+      behindLiveSec: valid ? Math.max(0, end - cur) : 0,
+      isSeekable: valid,
+    };
+  } catch {
+    return {
+      seekableStart: 0,
+      seekableEnd: 0,
+      currentTime: videoEl.currentTime || 0,
+      behindLiveSec: 0,
+      isSeekable: false,
+    };
+  }
+}
+
+export async function seekLivePlayerBy(
+  videoEl: HTMLVideoElement | null,
+  deltaSec: number,
+  options?: { lowLatency?: boolean },
+): Promise<{ ok: boolean; seekable: boolean; positionSec?: number; behindLiveSec?: number }> {
+  const lowLatency = Boolean(options?.lowLatency);
+  if (isNativeAndroidTv()) {
+    try {
+      return await ExoPlayerNative.seekLiveBy({ deltaSec, lowLatency });
+    } catch {
+      return { ok: false, seekable: false };
+    }
+  }
+  const win = getLiveWindowInfo(videoEl);
+  if (!videoEl || !win.isSeekable) {
+    return { ok: false, seekable: false };
+  }
+  const edgeMargin = lowLatency ? 0.5 : 1.5;
+  const maxPos = Math.max(win.seekableStart, win.seekableEnd - edgeMargin);
+  const target = Math.max(win.seekableStart, Math.min(maxPos, win.currentTime + deltaSec));
+  try {
+    videoEl.currentTime = target;
+    return {
+      ok: true,
+      seekable: true,
+      positionSec: target,
+      behindLiveSec: Math.max(0, win.seekableEnd - target),
+    };
+  } catch {
+    return { ok: false, seekable: false };
+  }
+}
+
+export interface SyncLiveEdgeResult {
+  ok: boolean;
+  jumpedSec: number;
+  alreadyAtEdge: boolean;
+  reconnected?: boolean;
+}
+
 /**
- * Snap an active live stream (HLS.js or native HTML5) forward to the live edge
- * to minimize broadcast delay / latency.
+ * Snap an active live stream forward to the true live edge without flushing
+ * buffered data or jumping backward to HLS.js's conservative 3-segment offset.
  */
 export async function syncActivePlayerToLiveEdge(
   videoEl: HTMLVideoElement | null,
   rawUrl?: string,
   useCorsProxy = true,
-): Promise<boolean> {
-  if (activeHlsInstance && videoEl) {
+  lowLatency = false,
+): Promise<SyncLiveEdgeResult> {
+  if (isNativeAndroidTv()) {
     try {
-      activeHlsInstance.stopLoad();
-      activeHlsInstance.startLoad(-1);
-      const livePos = activeHlsInstance.liveSyncPosition;
-      if (typeof livePos === 'number' && Number.isFinite(livePos) && livePos > 0) {
-        videoEl.currentTime = livePos;
-      } else if (videoEl.seekable && videoEl.seekable.length > 0) {
-        videoEl.currentTime = Math.max(0, videoEl.seekable.end(videoEl.seekable.length - 1) - 0.35);
-      }
-      void videoEl.play().catch(() => {});
-      return true;
+      const res = await ExoPlayerNative.syncLiveEdge({ lowLatency });
+      return {
+        ok: true,
+        jumpedSec: res.jumpedSec ?? 0,
+        alreadyAtEdge: Boolean(res.alreadyAtEdge),
+        reconnected: Boolean(res.reconnected),
+      };
     } catch {
-      // Fall through to HTML5 seekable / remount
+      return { ok: false, jumpedSec: 0, alreadyAtEdge: false };
     }
   }
 
+  const edgeMargin = lowLatency ? 0.5 : 1.5;
   if (videoEl && videoEl.seekable && videoEl.seekable.length > 0) {
     try {
       const end = videoEl.seekable.end(videoEl.seekable.length - 1);
       if (Number.isFinite(end) && end > 0) {
-        videoEl.currentTime = Math.max(0, end - 0.35);
-        void videoEl.play().catch(() => {});
-        return true;
+        const cur = videoEl.currentTime || 0;
+        const target = Math.max(0, end - edgeMargin);
+        if (target > cur + 0.4) {
+          videoEl.currentTime = target;
+          void videoEl.play().catch(() => {});
+          return { ok: true, jumpedSec: Math.max(0, target - cur), alreadyAtEdge: false };
+        }
+        if (videoEl.readyState >= 2) {
+          void videoEl.play().catch(() => {});
+          return { ok: true, jumpedSec: 0, alreadyAtEdge: true };
+        }
       }
+    } catch {
+      // Fall through to reload / remount
+    }
+  }
+
+  if (activeHlsInstance && videoEl) {
+    try {
+      activeHlsInstance.startLoad(-1);
+      void videoEl.play().catch(() => {});
+      return { ok: true, jumpedSec: 0, alreadyAtEdge: false, reconnected: true };
     } catch {
       // Fall through to remount
     }
@@ -1260,10 +1400,11 @@ export async function syncActivePlayerToLiveEdge(
     await mountSinglePlayer(videoEl, rawUrl, {
       title: 'Live',
       isLive: true,
+      lowLatencyLive: lowLatency,
       useCorsProxy,
     });
-    return true;
+    return { ok: true, jumpedSec: 0, alreadyAtEdge: false, reconnected: true };
   }
 
-  return false;
+  return { ok: false, jumpedSec: 0, alreadyAtEdge: false };
 }

@@ -103,6 +103,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -328,6 +329,13 @@ fun CitadelPlayerScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
+    var liveLowLatency by remember(request.url) { mutableStateOf(false) }
+    var liveWindowDurationMs by remember(currentUrl) { mutableLongStateOf(0L) }
+    var liveBehindSec by remember(currentUrl) { mutableLongStateOf(0L) }
+    var liveSeekable by remember(currentUrl) { mutableStateOf(false) }
+    val timelineWindow = remember { Timeline.Window() }
+    val liveSpeeds = remember { listOf(1.0f, 1.1f, 1.25f) }
+    var liveSpeedIdx by remember(currentUrl) { mutableIntStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var aspectModeIdx by remember { mutableIntStateOf(0) }
@@ -409,9 +417,15 @@ fun CitadelPlayerScreen(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 60_000, 2_000, 4_000)
-            .build()
+        val loadControl = if (request.isLive) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(2_500, 15_000, 1_000, 1_500)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 60_000, 2_000, 4_000)
+                .build()
+        }
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -445,8 +459,28 @@ fun CitadelPlayerScreen(
         }
     }
 
-    fun buildMediaItem(url: String, withExternalSubs: Boolean): MediaItem {
+    fun buildMediaItem(url: String, withExternalSubs: Boolean, lowLatency: Boolean = liveLowLatency): MediaItem {
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
+        if (request.isLive) {
+            val liveCfg = if (lowLatency) {
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(1_500L)
+                    .setMinOffsetMs(500L)
+                    .setMaxOffsetMs(3_500L)
+                    .setMinPlaybackSpeed(0.97f)
+                    .setMaxPlaybackSpeed(1.20f)
+                    .build()
+            } else {
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(4_000L)
+                    .setMinOffsetMs(1_500L)
+                    .setMaxOffsetMs(9_000L)
+                    .setMinPlaybackSpeed(0.97f)
+                    .setMaxPlaybackSpeed(1.10f)
+                    .build()
+            }
+            builder.setLiveConfiguration(liveCfg)
+        }
         if (withExternalSubs) {
             val subConfigs = request.externalSubtitles.take(16).mapIndexedNotNull { idx, sub ->
                 if (!sub.url.startsWith("http://", true) && !sub.url.startsWith("https://", true)) return@mapIndexedNotNull null
@@ -461,6 +495,73 @@ fun CitadelPlayerScreen(
             if (subConfigs.isNotEmpty()) builder.setSubtitleConfigurations(subConfigs)
         }
         return builder.build()
+    }
+
+    fun jumpToLiveEdge(forceReconnect: Boolean = false) {
+        val tl = player.currentTimeline
+        val hasWindow = !tl.isEmpty && player.currentMediaItemIndex in 0 until tl.windowCount
+        val winDur = if (hasWindow) {
+            tl.getWindow(player.currentMediaItemIndex, timelineWindow)
+            val d = timelineWindow.durationMs
+            if (d != C.TIME_UNSET && d > 0L) d else durMs
+        } else {
+            durMs
+        }
+        val canSeek = hasWindow && timelineWindow.isSeekable && winDur > 2_000L
+        val edgeMarginMs = if (liveLowLatency) 800L else 2_000L
+        if (!forceReconnect && canSeek) {
+            val target = (winDur - edgeMarginMs).coerceAtLeast(0L)
+            val cur = player.currentPosition.coerceAtLeast(0L)
+            if (target > cur + 500L) {
+                val jumpedSec = ((target - cur) / 1000L).coerceAtLeast(1L)
+                player.seekTo(target)
+                posMs = target
+                liveBehindSec = ((winDur - target).coerceAtLeast(0L) / 1000L)
+                player.play()
+                skipToast = "Pushed +${jumpedSec}s to live edge"
+            } else {
+                player.play()
+                skipToast = if (liveLowLatency) {
+                    "At live edge (Low Latency)"
+                } else {
+                    "At live edge · try Low Latency to push closer"
+                }
+            }
+        } else {
+            player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
+            player.prepare()
+            player.play()
+            skipToast = "Reconnected to live edge"
+        }
+    }
+
+    fun seekLiveBy(deltaMs: Long) {
+        val tl = player.currentTimeline
+        val hasWindow = !tl.isEmpty && player.currentMediaItemIndex in 0 until tl.windowCount
+        val winDur = if (hasWindow) {
+            tl.getWindow(player.currentMediaItemIndex, timelineWindow)
+            val d = timelineWindow.durationMs
+            if (d != C.TIME_UNSET && d > 0L) d else durMs
+        } else {
+            durMs
+        }
+        val canSeek = hasWindow && timelineWindow.isSeekable && winDur > 2_000L
+        if (!canSeek) {
+            skipToast = "Live stream has no seek window · try 1.1x or Low Latency"
+            return
+        }
+        val edgeMarginMs = if (liveLowLatency) 500L else 1_500L
+        val maxPos = (winDur - edgeMarginMs).coerceAtLeast(0L)
+        val nextPos = (player.currentPosition + deltaMs).coerceIn(0L, maxPos)
+        player.seekTo(nextPos)
+        posMs = nextPos
+        liveWindowDurationMs = winDur
+        liveSeekable = true
+        liveBehindSec = ((winDur - nextPos).coerceAtLeast(0L) / 1000L)
+        val deltaSec = (deltaMs / 1000L).toInt()
+        quickSeekDeltaSec = if (quickSeekVisible) quickSeekDeltaSec + deltaSec else deltaSec
+        quickSeekVisible = true
+        lastQuickSeekMs = System.currentTimeMillis()
     }
 
     fun refreshTrackLists(tracks: Tracks) {
@@ -549,7 +650,7 @@ fun CitadelPlayerScreen(
         if (attachedSessionId > 0) applyLoudnessBoost(attachedSessionId, appearance.audioBoostDb)
     }
 
-    LaunchedEffect(currentUrl, includeExternalSubs) {
+    LaunchedEffect(currentUrl, includeExternalSubs, liveLowLatency) {
         errorMsg = null
         isBuffering = true
         val params = player.trackSelectionParameters.buildUpon().apply {
@@ -564,7 +665,7 @@ fun CitadelPlayerScreen(
             }
         }.build()
         player.trackSelectionParameters = params
-        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs))
+        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
         if (!currentRequest.isLive && resumeOverrideMs > 5_000L) {
             player.seekTo(resumeOverrideMs)
         }
@@ -760,6 +861,23 @@ fun CitadelPlayerScreen(
             delay(500L)
             posMs = player.currentPosition.coerceAtLeast(0L)
             durMs = player.duration.coerceAtLeast(0L)
+            if (currentRequest.isLive) {
+                val tl = player.currentTimeline
+                if (!tl.isEmpty && player.currentMediaItemIndex in 0 until tl.windowCount) {
+                    tl.getWindow(player.currentMediaItemIndex, timelineWindow)
+                    val wDur = if (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L) {
+                        timelineWindow.durationMs
+                    } else {
+                        durMs
+                    }
+                    liveWindowDurationMs = wDur
+                    liveSeekable = timelineWindow.isSeekable && wDur > 2_000L
+                    liveBehindSec = if (liveSeekable) ((wDur - posMs).coerceAtLeast(0L) / 1000L) else 0L
+                } else {
+                    liveSeekable = false
+                    liveBehindSec = 0L
+                }
+            }
             val sid = player.audioSessionId
             if (sid > 0 && sid != attachedSessionId) {
                 applyLoudnessBoost(sid, appearance.audioBoostDb)
@@ -1008,7 +1126,9 @@ fun CitadelPlayerScreen(
                                 return@onPreviewKeyEvent true
                             }
                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
-                                if (!request.isLive) {
+                                if (request.isLive) {
+                                    seekLiveBy(-10_000L)
+                                } else {
                                     val maxPos = if (durMs > 0L) durMs else Long.MAX_VALUE
                                     val nextPos = (player.currentPosition - 10_000L).coerceIn(0L, maxPos)
                                     player.seekTo(nextPos)
@@ -1020,7 +1140,9 @@ fun CitadelPlayerScreen(
                                 return@onPreviewKeyEvent true
                             }
                             AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                if (!request.isLive) {
+                                if (request.isLive) {
+                                    seekLiveBy(10_000L)
+                                } else {
                                     val maxPos = if (durMs > 0L) durMs else Long.MAX_VALUE
                                     val nextPos = (player.currentPosition + 10_000L).coerceIn(0L, maxPos)
                                     player.seekTo(nextPos)
@@ -1300,14 +1422,20 @@ fun CitadelPlayerScreen(
         }
 
         // Minimal Left/Right Quick-Seek bar (no settings/buttons — full controls open ONLY on OK/Up/Down/Menu)
+        val quickSeekMaxMs = if (request.isLive) liveWindowDurationMs else durMs
         AnimatedVisibility(
-            visible = quickSeekVisible && !controlsVisible && !anyDrawerOpen && errorMsg == null && !request.isLive && durMs > 0L,
+            visible = quickSeekVisible && !controlsVisible && !anyDrawerOpen && errorMsg == null && (!request.isLive || liveSeekable) && quickSeekMaxMs > 0L,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            val prog = (posMs.toFloat() / durMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+            val prog = (posMs.toFloat() / quickSeekMaxMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
             val deltaLabel = if (quickSeekDeltaSec >= 0) "+${quickSeekDeltaSec}s" else "${quickSeekDeltaSec}s"
+            val hudLabel = if (request.isLive) {
+                if (liveBehindSec <= 2L) "LIVE EDGE  ·  $deltaLabel" else "-${liveBehindSec}s behind live  ·  $deltaLabel"
+            } else {
+                "${formatMs(posMs)}  ·  $deltaLabel"
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -1323,7 +1451,7 @@ fun CitadelPlayerScreen(
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        "${formatMs(posMs)}  ·  $deltaLabel",
+                        hudLabel,
                         color = Color.White,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -1331,16 +1459,26 @@ fun CitadelPlayerScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(formatMs(posMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (request.isLive) "-${formatMs((liveWindowDurationMs - posMs).coerceAtLeast(0L))}" else formatMs(posMs),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Spacer(Modifier.width(10.dp))
                     LinearProgressIndicator(
                         progress = { prog },
-                        color = accentColor,
+                        color = if (request.isLive && liveBehindSec > 4L) Color(0xFFD97706) else accentColor,
                         trackColor = Color.White.copy(alpha = 0.25f),
                         modifier = Modifier.weight(1f).height(4.dp).clip(CircleShape),
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 11.sp)
+                    Text(
+                        if (request.isLive) "LIVE" else formatMs(durMs),
+                        color = if (request.isLive) Color(0xFFEF4444) else CitadelColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (request.isLive) FontWeight.Bold else FontWeight.Normal,
+                    )
                 }
             }
         }
@@ -1369,13 +1507,31 @@ fun CitadelPlayerScreen(
                         }
                     }
                     if (request.isLive) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFFDC2626))
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                        ) {
-                            Text("LIVE", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (liveLowLatency) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xFF059669))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                ) {
+                                    Text("LOW LATENCY", color = Color.White, fontWeight = FontWeight.Black, fontSize = 10.sp)
+                                }
+                            }
+                            val behind = liveSeekable && liveBehindSec > 4L
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (behind) Color(0xFFD97706) else Color(0xFFDC2626))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    if (behind) "LIVE · -${liveBehindSec}s" else "LIVE",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 10.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -1537,6 +1693,86 @@ fun CitadelPlayerScreen(
                         Spacer(Modifier.height(8.dp))
                     }
 
+                    // Focusable D-pad Live DVR Seekbar
+                    if (request.isLive && liveSeekable && liveWindowDurationMs > 5_000L) {
+                        val edgeMarginMs = if (liveLowLatency) 500L else 1_500L
+                        val liveMaxPos = (liveWindowDurationMs - edgeMarginMs).coerceAtLeast(0L)
+                        val displayPos = if (scrubMs >= 0L) scrubMs else posMs
+                        val prog = (displayPos.toFloat() / liveWindowDurationMs.toFloat()).coerceIn(0f, 1f)
+                        val behindDisplayMs = (liveWindowDurationMs - displayPos).coerceAtLeast(0L)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(if (isScrubFocused) 1.5.dp else 0.dp, if (isScrubFocused) accentColor else Color.Transparent, RoundedCornerShape(10.dp))
+                                .background(if (isScrubFocused) Color(0x33FFFFFF) else Color.Transparent)
+                                .onFocusChanged {
+                                    val gaining = it.isFocused && !isScrubFocused
+                                    val losing = !it.isFocused && isScrubFocused
+                                    isScrubFocused = it.isFocused
+                                    if (gaining) {
+                                        preScrubPosMs = posMs
+                                        scrubMs = posMs
+                                    }
+                                    if (losing) {
+                                        scrubMs = -1L
+                                    }
+                                }
+                                .onPreviewKeyEvent { evt ->
+                                    if (evt.type == KeyEventType.KeyDown && isScrubFocused) {
+                                        val step = if (evt.nativeKeyEvent.repeatCount > 2) 20_000L else 10_000L
+                                        when (evt.nativeKeyEvent.keyCode) {
+                                            AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) - step).coerceIn(0L, liveMaxPos)
+                                                lastInteractionMs = System.currentTimeMillis()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) + step).coerceIn(0L, liveMaxPos)
+                                                lastInteractionMs = System.currentTimeMillis()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                                            AndroidKeyEvent.KEYCODE_ENTER,
+                                            AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+                                            -> {
+                                                if (scrubMs >= 0L) {
+                                                    val target = scrubMs.coerceIn(0L, liveMaxPos)
+                                                    player.seekTo(target)
+                                                    posMs = target
+                                                    liveBehindSec = ((liveWindowDurationMs - target).coerceAtLeast(0L) / 1000L)
+                                                    scrubMs = -1L
+                                                }
+                                                wakeControls()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            AndroidKeyEvent.KEYCODE_BACK -> {
+                                                scrubMs = -1L
+                                                playPauseFocusRequester.requestFocus()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                        }
+                                    }
+                                    false
+                                }
+                                .focusable()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        ) {
+                            Text("-${formatMs(behindDisplayMs)}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(10.dp))
+                            LinearProgressIndicator(
+                                progress = { prog },
+                                color = if (behindDisplayMs > 4_000L) Color(0xFFD97706) else Color(0xFFEF4444),
+                                trackColor = Color.White.copy(alpha = 0.22f),
+                                modifier = Modifier.weight(1f).height(if (isScrubFocused) 6.dp else 4.dp).clip(CircleShape),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("LIVE", color = Color(0xFFEF4444), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
                     // Synchronous horizontalScroll Row so Play/Pause is ALWAYS composed on frame 1!
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1546,11 +1782,13 @@ fun CitadelPlayerScreen(
                             .horizontalScroll(rememberScrollState())
                             .focusGroup(),
                     ) {
-                        if (!request.isLive) {
-                            TvPillButton("", accentColor, icon = Icons.Rounded.Replay10, compact = true) {
+                        TvPillButton("", accentColor, icon = Icons.Rounded.Replay10, compact = true) {
+                            if (request.isLive) {
+                                seekLiveBy(-10_000L)
+                            } else {
                                 player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                                wakeControls()
                             }
+                            wakeControls()
                         }
                         TvPillButton(
                             label = if (isPlaying) "Pause" else "Play",
@@ -1564,15 +1802,48 @@ fun CitadelPlayerScreen(
                                 wakeControls()
                             },
                         )
-                        if (!request.isLive) {
-                            TvPillButton("", accentColor, icon = Icons.Rounded.Forward10, compact = true) {
+                        TvPillButton("", accentColor, icon = Icons.Rounded.Forward10, compact = true) {
+                            if (request.isLive) {
+                                seekLiveBy(10_000L)
+                            } else {
                                 player.seekTo(player.currentPosition + 10_000L)
+                            }
+                            wakeControls()
+                        }
+                        if (request.isLive) {
+                            TvPillButton("Live Edge", accentColor, icon = Icons.Rounded.Refresh, compact = true) {
+                                jumpToLiveEdge()
                                 wakeControls()
                             }
-                        } else {
-                            TvPillButton("Sync Live", accentColor, icon = Icons.Rounded.Refresh, compact = true) {
-                                player.seekToDefaultPosition()
-                                player.play()
+                            TvPillButton(
+                                label = "Low Latency",
+                                icon = Icons.Rounded.AutoAwesome,
+                                selected = liveLowLatency,
+                                accentColor = Color(0xFF10B981),
+                                compact = true,
+                            ) {
+                                val next = !liveLowLatency
+                                liveLowLatency = next
+                                skipToast = if (next) {
+                                    "Low Latency ON — closer to live (may buffer more)"
+                                } else {
+                                    "Low Latency OFF — smoother buffer"
+                                }
+                                wakeControls()
+                            }
+                            TvPillButton(
+                                label = if (liveSpeeds[liveSpeedIdx] == 1.0f) "1x" else "${liveSpeeds[liveSpeedIdx]}x",
+                                accentColor = accentColor,
+                                icon = Icons.Rounded.Speed,
+                                compact = true,
+                            ) {
+                                liveSpeedIdx = (liveSpeedIdx + 1) % liveSpeeds.size
+                                player.setPlaybackSpeed(liveSpeeds[liveSpeedIdx])
+                                skipToast = if (liveSpeeds[liveSpeedIdx] > 1.0f) {
+                                    "Catch-up speed ${liveSpeeds[liveSpeedIdx]}x"
+                                } else {
+                                    "Normal speed 1x"
+                                }
                                 wakeControls()
                             }
                         }

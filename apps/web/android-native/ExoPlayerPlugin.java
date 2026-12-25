@@ -28,6 +28,7 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
@@ -55,6 +56,9 @@ public class ExoPlayerPlugin extends Plugin {
     private ExoPlayer player;
     private PlayerView playerView;
     private String currentAspectMode = "contain";
+    private boolean currentIsLive = false;
+    private boolean currentLowLatency = false;
+    private final Timeline.Window timelineWindow = new Timeline.Window();
 
     private boolean isTelevision() {
         try {
@@ -217,6 +221,7 @@ public class ExoPlayerPlugin extends Plugin {
         }
         double positionSec = call.getDouble("positionSec", 0.0);
         boolean isLive = Boolean.TRUE.equals(call.getBoolean("isLive", false));
+        boolean lowLatencyLive = Boolean.TRUE.equals(call.getBoolean("lowLatencyLive", false));
         String preferredAudioLang = call.getString("preferredAudioLang", null);
         String aspectMode = call.getString("aspectMode", null);
         double volume = call.getDouble("volume", 1.0);
@@ -227,6 +232,8 @@ public class ExoPlayerPlugin extends Plugin {
             try {
                 enterPlaybackFullscreenOnMainThread();
                 ensurePlayerReadyOnMainThread();
+                currentIsLive = isLive;
+                currentLowLatency = lowLatencyLive;
                 if (aspectMode != null && !aspectMode.trim().isEmpty()) {
                     applyAspectModeInternal(aspectMode);
                 }
@@ -234,7 +241,26 @@ public class ExoPlayerPlugin extends Plugin {
                 player.setVolume(muted ? 0f : clampFloat(volume, 0f, 1f));
                 player.setPlaybackSpeed(clampFloat(playbackRate, 0.25f, 3.0f));
 
-                MediaItem item = MediaItem.fromUri(url);
+                MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(url);
+                if (isLive) {
+                    MediaItem.LiveConfiguration liveConfig = lowLatencyLive
+                        ? new MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(1_500L)
+                            .setMinOffsetMs(500L)
+                            .setMaxOffsetMs(3_500L)
+                            .setMinPlaybackSpeed(0.97f)
+                            .setMaxPlaybackSpeed(1.20f)
+                            .build()
+                        : new MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(4_000L)
+                            .setMinOffsetMs(1_500L)
+                            .setMaxOffsetMs(9_000L)
+                            .setMinPlaybackSpeed(0.97f)
+                            .setMaxPlaybackSpeed(1.10f)
+                            .build();
+                    itemBuilder.setLiveConfiguration(liveConfig);
+                }
+                MediaItem item = itemBuilder.build();
                 player.setMediaItem(item);
                 if (!isLive && positionSec > 0.0) {
                     player.seekTo((long) (positionSec * 1000.0));
@@ -317,6 +343,106 @@ public class ExoPlayerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void syncLiveEdge(PluginCall call) {
+        boolean lowLatency = Boolean.TRUE.equals(call.getBoolean("lowLatency", currentLowLatency));
+        getBridge().executeOnMainThread(() -> {
+            JSObject ret = new JSObject();
+            if (player == null) {
+                ret.put("jumpedSec", 0);
+                ret.put("alreadyAtEdge", false);
+                ret.put("seekable", false);
+                call.resolve(ret);
+                return;
+            }
+            currentLowLatency = lowLatency;
+            Timeline tl = player.getCurrentTimeline();
+            int idx = player.getCurrentMediaItemIndex();
+            boolean hasWindow = !tl.isEmpty() && idx >= 0 && idx < tl.getWindowCount();
+            long winDur = 0L;
+            boolean seekable = false;
+            if (hasWindow) {
+                tl.getWindow(idx, timelineWindow);
+                if (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L) {
+                    winDur = timelineWindow.durationMs;
+                }
+                seekable = timelineWindow.isSeekable && winDur > 2_000L;
+            }
+            long edgeMarginMs = lowLatency ? 800L : 2_000L;
+            if (seekable) {
+                long target = Math.max(0L, winDur - edgeMarginMs);
+                long cur = Math.max(0L, player.getCurrentPosition());
+                if (target > cur + 500L) {
+                    long jumpedSec = Math.max(1L, (target - cur) / 1000L);
+                    player.seekTo(target);
+                    player.play();
+                    ret.put("jumpedSec", jumpedSec);
+                    ret.put("alreadyAtEdge", false);
+                    ret.put("seekable", true);
+                } else {
+                    player.play();
+                    ret.put("jumpedSec", 0);
+                    ret.put("alreadyAtEdge", true);
+                    ret.put("seekable", true);
+                }
+            } else {
+                MediaItem curItem = player.getCurrentMediaItem();
+                if (curItem != null) {
+                    player.setMediaItem(curItem);
+                    player.prepare();
+                    player.play();
+                }
+                ret.put("jumpedSec", 0);
+                ret.put("alreadyAtEdge", false);
+                ret.put("seekable", false);
+                ret.put("reconnected", true);
+            }
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void seekLiveBy(PluginCall call) {
+        double deltaSec = call.getDouble("deltaSec", 10.0);
+        boolean lowLatency = Boolean.TRUE.equals(call.getBoolean("lowLatency", currentLowLatency));
+        getBridge().executeOnMainThread(() -> {
+            JSObject ret = new JSObject();
+            if (player == null) {
+                ret.put("ok", false);
+                ret.put("seekable", false);
+                call.resolve(ret);
+                return;
+            }
+            Timeline tl = player.getCurrentTimeline();
+            int idx = player.getCurrentMediaItemIndex();
+            boolean hasWindow = !tl.isEmpty() && idx >= 0 && idx < tl.getWindowCount();
+            long winDur = 0L;
+            boolean seekable = false;
+            if (hasWindow) {
+                tl.getWindow(idx, timelineWindow);
+                if (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L) {
+                    winDur = timelineWindow.durationMs;
+                }
+                seekable = timelineWindow.isSeekable && winDur > 2_000L;
+            }
+            if (!seekable) {
+                ret.put("ok", false);
+                ret.put("seekable", false);
+                call.resolve(ret);
+                return;
+            }
+            long edgeMarginMs = lowLatency ? 500L : 1_500L;
+            long maxPos = Math.max(0L, winDur - edgeMarginMs);
+            long nextPos = Math.max(0L, Math.min(maxPos, player.getCurrentPosition() + (long) (deltaSec * 1000.0)));
+            player.seekTo(nextPos);
+            ret.put("ok", true);
+            ret.put("seekable", true);
+            ret.put("positionSec", nextPos / 1000.0);
+            ret.put("behindLiveSec", Math.max(0L, (winDur - nextPos) / 1000L));
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
     public void getPosition(PluginCall call) {
         getBridge().executeOnMainThread(() -> {
             JSObject ret = new JSObject();
@@ -326,6 +452,22 @@ public class ExoPlayerPlugin extends Plugin {
                 ret.put("positionSec", posMs / 1000.0);
                 ret.put("durationSec", durMs / 1000.0);
                 ret.put("isPlaying", player.isPlaying());
+                if (currentIsLive) {
+                    Timeline tl = player.getCurrentTimeline();
+                    int idx = player.getCurrentMediaItemIndex();
+                    if (!tl.isEmpty() && idx >= 0 && idx < tl.getWindowCount()) {
+                        tl.getWindow(idx, timelineWindow);
+                        long wDur = (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L)
+                            ? timelineWindow.durationMs
+                            : durMs;
+                        boolean liveSeekable = timelineWindow.isSeekable && wDur > 2_000L;
+                        ret.put("liveSeekable", liveSeekable);
+                        ret.put("behindLiveSec", liveSeekable ? Math.max(0L, (wDur - posMs) / 1000L) : 0L);
+                    } else {
+                        ret.put("liveSeekable", false);
+                        ret.put("behindLiveSec", 0L);
+                    }
+                }
             } else {
                 ret.put("positionSec", 0.0);
                 ret.put("durationSec", 0.0);
