@@ -46,6 +46,8 @@ import com.normandytv.app.data.WorkedWithCoStar
 import com.normandytv.app.data.XRayResult
 import com.normandytv.app.data.canonicalWatchMediaId
 import com.normandytv.app.data.dedupeWatchHistory
+import com.normandytv.app.data.episodeWatchedKeys
+import com.normandytv.app.data.isEpisodeWatched
 import com.normandytv.app.data.isSameWatchShow
 import com.normandytv.app.data.normalizeWatchTitle
 import kotlinx.coroutines.Job
@@ -76,6 +78,7 @@ data class AppUiState(
     val playlists: List<M3UPlaylistConfig> = emptyList(),
     val workerTestStatus: String? = null,
     val watchlist: List<MediaItem> = emptyList(),
+    val watchedIds: Set<String> = emptySet(),
     val watchHistory: List<WatchHistoryEntry> = emptyList(),
     val heroItems: List<MediaItem> = emptyList(),
     val homeShelves: List<MediaShelf> = emptyList(),
@@ -166,6 +169,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             addons = store.getAddons(),
             playlists = store.getPlaylists(),
             watchlist = store.getWatchlist(),
+            watchedIds = store.getWatchedIds(),
             watchHistory = dedupeWatchHistory(store.getWatchHistory()).first,
             favoriteChannels = store.getFavoriteChannels(),
             favoriteSports = initialFavSports,
@@ -443,6 +447,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         addons = store.getAddons(),
                         playlists = store.getPlaylists(),
                         watchlist = store.getWatchlist(),
+                        watchedIds = store.getWatchedIds(),
                         watchHistory = dedupeWatchHistory(store.getWatchHistory()).first,
                         favoriteChannels = store.getFavoriteChannels(),
                         favoriteSports = favSports,
@@ -1312,6 +1317,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        if (durationSec > 60 && positionSec.toFloat() / durationSec.toFloat() >= 0.85f) {
+            markEpisodeWatched(req.mediaId, req.imdbId, req.season, req.episode)
+        }
+    }
+
+    fun markEpisodeWatched(mediaId: String, imdbId: String?, season: Int?, episode: Int?) {
+        val keys = if (season != null && episode != null) {
+            episodeWatchedKeys(mediaId, imdbId, season, episode)
+        } else {
+            buildList {
+                val base = canonicalWatchMediaId(mediaId)
+                if (base.isNotEmpty()) add(base)
+                val imdbBase = imdbId?.let { canonicalWatchMediaId(it) }.orEmpty()
+                if (imdbBase.isNotEmpty() && imdbBase != base) add(imdbBase)
+            }
+        }
+        if (keys.isEmpty()) return
+        val cur = _state.value.watchedIds
+        val fresh = keys.filter { it !in cur }
+        if (fresh.isEmpty()) return
+        val next = (fresh + cur).take(1500).toSet()
+        store.saveWatchedIds(next)
+        _state.update { it.copy(watchedIds = next) }
+        viewModelScope.launch { supabaseSync.syncWatchedIds(next) }
+    }
+
+    fun toggleEpisodeWatched(item: MediaItem, imdbId: String?, season: Int, episode: Int) {
+        val keys = episodeWatchedKeys(item.id, imdbId, season, episode)
+        if (keys.isEmpty()) return
+        val cur = _state.value.watchedIds
+        val currentlyWatched = isEpisodeWatched(cur, item.id, imdbId, season, episode)
+        val tag = "S${"%02d".format(season)}E${"%02d".format(episode)}"
+        val next = if (currentlyWatched) {
+            cur - keys.toSet()
+        } else {
+            (keys + cur).take(1500).toSet()
+        }
+        store.saveWatchedIds(next)
+        _state.update {
+            it.copy(
+                watchedIds = next,
+                statusBanner = if (currentlyWatched) "Marked $tag unwatched" else "Marked $tag watched",
+            )
+        }
+        viewModelScope.launch { supabaseSync.syncWatchedIds(next) }
     }
 
     fun removeWatchHistory(entry: WatchHistoryEntry) {

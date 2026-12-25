@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -34,6 +36,7 @@ data class CloudSnapshot(
     val enabledPublicLivePresets: List<String>,
     val appearancePatch: AppearancePrefs?,
     val tasteProfile: ProfileTasteState? = null,
+    val watchedIds: Set<String> = emptySet(),
 )
 
 class SupabaseSyncClient(private val store: LocalPrefsStore) {
@@ -232,6 +235,11 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         val watchlist = catalogs?.get("watchlist")?.let { it as? JsonArray }?.mapNotNull {
             runCatching { AppJson.decodeFromJsonElement<MediaItem>(it) }.getOrNull()
         } ?: emptyList()
+        val remoteWatchedIds = catalogs?.get("watchedIds")?.let { it as? JsonArray }?.mapNotNull {
+            it.jsonPrimitive.contentOrNull?.takeIf { s -> s.isNotBlank() }
+        }?.toSet() ?: emptySet()
+        val mergedWatchedIds = (remoteWatchedIds + store.getWatchedIds()).take(1500).toSet()
+        if (mergedWatchedIds.isNotEmpty()) store.saveWatchedIds(mergedWatchedIds)
         val favSports = catalogs?.get("favoriteSports")?.let { it as? JsonArray }?.mapNotNull {
             it.jsonPrimitive.contentOrNull
         } ?: emptyList()
@@ -328,6 +336,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             enabledPublicLivePresets = livePresets,
             appearancePatch = appearancePatch,
             tasteProfile = tasteProfile,
+            watchedIds = mergedWatchedIds,
         )
     }.getOrNull()
 
@@ -376,6 +385,40 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             .delete()
             .build()
         runCatching { client.newCall(req).execute().close() }
+    }
+
+    suspend fun syncWatchedIds(watchedIds: Set<String>) = withContext(Dispatchers.IO) {
+        val cfg = ensureUserId(store.getSupabase())
+        val profileId = store.getActiveProfileId()
+        if (!cfg.isSignedIn || profileId == "default") return@withContext
+        runCatching {
+            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=catalogs_json")
+            val arr = AppJson.decodeFromString<JsonArray>(body)
+            val existingCatalogs = arr.firstOrNull()?.jsonObject?.get("catalogs_json")?.let { it as? JsonObject }
+            val mergedCatalogs = buildJsonObject {
+                existingCatalogs?.forEach { (k, v) ->
+                    if (k != "watchedIds") put(k, v)
+                }
+                put(
+                    "watchedIds",
+                    buildJsonArray {
+                        watchedIds.take(1500).forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
+            val payload = buildJsonObject {
+                put("catalogs_json", mergedCatalogs)
+                put("updated_at", Instant.now().toString())
+            }.toString()
+            val req = Request.Builder()
+                .url("${cfg.url.trimEnd('/')}/rest/v1/profile_settings?profile_id=eq.${enc(profileId)}")
+                .header("apikey", cfg.anonKey)
+                .header("Authorization", "Bearer ${cfg.accessToken}")
+                .header("Prefer", "return=minimal")
+                .patch(payload.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().close()
+        }
     }
 
     suspend fun clearAllWatchHistory() = withContext(Dispatchers.IO) {

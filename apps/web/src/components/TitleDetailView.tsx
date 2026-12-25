@@ -27,8 +27,10 @@ import {
 } from 'lucide-react';
 import {
   buildExternalPlayerUrl,
+  episodeWatchedKeys,
   formatMediaTypeLabel,
   getStreamLanguages,
+  isEpisodeWatched,
   optimizeTitle,
   resolvePreferredLanguage,
   scoreStreamForPlayback,
@@ -77,7 +79,7 @@ interface TitleDetailViewProps {
   onUpdateTitleMeta: (meta: StremioMeta) => void;
   onOpenActor: (actorId: number, actorName?: string) => void;
   onToggleWatchlist: (item: StremioMetaPreview) => void;
-  onToggleWatched: (id: string) => void;
+  onToggleWatched: (id: string | string[]) => void;
   tasteRating?: TasteRatingValue | null;
   onRateTitle?: (item: StremioMetaPreview, value: TasteRatingValue | null) => void;
   onPlayTitle: (
@@ -997,7 +999,23 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                 const isLongOverview = overview.length > 110;
                 const epRuntime = formatRuntime(tmdb?.runtimeMin);
                 const epKey = `${selectedTitle.id}:${video.season}:${video.episode}`;
-                const isEpWatched = epPct >= 85 || isWatched || watchedIds.includes(epKey);
+                const epSeasonNum = video.season ?? selectedSeason;
+                const epNumVal = video.episode ?? episodeNumber;
+                const epWatchedKeys = episodeWatchedKeys(
+                  selectedTitle.id,
+                  tmdbDetails?.imdbId,
+                  epSeasonNum,
+                  epNumVal,
+                );
+                const isEpWatched =
+                  epPct >= 85 ||
+                  isEpisodeWatched(
+                    watchedIds,
+                    selectedTitle.id,
+                    tmdbDetails?.imdbId,
+                    epSeasonNum,
+                    epNumVal,
+                  );
                 const isRevealed = Boolean(revealedEpisodes[epKey]);
                 const blurThumb = Boolean(appearance.blurUnwatchedEpisodes) && !isEpWatched && !isRevealed;
                 const blurDesc = Boolean(appearance.hideUnwatchedDescriptions) && !isEpWatched && !isRevealed;
@@ -1061,11 +1079,6 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                         <span className="absolute left-2 top-2 rounded-md bg-black/75 px-2 py-0.5 text-[10px] font-bold text-white">
                           E{String(episodeNumber).padStart(2, '0')}
                         </span>
-                        {isEpWatched && (
-                          <span className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/85 px-1.5 py-0.5 text-[10px] font-bold text-black">
-                            <Check className="h-2.5 w-2.5" /> Watched
-                          </span>
-                        )}
                         <span className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full accent-bg opacity-95 shadow transition group-hover:scale-110">
                           <Play className="h-3.5 w-3.5 fill-current" />
                         </span>
@@ -1078,6 +1091,33 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
                           </div>
                         )}
                       </button>
+                      {isEpWatched ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleWatched(epWatchedKeys);
+                          }}
+                          title="Mark episode unwatched"
+                          aria-label={`Mark episode ${episodeNumber} unwatched`}
+                          className="absolute right-2 top-2 z-10 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/90 px-1.5 py-0.5 text-[10px] font-bold text-black shadow transition hover:bg-emerald-400"
+                        >
+                          <Check className="h-2.5 w-2.5 stroke-[3]" /> Watched
+                        </button>
+                      ) : !blurThumb && !blurDesc ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleWatched(epWatchedKeys);
+                          }}
+                          title="Mark episode watched"
+                          aria-label={`Mark episode ${episodeNumber} watched`}
+                          className="absolute right-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-white/25 bg-black/60 text-zinc-200 opacity-75 backdrop-blur-sm transition hover:border-emerald-400 hover:bg-emerald-500 hover:text-black hover:opacity-100"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                      ) : null}
                       {(blurThumb || blurDesc) && (
                         <button
                           type="button"

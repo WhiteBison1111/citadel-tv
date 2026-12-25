@@ -142,6 +142,14 @@ class MainActivity : ComponentActivity() {
                                 onOpenFullActorProfile = { id -> vm.openActorFromPlayer(id) },
                                 onPrefetchNextEpisode = { vm.prefetchNextEpisode(activePlayback) },
                                 onPlayNextEpisode = { vm.playNextEpisode(activePlayback) },
+                                onMarkWatched = {
+                                    vm.markEpisodeWatched(
+                                        activePlayback.mediaId,
+                                        activePlayback.imdbId,
+                                        activePlayback.season,
+                                        activePlayback.episode,
+                                    )
+                                },
                                 onSwitchSource = { stream ->
                                     val match = state.selectedMatch
                                     val title = state.selectedTitle
@@ -176,6 +184,7 @@ class MainActivity : ComponentActivity() {
                             onOpenActor = { vm.openActor(it) },
                             onOpenTitle = { vm.openTitleDetail(it) },
                             onRateTitle = { item, rating -> vm.rateTitle(item, rating) },
+                            onToggleEpisodeWatched = { item, imdb, s, e -> vm.toggleEpisodeWatched(item, imdb, s, e) },
                         )
                     } else {
                         // True side-by-side Row so Left/Right D-pad jumps cleanly between NavRail and the page at ANY scroll depth.

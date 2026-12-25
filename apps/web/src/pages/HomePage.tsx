@@ -163,6 +163,7 @@ export const HomePage: React.FC = () => {
     tasteProfile,
     toggleWatchlist,
     toggleWatched,
+    toggleWatchedKeys,
     rateTitle,
     toggleTasteSeed,
     dismissRecShelf,
@@ -1779,7 +1780,7 @@ export const HomePage: React.FC = () => {
         onUpdateTitleMeta={(meta) => openTitleDetail(meta)}
         onOpenActor={(id, name) => openActorProfile(id, name)}
         onToggleWatchlist={(item) => toggleWatchlist(item)}
-        onToggleWatched={(id) => toggleWatched(id)}
+        onToggleWatched={(id) => (Array.isArray(id) ? toggleWatchedKeys(id) : toggleWatched(id))}
         tasteRating={tasteProfile?.ratings?.[normalizeTasteKey(selectedTitle.id)] ?? null}
         onRateTitle={(item, value) => rateTitle(item, value)}
         onPlayTitle={handlePlayTitle}

@@ -6,6 +6,37 @@ export function watchEntryKey(mediaId: string, season?: number, episode?: number
   return `${mediaId}:${season ?? 0}:${episode ?? 0}`;
 }
 
+export function episodeWatchedKeys(
+  mediaId: string,
+  imdbId: string | undefined,
+  season: number,
+  episode: number,
+): string[] {
+  const out: string[] = [];
+  const base = canonicalMediaBaseId(mediaId);
+  if (base) out.push(`${base}:${season}:${episode}`);
+  const imdbBase = imdbId ? canonicalMediaBaseId(imdbId) : '';
+  if (imdbBase && imdbBase !== base) out.push(`${imdbBase}:${season}:${episode}`);
+  return out;
+}
+
+export function isEpisodeWatched(
+  watchedIds: readonly string[],
+  mediaId: string,
+  imdbId: string | undefined,
+  season: number,
+  episode: number,
+): boolean {
+  if (!watchedIds || watchedIds.length === 0) return false;
+  const set = new Set(watchedIds);
+  const base = canonicalMediaBaseId(mediaId);
+  const imdbBase = imdbId ? canonicalMediaBaseId(imdbId) : '';
+  if (set.has(mediaId) || (base && set.has(base)) || (imdbId && set.has(imdbId)) || (imdbBase && set.has(imdbBase))) {
+    return true;
+  }
+  return episodeWatchedKeys(mediaId, imdbId, season, episode).some((k) => set.has(k));
+}
+
 export function normalizeWatchTitle(title: string): string {
   return title
     .toLowerCase()

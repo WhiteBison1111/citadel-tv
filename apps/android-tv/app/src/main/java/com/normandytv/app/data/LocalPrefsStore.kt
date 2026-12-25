@@ -47,6 +47,9 @@ class LocalPrefsStore(context: Context) {
     fun getWatchlist(): List<MediaItem> = decode("watchlist") ?: emptyList()
     fun saveWatchlist(items: List<MediaItem>) = encode("watchlist", items)
 
+    fun getWatchedIds(): Set<String> = (decode<List<String>>("watched_ids") ?: emptyList()).toSet()
+    fun saveWatchedIds(ids: Set<String>) = encode("watched_ids", ids.take(1500))
+
     fun getWatchHistory(): List<WatchHistoryEntry> = decode("watch_history") ?: emptyList()
     fun saveWatchHistory(items: List<WatchHistoryEntry>) = encode("watch_history", items.take(60))
 

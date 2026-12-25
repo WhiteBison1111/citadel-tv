@@ -304,6 +304,7 @@ fun CitadelPlayerScreen(
     onOpenFullActorProfile: (actorId: Int) -> Unit,
     onPrefetchNextEpisode: () -> Unit = {},
     onPlayNextEpisode: () -> Unit = {},
+    onMarkWatched: () -> Unit = {},
     onSwitchSource: (ResolvedStream) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -313,6 +314,7 @@ fun CitadelPlayerScreen(
     val currentAppearance by rememberUpdatedState(appearance)
     val currentOnPrefetchNext by rememberUpdatedState(onPrefetchNextEpisode)
     val currentOnPlayNext by rememberUpdatedState(onPlayNextEpisode)
+    val currentOnMarkWatched by rememberUpdatedState(onMarkWatched)
     var currentUrl by remember(request.url) { mutableStateOf(request.url) }
     var includeExternalSubs by remember(request.url) { mutableStateOf(true) }
     var triedUrls by remember(request.url) { mutableStateOf(setOf(request.url)) }
@@ -346,6 +348,7 @@ fun CitadelPlayerScreen(
     var upNextCountdown by remember(currentUrl) { mutableStateOf<Int?>(null) }
     var upNextDismissed by remember(currentUrl) { mutableStateOf(false) }
     var transitioningToNext by remember(currentUrl) { mutableStateOf(false) }
+    var autoMarkedWatched by remember(currentUrl) { mutableStateOf(false) }
 
     // Minimal Left/Right quick-seek HUD (shows ONLY seekbar + delta; full settings open on OK/Up/Down/Menu).
     var quickSeekVisible by remember { mutableStateOf(false) }
@@ -674,6 +677,10 @@ fun CitadelPlayerScreen(
                     applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
                 }
                 if (playbackState == Player.STATE_ENDED && !currentRequest.isLive) {
+                    if (!autoMarkedWatched) {
+                        autoMarkedWatched = true
+                        currentOnMarkWatched()
+                    }
                     if (currentAppearance.autoPlayNextEpisode && currentRequest.nextEpisode != null && !upNextDismissed && !transitioningToNext) {
                         transitioningToNext = true
                         upNextCountdown = null
@@ -761,6 +768,10 @@ fun CitadelPlayerScreen(
             tick++
             if (tick % 30 == 0 && !currentRequest.isLive && posMs > 10_000L && durMs > 0L) {
                 onProgressSave((posMs / 1000L).toInt(), (durMs / 1000L).toInt())
+            }
+            if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.85f) {
+                autoMarkedWatched = true
+                currentOnMarkWatched()
             }
             // Prefetch next episode streams & metadata with 3–5 minutes remaining
             val liveReq = currentRequest
@@ -858,6 +869,10 @@ fun CitadelPlayerScreen(
         val count = upNextCountdown ?: return@LaunchedEffect
         if (isOverlayActive || anyDrawerOpen || errorMsg != null || transitioningToNext) return@LaunchedEffect
         if (count <= 0) {
+            if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.60f) {
+                autoMarkedWatched = true
+                currentOnMarkWatched()
+            }
             transitioningToNext = true
             upNextCountdown = null
             currentOnPlayNext()
@@ -1199,6 +1214,10 @@ fun CitadelPlayerScreen(
                         compact = true,
                         modifier = Modifier.focusRequester(upNextFocusRequester).weight(1f),
                         onClick = {
+                            if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.60f) {
+                                autoMarkedWatched = true
+                                currentOnMarkWatched()
+                            }
                             transitioningToNext = true
                             upNextCountdown = null
                             currentOnPlayNext()

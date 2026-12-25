@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import {
   buildExternalPlayerUrl,
+  episodeWatchedKeys,
   getStreamLanguages,
   resolvePreferredLanguage,
   scoreStreamForPlayback,
@@ -222,6 +223,7 @@ export const VideoPlayerModal: React.FC = () => {
     switchPlaybackVersion,
     openActorProfile,
     recordWatchProgress,
+    markWatched,
     autoProxyWebStreams,
     setAutoProxyWebStreams,
     debrid,
@@ -2105,9 +2107,47 @@ export const VideoPlayerModal: React.FC = () => {
     upNextCountdown,
   ]);
 
+  const markedWatchedRef = useRef<string | null>(null);
+  const markCurrentEpisodeWatched = useCallback(() => {
+    if (
+      !activePlayback ||
+      activePlayback.isLive ||
+      activePlayback.mediaType !== 'series' ||
+      activePlayback.season === undefined ||
+      activePlayback.episode === undefined
+    ) {
+      return;
+    }
+    const token = `${activePlayback.mediaId}:${activePlayback.season}:${activePlayback.episode}`;
+    if (markedWatchedRef.current === token) return;
+    markedWatchedRef.current = token;
+    markWatched(
+      episodeWatchedKeys(
+        activePlayback.mediaId,
+        activePlayback.imdbId,
+        activePlayback.season,
+        activePlayback.episode,
+      ),
+    );
+  }, [activePlayback, markWatched]);
+
+  useEffect(() => {
+    if (!activePlayback || activePlayback.isLive || activePlayback.mediaType !== 'series') return;
+    if (duration > 60 && currentTime / duration >= 0.85) {
+      markCurrentEpisodeWatched();
+    }
+  }, [activePlayback, duration, currentTime, markCurrentEpisodeWatched]);
+
   const handlePlayEpisode = useCallback(
     async (episodeIdx: number) => {
       if (!activePlayback || episodeIdx < 0 || episodeIdx >= episodesList.length) return;
+      if (
+        duration > 60 &&
+        (currentTime / duration >= 0.6 ||
+          (segments?.outro != null && currentTime >= segments.outro.startSec))
+      ) {
+        markCurrentEpisodeWatched();
+      }
       const targetEp = episodesList[episodeIdx];
       setLoadingNextEp(true);
       setUpNextCountdown(null);
@@ -3228,6 +3268,7 @@ export const VideoPlayerModal: React.FC = () => {
           void handleVideoElementError(e.currentTarget);
         }}
         onEnded={() => {
+          markCurrentEpisodeWatched();
           if (
             !activePlayback.isLive &&
             nextEpisode &&

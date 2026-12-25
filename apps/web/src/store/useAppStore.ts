@@ -9,6 +9,7 @@ import {
   DEFAULT_PUBLIC_IPTV_PRESET_IDS,
   DEFAULT_TITLE_OPTIMIZER_CONFIG,
   WATCH_HISTORY_CLEAR_ALL_KEY,
+  canonicalMediaBaseId,
   decryptKeyVault,
   dedupeWatchHistory,
   encryptKeyVault,
@@ -276,6 +277,8 @@ interface AppState {
   toggleWatchlist: (item: StremioMetaPreview) => void;
   importWatchlist: (items: StremioMetaPreview[]) => number;
   toggleWatched: (id: string) => void;
+  markWatched: (ids: string | string[]) => void;
+  toggleWatchedKeys: (ids: string[]) => void;
   rateTitle: (item: StremioMetaPreview, value: TasteRatingValue | null) => void;
   setTasteSeeds: (seeds: TasteSeedTitle[]) => void;
   toggleTasteSeed: (item: TasteSeedTitle) => void;
@@ -1904,6 +1907,31 @@ export const useAppStore = create<AppState>()(
         });
         triggerSettingsCloudSync(get());
       },
+      markWatched: (ids) => {
+        const incoming = (Array.isArray(ids) ? ids : [ids]).filter((x) => Boolean(x && x.trim()));
+        if (incoming.length === 0) return;
+        let changed = false;
+        set((s) => {
+          const fresh = incoming.filter((id) => !s.watchedIds.includes(id));
+          if (fresh.length === 0) return s;
+          changed = true;
+          return { watchedIds: [...fresh, ...s.watchedIds].slice(0, 1500) };
+        });
+        if (changed) triggerSettingsCloudSync(get());
+      },
+      toggleWatchedKeys: (ids) => {
+        const clean = ids.filter((x) => Boolean(x && x.trim()));
+        if (clean.length === 0) return;
+        const keySet = new Set(clean);
+        set((s) => {
+          const anyPresent = clean.some((k) => s.watchedIds.includes(k));
+          const next = anyPresent
+            ? s.watchedIds.filter((x) => !keySet.has(x))
+            : [...clean.filter((k) => !s.watchedIds.includes(k)), ...s.watchedIds].slice(0, 1500);
+          return { watchedIds: next };
+        });
+        triggerSettingsCloudSync(get());
+      },
       rateTitle: (item, value) => {
         const key = normalizeTasteMediaKey(item.id);
         if (!key) return;
@@ -2226,6 +2254,19 @@ export const useAppStore = create<AppState>()(
           const superseded = existing.filter((e) => isSameWatchShow(e, entry));
           const remaining = existing.filter((e) => !isSameWatchShow(e, entry));
           const nextList = [entry, ...remaining].slice(0, 40);
+          let nextWatchedIds = s.watchedIds;
+          let watchedChanged = false;
+          if (entry.durationSec > 60 && entry.positionSec / entry.durationSec >= 0.85) {
+            const base = canonicalMediaBaseId(entry.mediaId);
+            const autoKey =
+              entry.season !== undefined && entry.episode !== undefined
+                ? `${base}:${entry.season}:${entry.episode}`
+                : base;
+            if (autoKey && !s.watchedIds.includes(autoKey)) {
+              nextWatchedIds = [autoKey, ...s.watchedIds].slice(0, 1500);
+              watchedChanged = true;
+            }
+          }
           if (s.cloudUserId) {
             void syncWatchHistoryToCloud(pid, entry);
             if (isValidUuid(pid)) {
@@ -2245,8 +2286,12 @@ export const useAppStore = create<AppState>()(
               }
             }
           }
+          if (watchedChanged) {
+            setTimeout(() => triggerSettingsCloudSync(get()), 0);
+          }
           return {
             watchHistory: { ...s.watchHistory, [pid]: nextList },
+            ...(watchedChanged ? { watchedIds: nextWatchedIds } : {}),
           };
         }),
 

@@ -823,3 +823,25 @@ fun dedupeWatchHistory(entries: List<WatchHistoryEntry>): Pair<List<WatchHistory
     kept.sortByDescending { it.updatedAt }
     return kept to superseded
 }
+
+fun episodeWatchedKeys(mediaId: String, imdbId: String?, season: Int, episode: Int): List<String> {
+    val out = mutableListOf<String>()
+    val base = canonicalWatchMediaId(mediaId)
+    if (base.isNotEmpty()) out.add("$base:$season:$episode")
+    val imdbBase = imdbId?.let { canonicalWatchMediaId(it) }.orEmpty()
+    if (imdbBase.isNotEmpty() && imdbBase != base) out.add("$imdbBase:$season:$episode")
+    return out
+}
+
+fun isEpisodeWatched(watchedIds: Set<String>, mediaId: String, imdbId: String?, season: Int, episode: Int): Boolean {
+    if (watchedIds.isEmpty()) return false
+    val base = canonicalWatchMediaId(mediaId)
+    val imdbBase = imdbId?.let { canonicalWatchMediaId(it) }.orEmpty()
+    if (mediaId in watchedIds || (base.isNotEmpty() && base in watchedIds) ||
+        (!imdbId.isNullOrBlank() && imdbId in watchedIds) ||
+        (imdbBase.isNotEmpty() && imdbBase in watchedIds)
+    ) {
+        return true
+    }
+    return episodeWatchedKeys(mediaId, imdbId, season, episode).any { it in watchedIds }
+}

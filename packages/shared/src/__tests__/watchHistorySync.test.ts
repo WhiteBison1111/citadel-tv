@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   WATCH_HISTORY_CLEAR_ALL_KEY,
   dedupeWatchHistory,
+  episodeWatchedKeys,
+  isEpisodeWatched,
   mergeWatchHistoryWithTombstones,
   pruneWatchTombstones,
   watchEntryKey,
@@ -174,5 +176,15 @@ describe('watchHistorySync', () => {
     const { kept, superseded } = dedupeWatchHistory([showA, showB, movie]);
     expect(kept).toHaveLength(3);
     expect(superseded).toHaveLength(0);
+  });
+
+  it('tracks watched episodes across tmdb/imdb IDs and whole-series watched IDs', () => {
+    const keys = episodeWatchedKeys('tmdb:4574', 'tt0103584', 4, 14);
+    expect(keys).toEqual(['tmdb:4574:4:14', 'tt0103584:4:14']);
+
+    expect(isEpisodeWatched(['tt0103584:4:14'], 'tmdb:4574', 'tt0103584', 4, 14)).toBe(true);
+    expect(isEpisodeWatched(['tmdb:4574:4:14'], 'tt0103584', undefined, 4, 14)).toBe(false);
+    expect(isEpisodeWatched(['tmdb:4574'], 'tmdb:4574', 'tt0103584', 1, 1)).toBe(true);
+    expect(isEpisodeWatched(['tt0103584:4:13'], 'tmdb:4574', 'tt0103584', 4, 14)).toBe(false);
   });
 });

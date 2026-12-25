@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +59,7 @@ import coil.compose.AsyncImage
 import com.normandytv.app.data.EpisodeItem
 import com.normandytv.app.data.MediaItem
 import com.normandytv.app.data.ResolvedStream
+import com.normandytv.app.data.isEpisodeWatched
 import com.normandytv.app.ui.AppUiState
 import com.normandytv.app.ui.theme.CitadelColors
 import com.normandytv.app.ui.theme.TvFocusableCard
@@ -75,6 +78,7 @@ fun TitleDetailScreen(
     onOpenActor: (Int) -> Unit,
     onOpenTitle: (MediaItem) -> Unit,
     onRateTitle: (MediaItem, String) -> Unit,
+    onToggleEpisodeWatched: (MediaItem, String?, Int, Int) -> Unit = { _, _, _, _ -> },
 ) {
     val item = state.selectedTitle ?: return
     val details = state.selectedDetails
@@ -296,12 +300,23 @@ fun TitleDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(state.seasonEpisodes, key = { "${it.season}-${it.episode}" }) { ep ->
+                                val epHistory = state.watchHistory.firstOrNull { h ->
+                                    (h.mediaId == item.id || (!details?.imdbId.isNullOrBlank() && h.mediaId == details?.imdbId)) &&
+                                        h.season == ep.season && h.episode == ep.episode
+                                }
+                                val epPct = if (epHistory != null && epHistory.durationSec > 0) {
+                                    (epHistory.positionSec.toFloat() / epHistory.durationSec.toFloat()).coerceIn(0f, 1f)
+                                } else 0f
+                                val epWatched = epPct >= 0.85f || isEpisodeWatched(state.watchedIds, item.id, details?.imdbId, ep.season, ep.episode)
                                 EpisodeCard(
                                     ep = ep,
-                                    blurSpoilers = state.appearance.blurUnwatchedEpisodes,
-                                    hideDesc = state.appearance.hideUnwatchedDescriptions,
+                                    isWatched = epWatched,
+                                    progress = epPct,
+                                    blurSpoilers = state.appearance.blurUnwatchedEpisodes && !epWatched,
+                                    hideDesc = state.appearance.hideUnwatchedDescriptions && !epWatched,
                                     accentColor = accentColor,
                                     onClick = { onPlay(item, ep.season, ep.episode, ep.name, null) },
+                                    onLongClick = { onToggleEpisodeWatched(item, details?.imdbId, ep.season, ep.episode) },
                                 )
                             }
                         }
@@ -408,12 +423,20 @@ fun TitleDetailScreen(
 @Composable
 private fun EpisodeCard(
     ep: EpisodeItem,
+    isWatched: Boolean,
+    progress: Float,
     blurSpoilers: Boolean,
     hideDesc: Boolean,
     accentColor: Color,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
 ) {
-    TvFocusableCard(accentColor = accentColor, modifier = Modifier.width(256.dp), onClick = onClick) {
+    TvFocusableCard(
+        accentColor = accentColor,
+        modifier = Modifier.width(256.dp),
+        onClick = onClick,
+        onLongClick = onLongClick,
+    ) {
         Column {
             Box(
                 modifier = Modifier
@@ -440,6 +463,35 @@ private fun EpisodeCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text("E${ep.episode}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                if (isWatched) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xE610B981))
+                            .border(1.dp, Color(0x88000000), CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Watched",
+                            tint = Color(0xFF052E16),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                } else if (progress > 0.02f) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = accentColor,
+                        trackColor = Color(0xAA000000),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(3.dp),
+                    )
                 }
             }
             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
