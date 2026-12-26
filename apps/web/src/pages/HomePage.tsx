@@ -178,7 +178,13 @@ export const HomePage: React.FC = () => {
     setLibrarySearchOpen,
     kidsModeOverride,
     setKidsModeOverride,
+    byok,
   } = useAppStore();
+
+  const byokWorkerBase = byok.customWorkerUrl?.trim() ?? '';
+  const byokTmdbKey = byok.tmdbApiKey?.trim() ?? '';
+  const hasTmdbKeyFlag = byokTmdbKey ? '1' : '0';
+  const byokAiSig = `${byok.visionProvider ?? 'auto'}|${byok.geminiApiKey?.trim() ? '1' : '0'}|${byok.groqApiKey?.trim() ? '1' : '0'}|${byok.customAiBaseUrl?.trim() ?? ''}|${byok.customAiApiKey?.trim() ? '1' : '0'}|${byok.customAiModel?.trim() ?? ''}`;
 
   const [kidsShelves, setKidsShelves] = useState<KidsCatalogShelf[]>([]);
   const [kidsShelfPages, setKidsShelfPages] = useState<Record<string, number>>({});
@@ -189,6 +195,7 @@ export const HomePage: React.FC = () => {
   const [popularSeriesPage, setPopularSeriesPage] = useState(1);
   const [popularMoviesHasMore, setPopularMoviesHasMore] = useState(false);
   const [popularSeriesHasMore, setPopularSeriesHasMore] = useState(false);
+  const [loadingPopular, setLoadingPopular] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
@@ -197,6 +204,9 @@ export const HomePage: React.FC = () => {
   const [searchMediaFilter, setSearchMediaFilter] = useState<'all' | 'movie' | 'series'>('all');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [liveShelves, setLiveShelves] = useState<LiveCatalogShelf[]>([]);
+  const [loadingLiveShelves, setLoadingLiveShelves] = useState(false);
+  const [fallbackLiveShelves, setFallbackLiveShelves] = useState<LiveCatalogShelf[]>([]);
+  const [fallbackLiveAttempted, setFallbackLiveAttempted] = useState(false);
   const [showQuickCustomize, setShowQuickCustomize] = useState(false);
   const [showTasteModal, setShowTasteModal] = useState(false);
   const [forYouShelves, setForYouShelves] = useState<PersonalizedShelf[]>([]);
@@ -505,6 +515,9 @@ export const HomePage: React.FC = () => {
     enableAiForYouRows,
     forYouInput.fingerprint,
     forYouRefreshNonce,
+    byokWorkerBase,
+    byokTmdbKey,
+    byokAiSig,
   ]);
 
   const enabledStreamingServiceIds = useMemo(() => {
@@ -663,7 +676,7 @@ export const HomePage: React.FC = () => {
       setLoadingStreaming(false);
       return;
     }
-    const cacheKey = `streaming:${streamingServiceRegion}:${appearance.streamingExclusivesOnly !== false}:${streamingServiceIdsKey}`;
+    const cacheKey = `streaming:${hasTmdbKeyFlag}:${streamingServiceRegion}:${appearance.streamingExclusivesOnly !== false}:${streamingServiceIdsKey}`;
     const cached = readHomeCache<StreamingServiceShelf[]>(cacheKey);
     if (cached && cached.data.length > 0) {
       setStreamingShelves(cached.data);
@@ -703,6 +716,9 @@ export const HomePage: React.FC = () => {
     streamingServiceRegion,
     isKidsProfile,
     appearance.streamingExclusivesOnly,
+    byokWorkerBase,
+    byokTmdbKey,
+    hasTmdbKeyFlag,
   ]);
 
   // Load TMDB studio/company shelves for enabled studios (SWR cached)
@@ -712,7 +728,7 @@ export const HomePage: React.FC = () => {
       setLoadingStudios(false);
       return;
     }
-    const cacheKey = `studios:${isKidsProfile ? 'kids' : 'std'}:${studioIdsKey}`;
+    const cacheKey = `studios:${hasTmdbKeyFlag}:${isKidsProfile ? 'kids' : 'std'}:${studioIdsKey}`;
     const cached = readHomeCache<StudioCatalogShelf[]>(cacheKey);
     if (cached && cached.data.length > 0) {
       setStudioShelves(cached.data);
@@ -746,7 +762,7 @@ export const HomePage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [studioIdsKey, isKidsProfile]);
+  }, [studioIdsKey, isKidsProfile, byokWorkerBase, byokTmdbKey, hasTmdbKeyFlag]);
 
   // Pinned catalogs auto-prefetch the first few pages once their shelf exists.
   useEffect(() => {
@@ -782,7 +798,7 @@ export const HomePage: React.FC = () => {
       setKidsShelfHasMore({});
       return;
     }
-    const cacheKey = 'kids:default';
+    const cacheKey = `kids:${hasTmdbKeyFlag}:default`;
     const cached = readHomeCache<KidsCatalogShelf[]>(cacheKey);
     if (cached && cached.data.length > 0) {
       setKidsShelves(cached.data);
@@ -818,7 +834,7 @@ export const HomePage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isKidsProfile]);
+  }, [isKidsProfile, byokWorkerBase, byokTmdbKey, hasTmdbKeyFlag]);
 
   const loadMoreKidsShelf = async (shelfId: string) => {
     const guardKey = `kids-${shelfId}`;
@@ -861,8 +877,11 @@ export const HomePage: React.FC = () => {
 
   // TMDB Popular Movies / TV Shows shelves (extra catalog source beyond addons, SWR cached).
   useEffect(() => {
-    if (kidsModeOverride) return;
-    const cacheKey = `popular:${isKidsProfile ? 'kids' : 'std'}`;
+    if (kidsModeOverride) {
+      setLoadingPopular(false);
+      return;
+    }
+    const cacheKey = `popular:${hasTmdbKeyFlag}:${isKidsProfile ? 'kids' : 'std'}`;
     const cached = readHomeCache<{
       movies: StremioMetaPreview[];
       moviesHasMore: boolean;
@@ -874,7 +893,10 @@ export const HomePage: React.FC = () => {
       setPopularMoviesHasMore(cached.data.moviesHasMore);
       setPopularSeries(cached.data.series);
       setPopularSeriesHasMore(cached.data.seriesHasMore);
+      setLoadingPopular(false);
       if (cached.fresh) return;
+    } else {
+      setLoadingPopular(true);
     }
     let cancelled = false;
     setPopularMoviesPage(1);
@@ -882,27 +904,31 @@ export const HomePage: React.FC = () => {
     void Promise.all([
       fetchPopularCatalog('movie', isKidsProfile, 1),
       fetchPopularCatalog('series', isKidsProfile, 1),
-    ]).then(([movies, series]) => {
-      if (cancelled) return;
-      const moviesHasMore = movies.hasMore && movies.items.length > 0;
-      const seriesHasMore = series.hasMore && series.items.length > 0;
-      setPopularMovies(movies.items);
-      setPopularMoviesHasMore(moviesHasMore);
-      setPopularSeries(series.items);
-      setPopularSeriesHasMore(seriesHasMore);
-      if (movies.items.length > 0 || series.items.length > 0) {
-        writeHomeCache(cacheKey, {
-          movies: trimShelfItems(movies.items, 20),
-          moviesHasMore,
-          series: trimShelfItems(series.items, 20),
-          seriesHasMore,
-        });
-      }
-    });
+    ])
+      .then(([movies, series]) => {
+        if (cancelled) return;
+        const moviesHasMore = movies.hasMore && movies.items.length > 0;
+        const seriesHasMore = series.hasMore && series.items.length > 0;
+        setPopularMovies(movies.items);
+        setPopularMoviesHasMore(moviesHasMore);
+        setPopularSeries(series.items);
+        setPopularSeriesHasMore(seriesHasMore);
+        if (movies.items.length > 0 || series.items.length > 0) {
+          writeHomeCache(cacheKey, {
+            movies: trimShelfItems(movies.items, 20),
+            moviesHasMore,
+            series: trimShelfItems(series.items, 20),
+            seriesHasMore,
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPopular(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [isKidsProfile, kidsModeOverride]);
+  }, [isKidsProfile, kidsModeOverride, byokWorkerBase, byokTmdbKey, hasTmdbKeyFlag]);
 
   const loadMorePopular = async (kind: 'movie' | 'series') => {
     const guardKey = `popular-${kind}`;
@@ -996,142 +1022,174 @@ export const HomePage: React.FC = () => {
     };
   }, [debouncedSearchQuery, isKidsProfile]);
 
+  const catalogPrefsSig = useMemo(() => {
+    return Object.keys(catalogPrefs)
+      .sort()
+      .map((k) => {
+        const e = catalogPrefs[k];
+        return `${k}:${e?.enabled === false ? 0 : 1}:${e?.order ?? ''}:${e?.customTitle ?? ''}`;
+      })
+      .join('|');
+  }, [catalogPrefs]);
+
   // Hydrate manifests & fetch live multi-addon catalog shelves
   useEffect(() => {
     const enabledAddons = addons.filter((a) => a.enabled && a.manifestUrl);
-    if (enabledAddons.length === 0) return;
+    if (enabledAddons.length === 0) {
+      setLiveShelves([]);
+      setLoadingLiveShelves(false);
+      return;
+    }
     let cancelled = false;
 
     const load = async () => {
       const trimmedQuery = debouncedSearchQuery.trim();
-      const addonCacheKey = `addons:${enabledAddons.map((a) => `${a.id}:${a.manifestUrl}`).join('|')}`;
+      const addonCacheKey = `addons:${enabledAddons.map((a) => `${a.id}:${a.manifestUrl}`).join('|')}|${catalogPrefsSig}`;
+      let usedFreshCache = false;
       if (!trimmedQuery) {
         const cached = readHomeCache<LiveCatalogShelf[]>(addonCacheKey);
         if (cached && cached.data.length > 0) {
           setLiveShelves(cached.data);
-          if (cached.fresh) return;
+          setLoadingLiveShelves(false);
+          if (cached.fresh) {
+            usedFreshCache = true;
+            return;
+          }
         }
+      }
+      if (!usedFreshCache && !cancelled) {
+        setLoadingLiveShelves(true);
       }
       if (trimmedQuery && !cancelled) {
         setIsSearchingCatalogs(true);
       }
-      const hydrated = await Promise.all(
-        enabledAddons.map(async (addon) => {
-          if (addon.manifest) return addon;
-          try {
-            const manifest = await fetchAddonManifest(addon.manifestUrl);
-            if (!cancelled) updateAddonManifest(addon.id, manifest);
-            return { ...addon, name: manifest.name || addon.name, manifest };
-          } catch {
-            return addon;
-          }
-        }),
-      );
+      try {
+        const hydrated = await Promise.all(
+          enabledAddons.map(async (addon) => {
+            if (addon.manifest) return addon;
+            try {
+              const manifest = await fetchAddonManifest(addon.manifestUrl);
+              if (!cancelled) updateAddonManifest(addon.id, manifest);
+              return { ...addon, name: manifest.name || addon.name, manifest };
+            } catch {
+              return addon;
+            }
+          }),
+        );
 
-      if (cancelled) return;
+        if (cancelled) return;
 
-      const catalogRequests: Array<{
-        addonName: string;
-        manifestUrl: string;
-        type: string;
-        id: string;
-        title: string;
-      }> = [];
+        const catalogRequests: Array<{
+          addonName: string;
+          manifestUrl: string;
+          type: string;
+          id: string;
+          title: string;
+        }> = [];
 
-      for (const addon of hydrated) {
-        const cats = addon.manifest?.catalogs ?? [];
-        if (cats.length === 0 && addon.id === 'cinemeta') {
-          catalogRequests.push({
-            addonName: addon.name,
-            manifestUrl: addon.manifestUrl,
-            type: 'movie',
-            id: 'top',
-            title: 'Popular Movies',
-          });
-          continue;
-        }
-        for (const cat of cats) {
-          if (cat.type !== 'movie' && cat.type !== 'series') continue;
-          const requiresSearch = cat.extra?.some((e) => e.name === 'search' && e.isRequired);
-          const supportsSearch = cat.extra?.some((e) => e.name === 'search');
-          if (trimmedQuery) {
-            if (!supportsSearch) continue;
-          } else if (requiresSearch) {
+        for (const addon of hydrated) {
+          const cats = addon.manifest?.catalogs ?? [];
+          if (cats.length === 0 && addon.id === 'cinemeta') {
+            catalogRequests.push({
+              addonName: addon.name,
+              manifestUrl: addon.manifestUrl,
+              type: 'movie',
+              id: 'top',
+              title: 'Popular Movies',
+            });
             continue;
           }
-          const catKey = `${addon.manifestUrl}:${cat.type}:${cat.id}`;
+          for (const cat of cats) {
+            if (cat.type !== 'movie' && cat.type !== 'series') continue;
+            const requiresSearch = cat.extra?.some((e) => e.name === 'search' && e.isRequired);
+            const supportsSearch = cat.extra?.some((e) => e.name === 'search');
+            if (trimmedQuery) {
+              if (!supportsSearch) continue;
+            } else if (requiresSearch) {
+              continue;
+            }
+            const catKey = `${addon.manifestUrl}:${cat.type}:${cat.id}`;
+            if (catalogPrefs[catKey]?.enabled === false) continue;
+            catalogRequests.push({
+              addonName: addon.name,
+              manifestUrl: addon.manifestUrl,
+              type: cat.type,
+              id: cat.id,
+              title:
+                catalogPrefs[catKey]?.customTitle ||
+                (cat.name
+                  ? `${cat.name} (${cat.type === 'series' ? 'Series' : 'Movies'})`
+                  : `${addon.name} · ${cat.id}`),
+            });
+          }
+        }
+
+        for (const cc of customCatalogs) {
+          if (!cc.enabled || !cc.manifestUrl) continue;
+          const catKey = `${cc.manifestUrl}:${cc.type}:${cc.catalogId}`;
           if (catalogPrefs[catKey]?.enabled === false) continue;
           catalogRequests.push({
-            addonName: addon.name,
-            manifestUrl: addon.manifestUrl,
-            type: cat.type,
-            id: cat.id,
-            title:
-              catalogPrefs[catKey]?.customTitle ||
-              (cat.name
-                ? `${cat.name} (${cat.type === 'series' ? 'Series' : 'Movies'})`
-                : `${addon.name} · ${cat.id}`),
+            addonName: cc.name || 'Custom Catalog',
+            manifestUrl: cc.manifestUrl,
+            type: cc.type,
+            id: cc.catalogId,
+            title: catalogPrefs[catKey]?.customTitle || cc.name,
           });
         }
-      }
 
-      for (const cc of customCatalogs) {
-        if (!cc.enabled || !cc.manifestUrl) continue;
-        const catKey = `${cc.manifestUrl}:${cc.type}:${cc.catalogId}`;
-        if (catalogPrefs[catKey]?.enabled === false) continue;
-        catalogRequests.push({
-          addonName: cc.name || 'Custom Catalog',
-          manifestUrl: cc.manifestUrl,
-          type: cc.type,
-          id: cc.catalogId,
-          title: catalogPrefs[catKey]?.customTitle || cc.name,
+        catalogRequests.sort((a, b) => {
+          const ka = `${a.manifestUrl}:${a.type}:${a.id}`;
+          const kb = `${b.manifestUrl}:${b.type}:${b.id}`;
+          return (catalogPrefs[ka]?.order ?? 999) - (catalogPrefs[kb]?.order ?? 999);
         });
-      }
 
-      catalogRequests.sort((a, b) => {
-        const ka = `${a.manifestUrl}:${a.type}:${a.id}`;
-        const kb = `${b.manifestUrl}:${b.type}:${b.id}`;
-        return (catalogPrefs[ka]?.order ?? 999) - (catalogPrefs[kb]?.order ?? 999);
-      });
-
-      const targetReqs = catalogRequests.slice(0, 16);
-      const settled = await Promise.allSettled(
-        targetReqs.map(async (req): Promise<LiveCatalogShelf> => {
-          const metas = await fetchAddonCatalog(
-            req.manifestUrl,
-            req.type,
-            req.id,
-            titleOptimizer,
-            trimmedQuery || undefined,
-          );
-          return {
-            key: `${req.manifestUrl}:${req.type}:${req.id}`,
-            title: req.title,
-            addonName: req.addonName,
-            type: req.type,
-            items: metas.slice(0, 20).map((m) => ({ ...m })),
-            manifestUrl: req.manifestUrl,
-            catalogId: req.id,
-            hasMore: metas.length >= 10,
-          } satisfies LiveCatalogShelf;
-        }),
-      );
-
-      if (cancelled) return;
-      const shelves = settled
-        .filter((r): r is PromiseFulfilledResult<LiveCatalogShelf> => r.status === 'fulfilled')
-        .map((r) => r.value)
-        .filter((s) => s.items.length > 0);
-
-      setLiveShelves(shelves);
-      if (!trimmedQuery && shelves.length > 0) {
-        writeHomeCache(
-          addonCacheKey,
-          shelves.slice(0, 10).map((s) => ({ ...s, items: trimShelfItems(s.items, 18) })),
+        const targetReqs = catalogRequests.slice(0, 16);
+        if (targetReqs.length === 0) {
+          setLiveShelves([]);
+          return;
+        }
+        const settled = await Promise.allSettled(
+          targetReqs.map(async (req): Promise<LiveCatalogShelf> => {
+            const metas = await fetchAddonCatalog(
+              req.manifestUrl,
+              req.type,
+              req.id,
+              titleOptimizer,
+              trimmedQuery || undefined,
+            );
+            return {
+              key: `${req.manifestUrl}:${req.type}:${req.id}`,
+              title: req.title,
+              addonName: req.addonName,
+              type: req.type,
+              items: metas.slice(0, 20).map((m) => ({ ...m })),
+              manifestUrl: req.manifestUrl,
+              catalogId: req.id,
+              hasMore: metas.length >= 10,
+            } satisfies LiveCatalogShelf;
+          }),
         );
-      }
-      if (trimmedQuery && !cancelled) {
-        setIsSearchingCatalogs(false);
+
+        if (cancelled) return;
+        const shelves = settled
+          .filter((r): r is PromiseFulfilledResult<LiveCatalogShelf> => r.status === 'fulfilled')
+          .map((r) => r.value)
+          .filter((s) => s.items.length > 0);
+
+        setLiveShelves(shelves);
+        if (!trimmedQuery && shelves.length > 0) {
+          writeHomeCache(
+            addonCacheKey,
+            shelves.slice(0, 10).map((s) => ({ ...s, items: trimShelfItems(s.items, 18) })),
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingLiveShelves(false);
+          if (trimmedQuery) {
+            setIsSearchingCatalogs(false);
+          }
+        }
       }
     };
 
@@ -1139,7 +1197,15 @@ export const HomePage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [addons, customCatalogs, catalogPrefs, debouncedSearchQuery, titleOptimizer]);
+  }, [
+    addons,
+    customCatalogs,
+    catalogPrefs,
+    catalogPrefsSig,
+    debouncedSearchQuery,
+    titleOptimizer,
+    byokWorkerBase,
+  ]);
 
   const loadMoreAddonShelf = async (shelfKey: string) => {
     const shelf = liveShelves.find((s) => s.key === shelfKey);
@@ -1203,56 +1269,6 @@ export const HomePage: React.FC = () => {
     return true;
   };
 
-  const visibleShelves = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const curatedKidsLive: LiveCatalogShelf[] = isKidsProfile
-      ? kidsShelves
-          .map((ks) => ({
-            key: ks.id,
-            title: ks.title,
-            addonName: 'Kids Collection',
-            type: 'movie',
-            isKidsShelf: true,
-            hasMore: kidsShelfHasMore[ks.id] ?? ks.hasMore ?? ks.items.length > 0,
-            items: ks.items
-              .filter((it) =>
-                q ? it.name.toLowerCase().includes(q) || (it.description ?? '').toLowerCase().includes(q) : true,
-              )
-              .map((it) => ({ ...it } as StremioMeta)),
-          }))
-          .filter((sh) => sh.items.length > 0)
-      : [];
-
-    if (curatedKidsLive.length > 0) {
-      const safeAddons = liveShelves
-        .map((sh) => ({ ...sh, items: sh.items.filter(filterItem) }))
-        .filter((sh) => sh.items.length > 0);
-      return [...curatedKidsLive, ...safeAddons];
-    }
-
-    if (liveShelves.length > 0) {
-      return liveShelves
-        .map((sh) => ({ ...sh, items: sh.items.filter(filterItem) }))
-        .filter((sh) => sh.items.length > 0);
-    }
-    const demoFiltered = DEMO_CATALOG.filter((item) => {
-      if (!filterItem(item)) return false;
-      if (q) {
-        return item.name.toLowerCase().includes(q) || (item.description ?? '').toLowerCase().includes(q);
-      }
-      return true;
-    });
-    return [
-      {
-        key: 'demo-catalog',
-        title: isKidsProfile ? 'Kids Favorites (Sample)' : 'Movies & Series (Demo Fallback)',
-        addonName: 'Local Sample',
-        type: 'movie',
-        items: demoFiltered,
-      },
-    ];
-  }, [liveShelves, kidsShelves, kidsShelfHasMore, controlCenter, isKidsProfile, searchQuery]);
-
   const displayedStreamingShelves = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return streamingShelves
@@ -1286,6 +1302,167 @@ export const HomePage: React.FC = () => {
       }))
       .filter((shelf) => shelf.items.length > 0);
   }, [studioShelves, controlCenter, isKidsProfile, searchQuery]);
+
+  const hasLiveTmdbContent =
+    popularMovies.length > 0 ||
+    popularSeries.length > 0 ||
+    displayedStreamingShelves.length > 0 ||
+    displayedStudioShelves.length > 0 ||
+    forYouShelves.some((s) => s.items.length > 0) ||
+    kidsShelves.some((s) => s.items.length > 0);
+
+  const isInitialHomeLoading =
+    loadingLiveShelves || loadingPopular || loadingStreaming || loadingStudios;
+
+  // Automatic live Cinemeta fallback when user has no TMDB key unlocked and all addon catalogs are hidden
+  useEffect(() => {
+    if (debouncedSearchQuery.trim()) return;
+    if (liveShelves.length > 0 || hasLiveTmdbContent) {
+      if (fallbackLiveShelves.length > 0) setFallbackLiveShelves([]);
+      if (fallbackLiveAttempted) setFallbackLiveAttempted(false);
+      return;
+    }
+    if (isInitialHomeLoading || fallbackLiveAttempted) return;
+
+    let cancelled = false;
+    const cacheKey = 'cinemeta-fallback:v1';
+    const cached = readHomeCache<LiveCatalogShelf[]>(cacheKey);
+    if (cached && cached.data.length > 0) {
+      setFallbackLiveShelves(cached.data);
+      setFallbackLiveAttempted(true);
+      if (cached.fresh) return;
+    }
+
+    const cinemetaUrl = 'https://v3-cinemeta.strem.io/manifest.json';
+    void Promise.allSettled([
+      fetchAddonCatalog(cinemetaUrl, 'movie', 'top', titleOptimizer),
+      fetchAddonCatalog(cinemetaUrl, 'series', 'top', titleOptimizer),
+    ]).then(([moviesRes, seriesRes]) => {
+      if (cancelled) return;
+      const shelves: LiveCatalogShelf[] = [];
+      if (moviesRes.status === 'fulfilled' && moviesRes.value.length > 0) {
+        shelves.push({
+          key: `${cinemetaUrl}:movie:top:fallback`,
+          title: 'Popular Movies',
+          addonName: 'Cinemeta',
+          type: 'movie',
+          items: moviesRes.value.slice(0, 20).map((m) => ({ ...m })),
+          manifestUrl: cinemetaUrl,
+          catalogId: 'top',
+          hasMore: moviesRes.value.length >= 10,
+        });
+      }
+      if (seriesRes.status === 'fulfilled' && seriesRes.value.length > 0) {
+        shelves.push({
+          key: `${cinemetaUrl}:series:top:fallback`,
+          title: 'Popular Series',
+          addonName: 'Cinemeta',
+          type: 'series',
+          items: seriesRes.value.slice(0, 20).map((m) => ({ ...m })),
+          manifestUrl: cinemetaUrl,
+          catalogId: 'top',
+          hasMore: seriesRes.value.length >= 10,
+        });
+      }
+      setFallbackLiveShelves(shelves);
+      setFallbackLiveAttempted(true);
+      if (shelves.length > 0) {
+        writeHomeCache(
+          cacheKey,
+          shelves.map((s) => ({ ...s, items: trimShelfItems(s.items, 18) })),
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    debouncedSearchQuery,
+    isInitialHomeLoading,
+    liveShelves.length,
+    hasLiveTmdbContent,
+    fallbackLiveAttempted,
+    fallbackLiveShelves.length,
+    titleOptimizer,
+    byokWorkerBase,
+  ]);
+
+  const visibleShelves = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const curatedKidsLive: LiveCatalogShelf[] = isKidsProfile
+      ? kidsShelves
+          .map((ks) => ({
+            key: ks.id,
+            title: ks.title,
+            addonName: 'Kids Collection',
+            type: 'movie',
+            isKidsShelf: true,
+            hasMore: kidsShelfHasMore[ks.id] ?? ks.hasMore ?? ks.items.length > 0,
+            items: ks.items
+              .filter((it) =>
+                q ? it.name.toLowerCase().includes(q) || (it.description ?? '').toLowerCase().includes(q) : true,
+              )
+              .map((it) => ({ ...it } as StremioMeta)),
+          }))
+          .filter((sh) => sh.items.length > 0)
+      : [];
+
+    if (curatedKidsLive.length > 0) {
+      const safeAddons = liveShelves
+        .map((sh) => ({ ...sh, items: sh.items.filter(filterItem) }))
+        .filter((sh) => sh.items.length > 0);
+      return [...curatedKidsLive, ...safeAddons];
+    }
+
+    if (liveShelves.length > 0) {
+      return liveShelves
+        .map((sh) => ({ ...sh, items: sh.items.filter(filterItem) }))
+        .filter((sh) => sh.items.length > 0);
+    }
+
+    if (hasLiveTmdbContent) {
+      return [];
+    }
+
+    if (fallbackLiveShelves.length > 0) {
+      return fallbackLiveShelves
+        .map((sh) => ({ ...sh, items: sh.items.filter(filterItem) }))
+        .filter((sh) => sh.items.length > 0);
+    }
+
+    if (isInitialHomeLoading || !fallbackLiveAttempted) {
+      return [];
+    }
+
+    const demoFiltered = DEMO_CATALOG.filter((item) => {
+      if (!filterItem(item)) return false;
+      if (q) {
+        return item.name.toLowerCase().includes(q) || (item.description ?? '').toLowerCase().includes(q);
+      }
+      return true;
+    });
+    return [
+      {
+        key: 'demo-catalog',
+        title: isKidsProfile ? 'Kids Favorites (Sample)' : 'Movies & Series (Demo Fallback)',
+        addonName: 'Local Sample',
+        type: 'movie',
+        items: demoFiltered,
+      },
+    ];
+  }, [
+    liveShelves,
+    fallbackLiveShelves,
+    kidsShelves,
+    kidsShelfHasMore,
+    controlCenter,
+    isKidsProfile,
+    searchQuery,
+    hasLiveTmdbContent,
+    isInitialHomeLoading,
+    fallbackLiveAttempted,
+  ]);
 
   // Content Filter Categories
   const enabledGenreIds = appearance.enabledGenres ?? DEFAULT_ENABLED_GENRES;
@@ -1406,7 +1583,7 @@ export const HomePage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeGenreId, genreMediaFilter, isKidsProfile]);
+  }, [activeGenreId, genreMediaFilter, isKidsProfile, byokWorkerBase, byokTmdbKey]);
 
   const loadMoreDiscoverCategory = async () => {
     if (activeGenreId === 'all' || loadingMoreDiscover) return;
@@ -1468,50 +1645,103 @@ export const HomePage: React.FC = () => {
     const mode: HeroSourceMode = appearance.heroSource ?? 'popular_mixed';
     const seen = new Set<string>();
     const pool: StremioMeta[] = [];
-    const pushItem = (item: StremioMeta) => {
-      if (seen.has(item.id)) return;
+    const pushItem = (item: StremioMeta | StremioMetaPreview) => {
+      if (!item?.id || seen.has(item.id)) return;
       seen.add(item.id);
-      pool.push(item);
+      pool.push({ ...item } as StremioMeta);
     };
+    const interleavePools = (pools: Array<Array<StremioMeta | StremioMetaPreview>>, max = 30) => {
+      for (let idx = 0; idx < max && pool.length < max; idx++) {
+        let addedAny = false;
+        for (const list of pools) {
+          const cand = list[idx];
+          if (cand) {
+            pushItem(cand);
+            addedAny = true;
+          }
+          if (pool.length >= max) break;
+        }
+        if (!addedAny) break;
+      }
+    };
+
+    const liveNonDemoShelves = visibleShelves.filter((s) => s.key !== 'demo-catalog');
+    const popMovies = popularMovies.filter(filterItem);
+    const popSeries = popularSeries.filter(filterItem);
+    const kidsPools = isKidsProfile
+      ? kidsShelves.map((s) => s.items.filter(filterItem)).filter((l) => l.length > 0)
+      : [];
+    const moviePools = [
+      ...kidsPools,
+      popMovies,
+      ...liveNonDemoShelves.filter((s) => s.type === 'movie').map((s) => s.items),
+      ...displayedStreamingShelves.map((s) => s.items.filter((i) => i.type === 'movie')),
+      ...displayedStudioShelves.map((s) => s.items.filter((i) => i.type === 'movie')),
+    ].filter((l) => l.length > 0);
+    const seriesPools = [
+      ...kidsPools,
+      popSeries,
+      ...liveNonDemoShelves.filter((s) => s.type === 'series').map((s) => s.items),
+      ...displayedStreamingShelves.map((s) => s.items.filter((i) => i.type === 'series')),
+      ...displayedStudioShelves.map((s) => s.items.filter((i) => i.type === 'series')),
+    ].filter((l) => l.length > 0);
+    const mixedPools = [
+      ...kidsPools,
+      popMovies,
+      popSeries,
+      ...liveNonDemoShelves.map((s) => s.items),
+      ...forYouShelves.map((s) => s.items.filter(filterItem)),
+      ...displayedStreamingShelves.map((s) => s.items),
+      ...displayedStudioShelves.map((s) => s.items),
+    ].filter((l) => l.length > 0);
 
     if (mode === 'watchlist' && watchlist.length > 0) {
       watchlist.filter(filterItem).forEach(pushItem);
     } else if (mode === 'custom_catalog' && appearance.heroCustomCatalogKey) {
-      const target = visibleShelves.find((s) => s.key === appearance.heroCustomCatalogKey);
+      const target = liveNonDemoShelves.find((s) => s.key === appearance.heroCustomCatalogKey);
       target?.items.forEach(pushItem);
     } else if (mode === 'popular_movies') {
-      visibleShelves
-        .filter((s) => s.type === 'movie')
-        .forEach((s) => s.items.forEach(pushItem));
+      interleavePools(moviePools);
     } else if (mode === 'popular_series') {
-      visibleShelves
-        .filter((s) => s.type === 'series')
-        .forEach((s) => s.items.forEach(pushItem));
+      interleavePools(seriesPools);
     } else {
-      // Interleave top movies & series across shelves for rich variety
-      for (let idx = 0; idx < 10 && pool.length < 10; idx++) {
-        for (const sh of visibleShelves) {
-          const cand = sh.items[idx];
-          if (cand) pushItem(cand);
-          if (pool.length >= 10) break;
-        }
-      }
+      interleavePools(mixedPools);
     }
 
     if (pool.length === 0) {
-      visibleShelves.forEach((s) => s.items.forEach(pushItem));
+      liveNonDemoShelves.forEach((s) => s.items.forEach(pushItem));
     }
     if (pool.length === 0) {
+      visibleShelves.forEach((s) => s.items.forEach(pushItem));
+    }
+    if (pool.length === 0 && !isInitialHomeLoading && fallbackLiveAttempted) {
       DEMO_CATALOG.forEach(pushItem);
     }
-    return pool.slice(0, 10);
+
+    // Prefer titles with rich backdrop/poster artwork while preserving interleave order
+    const withBackdrop = pool.filter((item) => Boolean(item.background?.trim()));
+    const withPosterOnly = pool.filter(
+      (item) => !item.background?.trim() && Boolean(item.poster?.trim()),
+    );
+    const withoutArt = pool.filter(
+      (item) => !item.background?.trim() && !item.poster?.trim(),
+    );
+    return [...withBackdrop, ...withPosterOnly, ...withoutArt].slice(0, 10);
   }, [
     appearance.heroSource,
     appearance.heroCustomCatalogKey,
     visibleShelves,
+    popularMovies,
+    popularSeries,
+    displayedStreamingShelves,
+    displayedStudioShelves,
+    forYouShelves,
+    kidsShelves,
     watchlist,
     controlCenter,
     isKidsProfile,
+    isInitialHomeLoading,
+    fallbackLiveAttempted,
   ]);
 
   // Hero Auto-Cycle Timer lives inside isolated HeroBanner component so cycling never re-renders HomePage.

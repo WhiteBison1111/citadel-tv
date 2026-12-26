@@ -62,6 +62,7 @@ import {
   DEFAULT_ADDONS,
   DEFAULT_CONTROL_CENTER,
 } from '../lib/mockData';
+import { setRuntimeByokConfig } from '../lib/api';
 import {
   clearAllWatchHistoryFromCloud,
   deleteProfileFromCloud,
@@ -2825,6 +2826,7 @@ export const useAppStore = create<AppState>()(
           if (changed) {
             useAppStore.setState(patch);
           }
+          setRuntimeByokConfig(state.byok);
           if (
             state.deviceDefaultProfileId &&
             state.deviceDefaultProfileId !== state.activeProfileId &&
@@ -2842,3 +2844,10 @@ export const useAppStore = create<AppState>()(
     },
   ),
 );
+
+setRuntimeByokConfig(useAppStore.getState().byok);
+useAppStore.subscribe((state, prev) => {
+  if (state.byok !== prev.byok) {
+    setRuntimeByokConfig(state.byok);
+  }
+});

@@ -55,16 +55,26 @@ export const DEFAULT_WORKER_BASE = (
   (import.meta.env.VITE_WORKER_URL as string | undefined) || 'http://127.0.0.1:8787'
 ).replace(/\/+$/, '');
 
+let runtimeByokOverride: Partial<ByokBackendConfig> | null = null;
+
+export function setRuntimeByokConfig(byok: Partial<ByokBackendConfig> | null): void {
+  runtimeByokOverride = byok ? { ...byok } : null;
+}
+
 function readStoredByok(): Partial<ByokBackendConfig> {
+  let stored: Partial<ByokBackendConfig> = {};
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return {};
-    const raw = window.localStorage.getItem('normandy-tv-storage-v1');
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as { state?: { byok?: Partial<ByokBackendConfig> } };
-    return parsed.state?.byok ?? {};
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem('normandy-tv-storage-v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { state?: { byok?: Partial<ByokBackendConfig> } };
+        stored = parsed.state?.byok ?? {};
+      }
+    }
   } catch {
-    return {};
+    stored = {};
   }
+  return runtimeByokOverride ? { ...stored, ...runtimeByokOverride } : stored;
 }
 
 export function getWorkerBase(): string {
