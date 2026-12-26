@@ -144,6 +144,7 @@ data class AppUiState(
     val statusBanner: String? = null,
     val cwMenuEntry: WatchHistoryEntry? = null,
     val syncStatus: String = "idle",
+    val cloudSessionExpired: Boolean = false,
     val updateLatest: AppUpdateAsset? = null,
     val updateAvailable: Boolean = false,
     val updateProgress: Int = 0,
@@ -236,7 +237,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             while (true) {
                 delay(25_000L)
-                if (isAppForegrounded && _state.value.activePlayback == null && _state.value.supabase.isSignedIn) {
+                if (isAppForegrounded && _state.value.activePlayback == null && _state.value.supabase.isSignedIn && !_state.value.cloudSessionExpired) {
                     syncWatchHistorySilently(minIntervalMs = 20_000L)
                 }
             }
@@ -254,15 +255,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun syncWatchHistorySilently(minIntervalMs: Long = 0L) {
         val s = _state.value
-        if (!s.supabase.isSignedIn || s.activeProfileId == "default") return
+        if (!s.supabase.isSignedIn || s.activeProfileId == "default" || s.cloudSessionExpired) return
         val now = System.currentTimeMillis()
         if (now - lastWatchSyncMs < minIntervalMs) return
         lastWatchSyncMs = now
         val targetProfileId = s.activeProfileId
         viewModelScope.launch {
-            val res = supabaseSync.syncWatchHistoryOnly(targetProfileId) ?: return@launch
-            if (_state.value.activeProfileId != targetProfileId) return@launch
-            _state.update { it.copy(watchHistory = res.watchHistory, watchedIds = res.watchedIds) }
+            val res = supabaseSync.syncWatchHistoryOnly(targetProfileId)
+            if (supabaseSync.sessionExpired) {
+                _state.update { it.copy(cloudSessionExpired = true, syncStatus = "error") }
+                return@launch
+            }
+            if (res == null || _state.value.activeProfileId != targetProfileId) return@launch
+            _state.update {
+                it.copy(
+                    watchHistory = res.watchHistory,
+                    watchedIds = res.watchedIds,
+                    watchlist = res.watchlist,
+                    cloudSessionExpired = false,
+                )
+            }
         }
     }
 
@@ -273,6 +285,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (_state.value.homeShelves.isEmpty() && _state.value.workerConfigured) refreshHome(force = true)
                 if (_state.value.supabase.isSignedIn) syncWatchHistorySilently(minIntervalMs = 8_000L)
             }
+            AppTab.WATCHLIST -> if (_state.value.supabase.isSignedIn) syncWatchHistorySilently(minIntervalMs = 5_000L)
             AppTab.LIVE_TV -> if (_state.value.liveChannels.isEmpty()) refreshLiveTv()
             AppTab.SPORTS -> if (_state.value.sportsEvents.isEmpty() && _state.value.sportsAddonItems.isEmpty()) refreshSports()
             AppTab.WETUBE -> if (_state.value.wetubeVideos.isEmpty()) refreshWeTube()
@@ -528,12 +541,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         store.saveSupabase(supa)
-        _state.update { it.copy(byok = byok, supabase = supa, showQrDialog = false, statusBanner = "Device connected!") }
+        supabaseSync.sessionExpired = false
+        _state.update {
+            it.copy(
+                byok = byok,
+                supabase = supa,
+                cloudSessionExpired = false,
+                showQrDialog = false,
+                statusBanner = "Device connected!",
+            )
+        }
         if (supa.isConfigured && supa.accessToken.isNotBlank()) {
             supa = supabaseSync.ensureUserId(supa)
             _state.update { it.copy(supabase = supa) }
-            supabaseSync.refreshSession()?.let { refreshed ->
-                _state.update { it.copy(supabase = refreshed) }
+            val refreshed = supabaseSync.refreshSession(supa.accessToken)
+            if (refreshed != null) {
+                _state.update { it.copy(supabase = refreshed, cloudSessionExpired = false) }
+            } else if (supabaseSync.sessionExpired) {
+                _state.update { it.copy(cloudSessionExpired = true, syncStatus = "error") }
             }
             syncFromCloud()
         }
@@ -581,12 +606,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         enabledPresets = nextPresets,
                         tasteProfile = snap.tasteProfile ?: store.getTasteProfile(resolvedActiveId),
                         syncStatus = "synced",
+                        cloudSessionExpired = false,
                     )
                 }
                 refreshHome(force = true)
                 refreshForYou(forceRefresh = true)
             } else {
-                _state.update { it.copy(syncStatus = "error") }
+                _state.update {
+                    it.copy(
+                        syncStatus = "error",
+                        cloudSessionExpired = supabaseSync.sessionExpired,
+                    )
+                }
                 if (_state.value.homeShelves.isEmpty() && _state.value.workerConfigured) {
                     refreshHome(force = true)
                 } else {
@@ -632,9 +663,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOutCloud() {
+        supabaseSync.sessionExpired = false
         val next = _state.value.supabase.copy(accessToken = "", refreshToken = "", userId = "", email = "")
         store.saveSupabase(next)
-        _state.update { it.copy(supabase = next, statusBanner = "Signed out") }
+        _state.update { it.copy(supabase = next, cloudSessionExpired = false, statusBanner = "Signed out") }
     }
 
     fun selectProfile(profileId: String) {
@@ -1246,10 +1278,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleWatchlist(item: MediaItem) {
+        val profileId = _state.value.activeProfileId
         val exists = _state.value.watchlist.any { it.id == item.id }
         val next = if (exists) _state.value.watchlist.filterNot { it.id == item.id } else listOf(item) + _state.value.watchlist
-        store.saveWatchlist(next)
+        val nowIso = Instant.now().toString()
+        val nextAddedAt = store.getWatchlistAddedAt(profileId).toMutableMap()
+        val nextTombs = store.getWatchlistTombstones(profileId).toMutableMap()
+        if (exists) {
+            nextTombs[item.id] = nowIso
+        } else {
+            nextAddedAt[item.id] = nowIso
+        }
+        store.saveWatchlist(next, profileId)
+        store.saveWatchlistAddedAt(nextAddedAt, profileId)
+        store.saveWatchlistTombstones(nextTombs, profileId)
         _state.update { it.copy(watchlist = next, statusBanner = if (exists) "Removed from Watchlist" else "Added to Watchlist") }
+        if (_state.value.supabase.isSignedIn && profileId != "default") {
+            viewModelScope.launch {
+                supabaseSync.syncWatchlist(next, nextAddedAt, nextTombs, profileId)
+                if (supabaseSync.sessionExpired) {
+                    _state.update { it.copy(cloudSessionExpired = true, syncStatus = "error") }
+                }
+            }
+        }
     }
 
     fun toggleAddon(addonId: String) {

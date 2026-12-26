@@ -182,6 +182,8 @@ export interface CloudProfileSettingsPayload {
   wetubeCardScale?: WeTubeCardScale;
   wetubeLayout?: WeTubeLayoutMode;
   watchHistoryTombstones?: Record<string, string>;
+  watchlistAddedAt?: Record<string, string>;
+  watchlistTombstones?: Record<string, string>;
   settingsUpdatedAt?: string;
   followedTeams: string[];
   favoriteSports: SportKey[];
@@ -208,6 +210,35 @@ export interface CloudAccountSnapshot {
   profiles: UserProfile[];
   settingsByProfileId: Record<string, Partial<CloudProfileSettingsPayload>>;
   watchHistoryByProfileId: Record<string, WatchHistoryEntry[]>;
+}
+
+export async function mintDedicatedDeviceSession(
+  email: string,
+  password: string,
+): Promise<{ accessToken: string; refreshToken: string; email: string }> {
+  const cfg = getActiveSupabaseConfig();
+  if (!cfg.url || !cfg.anonKey) {
+    throw new Error('Supabase is not configured on this device.');
+  }
+  const ephemeral = createClient(cfg.url, cfg.anonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+  const { data, error } = await ephemeral.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  });
+  if (error || !data.session) {
+    throw new Error(error?.message || 'Invalid password for dedicated TV session.');
+  }
+  return {
+    accessToken: data.session.access_token,
+    refreshToken: data.session.refresh_token,
+    email: data.session.user.email || email.trim(),
+  };
 }
 
 export async function sha256Pin(pin: string): Promise<string> {
@@ -294,6 +325,8 @@ export async function syncProfileSettingsToCloud(
         wetubeCardScale: payload.wetubeCardScale,
         wetubeLayout: payload.wetubeLayout,
         watchHistoryTombstones: payload.watchHistoryTombstones ?? {},
+        watchlistAddedAt: payload.watchlistAddedAt ?? {},
+        watchlistTombstones: payload.watchlistTombstones ?? {},
         settingsUpdatedAt: payload.settingsUpdatedAt ?? new Date().toISOString(),
         keySyncMode: payload.keySyncMode ?? 'local',
         encryptedKeyVault: payload.keySyncMode === 'vault' ? (payload.encryptedKeyVault ?? null) : null,
@@ -425,6 +458,8 @@ interface RawSettingsRow {
     wetubeCardScale?: WeTubeCardScale;
     wetubeLayout?: WeTubeLayoutMode;
     watchHistoryTombstones?: Record<string, string>;
+    watchlistAddedAt?: Record<string, string>;
+    watchlistTombstones?: Record<string, string>;
     settingsUpdatedAt?: string;
     keySyncMode?: KeySyncMode;
     encryptedKeyVault?: EncryptedKeyVaultEnvelope | null;
@@ -530,6 +565,18 @@ function mapSettingsRow(row: RawSettingsRow): Partial<CloudProfileSettingsPayloa
       typeof row.catalogs_json.watchHistoryTombstones === 'object'
     ) {
       result.watchHistoryTombstones = row.catalogs_json.watchHistoryTombstones;
+    }
+    if (
+      row.catalogs_json.watchlistAddedAt &&
+      typeof row.catalogs_json.watchlistAddedAt === 'object'
+    ) {
+      result.watchlistAddedAt = row.catalogs_json.watchlistAddedAt;
+    }
+    if (
+      row.catalogs_json.watchlistTombstones &&
+      typeof row.catalogs_json.watchlistTombstones === 'object'
+    ) {
+      result.watchlistTombstones = row.catalogs_json.watchlistTombstones;
     }
     if (typeof row.catalogs_json.settingsUpdatedAt === 'string') {
       result.settingsUpdatedAt = row.catalogs_json.settingsUpdatedAt;
@@ -667,6 +714,40 @@ export interface WatchHistorySyncPayload {
   watchHistoryByProfileId: Record<string, WatchHistoryEntry[]>;
   watchedIdsByProfileId: Record<string, string[]>;
   tombstonesByProfileId: Record<string, Record<string, string>>;
+  watchlistByProfileId: Record<string, StremioMetaPreview[]>;
+  watchlistAddedAtByProfileId: Record<string, Record<string, string>>;
+  watchlistTombstonesByProfileId: Record<string, Record<string, string>>;
+}
+
+export async function patchProfileWatchlistToCloud(
+  profileId: string,
+  watchlist: StremioMetaPreview[],
+  watchlistAddedAt: Record<string, string>,
+  watchlistTombstones: Record<string, string>,
+): Promise<void> {
+  if (!supabase || !isValidUuid(profileId)) return;
+  const { data: row, error: readErr } = await supabase
+    .from('profile_settings')
+    .select('catalogs_json')
+    .eq('profile_id', profileId)
+    .maybeSingle();
+  if (readErr) throw new Error(readErr.message);
+  const existing = (row?.catalogs_json && typeof row.catalogs_json === 'object'
+    ? row.catalogs_json
+    : {}) as Record<string, unknown>;
+  const { error } = await supabase
+    .from('profile_settings')
+    .update({
+      catalogs_json: {
+        ...existing,
+        watchlist: watchlist.slice(0, 250),
+        watchlistAddedAt,
+        watchlistTombstones,
+      },
+      updated_at: new Date().toISOString(),
+    })
+    .eq('profile_id', profileId);
+  if (error) throw new Error(error.message);
 }
 
 export async function pullWatchHistoryForProfiles(
@@ -678,6 +759,9 @@ export async function pullWatchHistoryForProfiles(
       watchHistoryByProfileId: {},
       watchedIdsByProfileId: {},
       tombstonesByProfileId: {},
+      watchlistByProfileId: {},
+      watchlistAddedAtByProfileId: {},
+      watchlistTombstonesByProfileId: {},
     };
   }
 
@@ -719,9 +803,18 @@ export async function pullWatchHistoryForProfiles(
 
   const watchedIdsByProfileId: Record<string, string[]> = {};
   const tombstonesByProfileId: Record<string, Record<string, string>> = {};
+  const watchlistByProfileId: Record<string, StremioMetaPreview[]> = {};
+  const watchlistAddedAtByProfileId: Record<string, Record<string, string>> = {};
+  const watchlistTombstonesByProfileId: Record<string, Record<string, string>> = {};
   for (const row of (settingsRows ?? []) as Array<{
     profile_id: string;
-    catalogs_json?: { watchedIds?: string[]; watchHistoryTombstones?: Record<string, string> } | null;
+    catalogs_json?: {
+      watchedIds?: string[];
+      watchHistoryTombstones?: Record<string, string>;
+      watchlist?: StremioMetaPreview[];
+      watchlistAddedAt?: Record<string, string>;
+      watchlistTombstones?: Record<string, string>;
+    } | null;
   }>) {
     const pid = String(row.profile_id);
     const cats = row.catalogs_json;
@@ -731,7 +824,23 @@ export async function pullWatchHistoryForProfiles(
     if (cats?.watchHistoryTombstones && typeof cats.watchHistoryTombstones === 'object') {
       tombstonesByProfileId[pid] = cats.watchHistoryTombstones;
     }
+    if (Array.isArray(cats?.watchlist)) {
+      watchlistByProfileId[pid] = cats.watchlist;
+    }
+    if (cats?.watchlistAddedAt && typeof cats.watchlistAddedAt === 'object') {
+      watchlistAddedAtByProfileId[pid] = cats.watchlistAddedAt;
+    }
+    if (cats?.watchlistTombstones && typeof cats.watchlistTombstones === 'object') {
+      watchlistTombstonesByProfileId[pid] = cats.watchlistTombstones;
+    }
   }
 
-  return { watchHistoryByProfileId, watchedIdsByProfileId, tombstonesByProfileId };
+  return {
+    watchHistoryByProfileId,
+    watchedIdsByProfileId,
+    tombstonesByProfileId,
+    watchlistByProfileId,
+    watchlistAddedAtByProfileId,
+    watchlistTombstonesByProfileId,
+  };
 }

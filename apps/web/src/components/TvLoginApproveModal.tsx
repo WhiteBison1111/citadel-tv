@@ -21,7 +21,11 @@ import {
   getTvQrLoginStatus,
 } from '../lib/api';
 import { countSyncableByokKeys } from '../lib/qrAuthApply';
-import { getActiveSupabaseConfig, getSupabaseClient } from '../lib/supabase';
+import {
+  getActiveSupabaseConfig,
+  getSupabaseClient,
+  mintDedicatedDeviceSession,
+} from '../lib/supabase';
 import { useAppStore } from '../store/useAppStore';
 
 interface TvLoginApproveModalProps {
@@ -74,6 +78,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
   const [sessionEmail, setSessionEmail] = useState<string | null>(cloudUserEmail);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [tvSessionPassword, setTvSessionPassword] = useState('');
   const [signingIn, setSigningIn] = useState(false);
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -335,21 +340,32 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
           ? byok.customWorkerUrl.trim().replace(/\/+$/, '')
           : DEFAULT_WORKER_BASE;
 
+      let tvAccessToken = sess.access_token;
+      let tvRefreshToken = sess.refresh_token;
+      let tvEmail = sess.user.email ?? undefined;
+      if (tvSessionPassword.trim() && sess.user.email) {
+        const dedicated = await mintDedicatedDeviceSession(sess.user.email, tvSessionPassword);
+        tvAccessToken = dedicated.accessToken;
+        tvRefreshToken = dedicated.refreshToken;
+        tvEmail = dedicated.email;
+      }
+
       const payload: QrAuthHandoffPayload = {
         v: 1,
         workerUrl: activeWorker,
         appUrl: window.location.origin,
         supabaseUrl: supaCfg.url || undefined,
         supabaseAnonKey: supaCfg.anonKey || undefined,
-        accessToken: sess.access_token,
-        refreshToken: sess.refresh_token,
-        email: sess.user.email ?? undefined,
+        accessToken: tvAccessToken,
+        refreshToken: tvRefreshToken,
+        email: tvEmail,
         ...(includeKeys ? { syncedByokKeys: pickSyncableByokKeys(useAppStore.getState().byok) } : {}),
         createdAt: Date.now(),
       };
 
       const encryptedBlob = await encryptQrAuthPayload(payload, activeKey);
       await approveTvQrLogin(activeCode, encryptedBlob);
+      setTvSessionPassword('');
       setApproved(true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to approve TV.');
@@ -545,6 +561,23 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
                 </div>
                 <p className="mt-2 text-[10px] text-zinc-400">
                   Only tap Approve if your TV screen is showing this exact 6-character code.
+                </p>
+              </div>
+
+              <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                <label className="block font-semibold text-white">
+                  Password for dedicated TV session (Recommended)
+                </label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={tvSessionPassword}
+                  onChange={(e) => setTvSessionPassword(e.target.value)}
+                  placeholder="Optional — autofill works"
+                  className="w-full rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-white placeholder:text-zinc-500"
+                />
+                <p className="text-[10px] leading-relaxed text-zinc-400">
+                  Gives your TV its own independent sign-in so refreshing your phone never signs the TV out. Leave blank for quick approval.
                 </p>
               </div>
 

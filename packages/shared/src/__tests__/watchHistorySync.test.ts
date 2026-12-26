@@ -5,6 +5,7 @@ import {
   episodeWatchedKeys,
   isEpisodeWatched,
   mergeWatchHistoryWithTombstones,
+  mergeWatchlistWithTombstones,
   pruneWatchTombstones,
   watchEntryKey,
 } from '../watchHistorySync.js';
@@ -186,5 +187,39 @@ describe('watchHistorySync', () => {
     expect(isEpisodeWatched(['tmdb:4574:4:14'], 'tt0103584', undefined, 4, 14)).toBe(false);
     expect(isEpisodeWatched(['tmdb:4574'], 'tmdb:4574', 'tt0103584', 1, 1)).toBe(true);
     expect(isEpisodeWatched(['tt0103584:4:13'], 'tmdb:4574', 'tt0103584', 4, 14)).toBe(false);
+  });
+
+  it('merges TV-local and Web-remote watchlist items without losing either side', () => {
+    const local = [{ id: 'tmdb:100', poster: 'p1' }];
+    const remote = [{ id: 'tmdb:200', poster: 'p2', background: 'b2' }];
+    const res = mergeWatchlistWithTombstones(local, remote, {}, {});
+    expect(res.merged.map((x) => x.id)).toEqual(['tmdb:100', 'tmdb:200']);
+    expect(res.localDirty).toBe(true);
+    expect(res.remoteDirty).toBe(true);
+  });
+
+  it('respects watchlist tombstones and allows re-adding with a newer addedAt timestamp', () => {
+    const local = [{ id: 'tmdb:100' }, { id: 'tmdb:300' }];
+    const remote = [{ id: 'tmdb:100' }, { id: 'tmdb:200' }];
+    const res1 = mergeWatchlistWithTombstones(
+      local,
+      remote,
+      { 'tmdb:100': '2026-12-20T10:00:00.000Z' },
+      { 'tmdb:100': '2026-12-20T10:00:00.000Z' },
+      {},
+      { 'tmdb:100': '2026-12-21T10:00:00.000Z' },
+    );
+    expect(res1.merged.map((x) => x.id)).toEqual(['tmdb:300', 'tmdb:200']);
+    expect(res1.remoteDirty).toBe(true);
+
+    const res2 = mergeWatchlistWithTombstones(
+      local,
+      remote,
+      { 'tmdb:100': '2026-12-22T10:00:00.000Z' },
+      { 'tmdb:100': '2026-12-20T10:00:00.000Z' },
+      {},
+      { 'tmdb:100': '2026-12-21T10:00:00.000Z' },
+    );
+    expect(res2.merged.map((x) => x.id)).toContain('tmdb:100');
   });
 });

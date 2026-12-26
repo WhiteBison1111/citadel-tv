@@ -193,6 +193,18 @@ class LocalPrefsStore(context: Context) {
     fun saveWatchlist(items: List<MediaItem>, profileId: String = getActiveProfileId()) =
         encodeProfile("watchlist", items, profileId)
 
+    fun getWatchlistAddedAt(profileId: String = getActiveProfileId()): Map<String, String> =
+        decodeProfile("watchlist_added_at", profileId) ?: emptyMap()
+
+    fun saveWatchlistAddedAt(map: Map<String, String>, profileId: String = getActiveProfileId()) =
+        encodeProfile("watchlist_added_at", map, profileId)
+
+    fun getWatchlistTombstones(profileId: String = getActiveProfileId()): Map<String, String> =
+        decodeProfile("watchlist_tombstones", profileId) ?: emptyMap()
+
+    fun saveWatchlistTombstones(map: Map<String, String>, profileId: String = getActiveProfileId()) =
+        encodeProfile("watchlist_tombstones", map, profileId)
+
     fun getWatchedIds(profileId: String = getActiveProfileId()): Set<String> =
         (decodeProfile<List<String>>("watched_ids", profileId) ?: emptyList()).toSet()
 

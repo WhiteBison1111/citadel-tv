@@ -16,6 +16,7 @@ import {
   isSameWatchShow,
   mergeSyncedByokKeys,
   mergeWatchHistoryWithTombstones,
+  mergeWatchlistWithTombstones,
   normalizeManifestUrl,
   pickSyncableByokKeys,
   pruneWatchTombstones,
@@ -66,6 +67,7 @@ import {
   deleteProfileFromCloud,
   deleteWatchHistoryFromCloud,
   isValidUuid,
+  patchProfileWatchlistToCloud,
   pullCloudAccountState,
   pullSingleProfileSettings,
   pullWatchHistoryForProfiles,
@@ -202,6 +204,8 @@ interface AppState {
   // Watch History & Sports Pinned Score
   watchHistory: Record<string, WatchHistoryEntry[]>;
   watchHistoryTombstones: Record<string, Record<string, string>>;
+  watchlistAddedAt: Record<string, Record<string, string>>;
+  watchlistTombstones: Record<string, Record<string, string>>;
   followedTeams: string[];
   favoriteSports: SportKey[];
   favoriteLeagues: string[];
@@ -485,6 +489,8 @@ function createAccountScopedDefaults(): Partial<AppState> {
     youtubeAccountsByProfile: {},
     watchHistory: {},
     watchHistoryTombstones: {},
+    watchlistAddedAt: {},
+    watchlistTombstones: {},
     pinnedMatch: null,
     pendingProfilePicker: false,
     selectedTitle: null,
@@ -517,6 +523,8 @@ function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
     wetubeCardScale: state.wetubeCardScale,
     wetubeLayout: state.wetubeLayout,
     watchHistoryTombstones: state.watchHistoryTombstones[state.activeProfileId] ?? {},
+    watchlistAddedAt: state.watchlistAddedAt[state.activeProfileId] ?? {},
+    watchlistTombstones: state.watchlistTombstones[state.activeProfileId] ?? {},
     settingsUpdatedAt: state.localSettingsUpdatedAt[state.activeProfileId] ?? undefined,
     followedTeams: state.followedTeams,
     favoriteSports: state.favoriteSports,
@@ -543,6 +551,7 @@ function buildSettingsPayload(state: AppState): CloudProfileSettingsPayload {
 // In-memory only: never persisted to localStorage or uploaded anywhere.
 let sessionVaultPassphrase: string | null = null;
 let vaultSyncTimer: ReturnType<typeof setTimeout> | null = null;
+const settingsSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function resolveAccountKeySync(
   activeRemote: Partial<CloudProfileSettingsPayload> | undefined,
@@ -607,6 +616,8 @@ function normalizeLocalProfileUuids(state: AppState): {
   unlockedProfileIds: string[];
   watchHistory: Record<string, WatchHistoryEntry[]>;
   watchHistoryTombstones: Record<string, Record<string, string>>;
+  watchlistAddedAt: Record<string, Record<string, string>>;
+  watchlistTombstones: Record<string, Record<string, string>>;
   profileSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>>;
   youtubeAccountsByProfile: Record<string, YoutubeAccountSession | null>;
 } {
@@ -632,6 +643,14 @@ function normalizeLocalProfileUuids(state: AppState): {
   for (const [k, map] of Object.entries(state.watchHistoryTombstones ?? {})) {
     watchHistoryTombstones[idMap.get(k) ?? k] = map;
   }
+  const watchlistAddedAt: Record<string, Record<string, string>> = {};
+  for (const [k, map] of Object.entries(state.watchlistAddedAt ?? {})) {
+    watchlistAddedAt[idMap.get(k) ?? k] = map;
+  }
+  const watchlistTombstones: Record<string, Record<string, string>> = {};
+  for (const [k, map] of Object.entries(state.watchlistTombstones ?? {})) {
+    watchlistTombstones[idMap.get(k) ?? k] = map;
+  }
   const profileSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>> = {};
   for (const [k, snap] of Object.entries(state.profileSettingsCache ?? {})) {
     profileSettingsCache[idMap.get(k) ?? k] = snap;
@@ -647,6 +666,8 @@ function normalizeLocalProfileUuids(state: AppState): {
     unlockedProfileIds,
     watchHistory,
     watchHistoryTombstones,
+    watchlistAddedAt,
+    watchlistTombstones,
     profileSettingsCache,
     youtubeAccountsByProfile,
   };
@@ -714,30 +735,47 @@ function applySettingsSnapshot(
 }
 
 function triggerSettingsCloudSync(state: AppState): void {
+  const pid = state.activeProfileId;
   const nowIso = new Date().toISOString();
-  const payload: CloudProfileSettingsPayload = {
+  const snapshot: CloudProfileSettingsPayload = {
     ...buildSettingsPayload(state),
     settingsUpdatedAt: nowIso,
   };
-  if (state.activeProfileId) {
+  if (pid) {
     useAppStore.setState((cur) => ({
       localSettingsUpdatedAt: {
         ...cur.localSettingsUpdatedAt,
-        [state.activeProfileId]: nowIso,
+        [pid]: nowIso,
       },
       profileSettingsCache: {
         ...cur.profileSettingsCache,
-        [state.activeProfileId]: payload,
+        [pid]: snapshot,
       },
     }));
   }
-  if (!state.cloudUserId || !isValidUuid(state.activeProfileId)) return;
-  setTimeout(() => {
-    void syncProfileSettingsToCloud(state.activeProfileId, payload)
+  if (!state.cloudUserId || !isValidUuid(pid)) return;
+
+  const existingTimer = settingsSyncTimers.get(pid);
+  if (existingTimer) clearTimeout(existingTimer);
+
+  const timer = setTimeout(() => {
+    settingsSyncTimers.delete(pid);
+    const latest = useAppStore.getState();
+    if (!latest.cloudUserId || !isValidUuid(pid)) return;
+    const isStillActive = latest.activeProfileId === pid;
+    const freshTs = latest.localSettingsUpdatedAt[pid] ?? new Date().toISOString();
+    const freshPayload: CloudProfileSettingsPayload = isStillActive
+      ? { ...buildSettingsPayload(latest), settingsUpdatedAt: freshTs }
+      : {
+          ...buildSettingsPayload(latest),
+          ...(latest.profileSettingsCache[pid] ?? snapshot),
+          settingsUpdatedAt: freshTs,
+        };
+    void syncProfileSettingsToCloud(pid, freshPayload)
       .then(() => {
         useAppStore.setState({
           unsyncedLocalAddonsCount: 0,
-          cloudLastSyncedAt: nowIso,
+          cloudLastSyncedAt: freshTs,
           cloudSyncStatus: 'synced',
           cloudSyncError: null,
         });
@@ -747,7 +785,8 @@ function triggerSettingsCloudSync(state: AppState): void {
           cloudSyncError: err instanceof Error ? err.message : 'Settings sync failed',
         });
       });
-  }, 0);
+  }, 600);
+  settingsSyncTimers.set(pid, timer);
 }
 
 export const useAppStore = create<AppState>()(
@@ -821,6 +860,8 @@ export const useAppStore = create<AppState>()(
 
       watchHistory: {},
       watchHistoryTombstones: {},
+      watchlistAddedAt: {},
+      watchlistTombstones: {},
       followedTeams: ['northfield'],
       favoriteSports: [],
       favoriteLeagues: [],
@@ -1001,6 +1042,19 @@ export const useAppStore = create<AppState>()(
           const mergedTombstonesByProfile: Record<string, Record<string, string>> = {
             ...latestLocal.watchHistoryTombstones,
           };
+          const mergedWlAddedByProfile: Record<string, Record<string, string>> = {
+            ...latestLocal.watchlistAddedAt,
+          };
+          const mergedWlTombsByProfile: Record<string, Record<string, string>> = {
+            ...latestLocal.watchlistTombstones,
+          };
+          const mergedWatchlistByProfile: Record<string, StremioMetaPreview[]> = {};
+          const pendingWatchlistUploads: Array<{
+            pid: string;
+            watchlist: StremioMetaPreview[];
+            addedAt: Record<string, string>;
+            tombstones: Record<string, string>;
+          }> = [];
           const pendingUploads: Array<{ pid: string; entries: WatchHistoryEntry[] }> = [];
           const pendingDeletes: Array<{
             pid: string;
@@ -1026,6 +1080,41 @@ export const useAppStore = create<AppState>()(
             if (remoteDeleteKeys.length > 0) {
               pendingDeletes.push({ pid: rp.id, keys: remoteDeleteKeys });
             }
+
+            const localWl =
+              rp.id === latestLocal.activeProfileId
+                ? latestLocal.watchlist
+                : (latestLocal.profileSettingsCache[rp.id]?.watchlist ?? []);
+            const remoteWl = remote.settingsByProfileId[rp.id]?.watchlist ?? [];
+            const wlMerge = mergeWatchlistWithTombstones(
+              localWl,
+              remoteWl,
+              latestLocal.watchlistAddedAt[rp.id] ?? {},
+              remote.settingsByProfileId[rp.id]?.watchlistAddedAt ?? {},
+              latestLocal.watchlistTombstones[rp.id] ?? {},
+              remote.settingsByProfileId[rp.id]?.watchlistTombstones ?? {},
+            );
+            mergedWatchlistByProfile[rp.id] = wlMerge.merged;
+            mergedWlAddedByProfile[rp.id] = wlMerge.mergedAddedAt;
+            mergedWlTombsByProfile[rp.id] = wlMerge.mergedTombstones;
+            if (wlMerge.remoteDirty && isValidUuid(rp.id)) {
+              pendingWatchlistUploads.push({
+                pid: rp.id,
+                watchlist: wlMerge.merged,
+                addedAt: wlMerge.mergedAddedAt,
+                tombstones: wlMerge.mergedTombstones,
+              });
+            }
+          }
+
+          if (pendingWatchlistUploads.length > 0) {
+            void Promise.all(
+              pendingWatchlistUploads.map((u) =>
+                patchProfileWatchlistToCloud(u.pid, u.watchlist, u.addedAt, u.tombstones).catch(
+                  () => {},
+                ),
+              ),
+            );
           }
 
           if (pendingUploads.length > 0) {
@@ -1131,6 +1220,9 @@ export const useAppStore = create<AppState>()(
               pendingProfilePicker: shouldPromptPicker,
               watchHistory: mergedHistory,
               watchHistoryTombstones: mergedTombstonesByProfile,
+              watchlistAddedAt: mergedWlAddedByProfile,
+              watchlistTombstones: mergedWlTombsByProfile,
+              watchlist: mergedWatchlistByProfile[nextActiveId] ?? latestLocal.watchlist,
               profileSettingsCache: nextSettingsCache,
               localSettingsUpdatedAt: {
                 ...latestLocal.localSettingsUpdatedAt,
@@ -1175,6 +1267,8 @@ export const useAppStore = create<AppState>()(
               pendingProfilePicker: shouldPromptPicker,
               watchHistory: mergedHistory,
               watchHistoryTombstones: mergedTombstonesByProfile,
+              watchlistAddedAt: mergedWlAddedByProfile,
+              watchlistTombstones: mergedWlTombsByProfile,
               profileSettingsCache: nextSettingsCache,
               localSettingsUpdatedAt: {
                 ...latestLocal.localSettingsUpdatedAt,
@@ -1189,6 +1283,7 @@ export const useAppStore = create<AppState>()(
               youtubeAccount: latestLocal.youtubeAccountsByProfile[nextActiveId] ?? null,
               ...createProfileScopedDefaults(targetProfile),
               ...snapshotToApply,
+              watchlist: mergedWatchlistByProfile[nextActiveId] ?? snapshotToApply.watchlist ?? [],
               ...(resolvedAddons ? { addons: resolvedAddons } : {}),
               cloudSyncStatus: 'synced',
               cloudLastSyncedAt: new Date().toISOString(),
@@ -1290,17 +1385,31 @@ export const useAppStore = create<AppState>()(
           const mergedTombstonesByProfile: Record<string, Record<string, string>> = {
             ...latestLocal.watchHistoryTombstones,
           };
+          const mergedWlAddedByProfile: Record<string, Record<string, string>> = {
+            ...latestLocal.watchlistAddedAt,
+          };
+          const mergedWlTombsByProfile: Record<string, Record<string, string>> = {
+            ...latestLocal.watchlistTombstones,
+          };
           const nextSettingsCache: Record<string, Partial<CloudProfileSettingsPayload>> = {
             ...latestLocal.profileSettingsCache,
           };
+          const pendingWatchlistUploads: Array<{
+            pid: string;
+            watchlist: StremioMetaPreview[];
+            addedAt: Record<string, string>;
+            tombstones: Record<string, string>;
+          }> = [];
           const pendingUploads: Array<{ pid: string; entries: WatchHistoryEntry[] }> = [];
           const pendingDeletes: Array<{
             pid: string;
             keys: Array<{ mediaId: string; season?: number; episode?: number }>;
           }> = [];
           let activeWatchedIds = latestLocal.watchedIds;
+          let activeWatchlist = latestLocal.watchlist;
           let historyChanged = false;
           let watchedChanged = false;
+          let watchlistChanged = false;
 
           for (const pid of validIds) {
             const localEntries = latestLocal.watchHistory[pid] ?? [];
@@ -1345,6 +1454,54 @@ export const useAppStore = create<AppState>()(
                 };
               }
             }
+
+            const localWl =
+              pid === latestLocal.activeProfileId
+                ? latestLocal.watchlist
+                : (latestLocal.profileSettingsCache[pid]?.watchlist ?? []);
+            const remoteWl = remote.watchlistByProfileId[pid] ?? [];
+            const wlMerge = mergeWatchlistWithTombstones(
+              localWl,
+              remoteWl,
+              latestLocal.watchlistAddedAt[pid] ?? {},
+              remote.watchlistAddedAtByProfileId[pid] ?? {},
+              latestLocal.watchlistTombstones[pid] ?? {},
+              remote.watchlistTombstonesByProfileId[pid] ?? {},
+            );
+            if (wlMerge.localDirty) {
+              mergedWlAddedByProfile[pid] = wlMerge.mergedAddedAt;
+              mergedWlTombsByProfile[pid] = wlMerge.mergedTombstones;
+              if (pid === latestLocal.activeProfileId) {
+                activeWatchlist = wlMerge.merged;
+              }
+              if (nextSettingsCache[pid]) {
+                nextSettingsCache[pid] = {
+                  ...nextSettingsCache[pid],
+                  watchlist: wlMerge.merged,
+                  watchlistAddedAt: wlMerge.mergedAddedAt,
+                  watchlistTombstones: wlMerge.mergedTombstones,
+                };
+              }
+              watchlistChanged = true;
+            }
+            if (wlMerge.remoteDirty && isValidUuid(pid)) {
+              pendingWatchlistUploads.push({
+                pid,
+                watchlist: wlMerge.merged,
+                addedAt: wlMerge.mergedAddedAt,
+                tombstones: wlMerge.mergedTombstones,
+              });
+            }
+          }
+
+          if (pendingWatchlistUploads.length > 0) {
+            void Promise.all(
+              pendingWatchlistUploads.map((u) =>
+                patchProfileWatchlistToCloud(u.pid, u.watchlist, u.addedAt, u.tombstones).catch(
+                  () => {},
+                ),
+              ),
+            );
           }
 
           if (pendingUploads.length > 0) {
@@ -1364,12 +1521,15 @@ export const useAppStore = create<AppState>()(
             );
           }
 
-          if (historyChanged || watchedChanged) {
+          if (historyChanged || watchedChanged || watchlistChanged) {
             set({
               watchHistory: mergedHistory,
               watchHistoryTombstones: mergedTombstonesByProfile,
+              watchlistAddedAt: mergedWlAddedByProfile,
+              watchlistTombstones: mergedWlTombsByProfile,
               profileSettingsCache: nextSettingsCache,
               ...(watchedChanged ? { watchedIds: activeWatchedIds } : {}),
+              ...(watchlistChanged ? { watchlist: activeWatchlist } : {}),
             });
           }
         } catch {
@@ -2007,9 +2167,20 @@ export const useAppStore = create<AppState>()(
       },
       toggleWatchlist: (item) => {
         set((s) => {
+          const pid = s.activeProfileId;
+          const nowIso = new Date().toISOString();
           const exists = s.watchlist.some((x) => x.id === item.id);
+          const nextAddedAt = { ...(s.watchlistAddedAt[pid] ?? {}) };
+          const nextTombs = { ...(s.watchlistTombstones[pid] ?? {}) };
+          if (exists) {
+            nextTombs[item.id] = nowIso;
+          } else {
+            nextAddedAt[item.id] = nowIso;
+          }
           return {
             watchlist: exists ? s.watchlist.filter((x) => x.id !== item.id) : [item, ...s.watchlist],
+            watchlistAddedAt: { ...s.watchlistAddedAt, [pid]: nextAddedAt },
+            watchlistTombstones: { ...s.watchlistTombstones, [pid]: nextTombs },
           };
         });
         triggerSettingsCloudSync(get());
@@ -2018,7 +2189,18 @@ export const useAppStore = create<AppState>()(
         const existing = new Set(get().watchlist.map((x) => x.id));
         const fresh = items.filter((x) => x.id && !existing.has(x.id));
         if (fresh.length > 0) {
-          set((s) => ({ watchlist: [...s.watchlist, ...fresh] }));
+          const nowIso = new Date().toISOString();
+          set((s) => {
+            const pid = s.activeProfileId;
+            const nextAddedAt = { ...(s.watchlistAddedAt[pid] ?? {}) };
+            for (const item of fresh) {
+              nextAddedAt[item.id] = nowIso;
+            }
+            return {
+              watchlist: [...s.watchlist, ...fresh],
+              watchlistAddedAt: { ...s.watchlistAddedAt, [pid]: nextAddedAt },
+            };
+          });
           triggerSettingsCloudSync(get());
         }
         return fresh.length;
@@ -2585,6 +2767,8 @@ export const useAppStore = create<AppState>()(
         remoteKeyVault: s.remoteKeyVault,
         watchHistory: s.watchHistory,
         watchHistoryTombstones: s.watchHistoryTombstones,
+        watchlistAddedAt: s.watchlistAddedAt,
+        watchlistTombstones: s.watchlistTombstones,
         followedTeams: s.followedTeams,
         favoriteSports: s.favoriteSports,
         favoriteLeagues: s.favoriteLeagues,

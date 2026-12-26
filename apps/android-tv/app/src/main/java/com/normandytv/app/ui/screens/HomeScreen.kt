@@ -228,6 +228,44 @@ fun HomeScreen(
                         }
                     }
                 }
+            } else if (state.cloudSessionExpired) {
+                item(key = "session_expired_banner") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 24.dp, end = 28.dp, top = 16.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF1F1912))
+                                .border(1.dp, Color(0x88FBBF24), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Cloud Sync Session Expired", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "Reconnect via QR to upload this TV's Watchlist & Continue Watching to all devices.",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            TvPillButton(
+                                label = "Reconnect (QR)",
+                                icon = Icons.Rounded.QrCode2,
+                                compact = true,
+                                selected = true,
+                                accentColor = CitadelColors.Emerald,
+                                onClick = onOpenQrSetup,
+                            )
+                        }
+                    }
+                }
             }
 
             if (state.activeGenre == "all" && state.heroItems.isNotEmpty()) {

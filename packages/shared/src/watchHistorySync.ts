@@ -227,3 +227,127 @@ export function mergeWatchHistoryWithTombstones(
 
   return { merged, uploadCandidates, remoteDeleteKeys, mergedTombstones };
 }
+
+export interface WatchlistItemLike {
+  id: string;
+  poster?: string;
+  background?: string;
+  description?: string;
+}
+
+export interface WatchlistMergeResult<T extends WatchlistItemLike> {
+  merged: T[];
+  mergedAddedAt: Record<string, string>;
+  mergedTombstones: Record<string, string>;
+  localDirty: boolean;
+  remoteDirty: boolean;
+}
+
+function pruneTimestampMap(
+  raw: Record<string, string> | undefined,
+  maxEntries = 200,
+): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const entries = Object.entries(raw).filter(
+    ([k, v]) => typeof k === 'string' && k.length > 0 && typeof v === 'string' && Number.isFinite(Date.parse(v)),
+  );
+  if (entries.length <= maxEntries) return Object.fromEntries(entries);
+  entries.sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]));
+  return Object.fromEntries(entries.slice(0, maxEntries));
+}
+
+function pickRicherWatchlistItem<T extends WatchlistItemLike>(a: T, b: T): T {
+  const score = (x: T) =>
+    (x.poster ? 1 : 0) + (x.background ? 1 : 0) + (x.description ? 1 : 0);
+  return score(b) > score(a) ? b : a;
+}
+
+function mergeTimestampMaps(
+  remoteMap: Record<string, string> | undefined,
+  localMap: Record<string, string> | undefined,
+  maxEntries = 200,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const src of [remoteMap ?? {}, localMap ?? {}]) {
+    for (const [k, iso] of Object.entries(src)) {
+      const ts = Date.parse(iso);
+      if (!Number.isFinite(ts)) continue;
+      const prevTs = out[k] ? Date.parse(out[k]) : -1;
+      if (ts > prevTs) out[k] = iso;
+    }
+  }
+  return pruneTimestampMap(out, maxEntries);
+}
+
+/**
+ * Two-way merge of Watchlist arrays using per-item addedAt & tombstone timestamps.
+ * Items with no timestamp and no tombstone (e.g. legacy local TV saves) are preserved and uploaded.
+ */
+export function mergeWatchlistWithTombstones<T extends WatchlistItemLike>(
+  localList: T[],
+  remoteList: T[],
+  localAddedAt?: Record<string, string>,
+  remoteAddedAt?: Record<string, string>,
+  localTombstones?: Record<string, string>,
+  remoteTombstones?: Record<string, string>,
+): WatchlistMergeResult<T> {
+  const mergedAddedAt = mergeTimestampMaps(remoteAddedAt, localAddedAt, 250);
+  const mergedTombstones = mergeTimestampMaps(remoteTombstones, localTombstones, 200);
+
+  const isTombstoned = (id: string): boolean => {
+    const tombIso = mergedTombstones[id];
+    if (!tombIso) return false;
+    const tombTs = Date.parse(tombIso);
+    if (!Number.isFinite(tombTs)) return false;
+    const addedIso = mergedAddedAt[id];
+    const addedTs = addedIso ? Date.parse(addedIso) : 0;
+    return addedTs <= tombTs;
+  };
+
+  const byId = new Map<string, T>();
+  const orderIndex = new Map<string, number>();
+  let idx = 0;
+
+  for (const item of [...localList, ...remoteList]) {
+    if (!item?.id || isTombstoned(item.id)) continue;
+    const existing = byId.get(item.id);
+    if (!existing) {
+      byId.set(item.id, item);
+      orderIndex.set(item.id, idx++);
+    } else {
+      byId.set(item.id, pickRicherWatchlistItem(existing, item));
+    }
+  }
+
+  const merged = [...byId.values()]
+    .sort((a, b) => {
+      const aTs = mergedAddedAt[a.id] ? Date.parse(mergedAddedAt[a.id]) : 0;
+      const bTs = mergedAddedAt[b.id] ? Date.parse(mergedAddedAt[b.id]) : 0;
+      if (aTs !== bTs) return bTs - aTs;
+      return (orderIndex.get(a.id) ?? 0) - (orderIndex.get(b.id) ?? 0);
+    })
+    .slice(0, 250);
+
+  const mergedIds = merged.map((x) => x.id).join('|');
+  const localIds = localList.map((x) => x.id).join('|');
+  const remoteIds = remoteList.map((x) => x.id).join('|');
+
+  const sameMap = (a: Record<string, string>, b?: Record<string, string>) => {
+    const bNorm = pruneTimestampMap(b, 250);
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(bNorm);
+    if (aKeys.length !== bKeys.length) return false;
+    return aKeys.every((k) => bNorm[k] === a[k]);
+  };
+
+  const localDirty =
+    mergedIds !== localIds ||
+    !sameMap(mergedAddedAt, localAddedAt) ||
+    !sameMap(mergedTombstones, localTombstones);
+  const remoteDirty =
+    mergedIds !== remoteIds ||
+    !sameMap(mergedAddedAt, remoteAddedAt) ||
+    !sameMap(mergedTombstones, remoteTombstones);
+
+  return { merged, mergedAddedAt, mergedTombstones, localDirty, remoteDirty };
+}

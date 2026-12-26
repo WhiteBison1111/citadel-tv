@@ -2,6 +2,8 @@ package com.normandytv.app.data
 
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -12,10 +14,12 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -28,6 +32,7 @@ import java.util.concurrent.TimeUnit
 data class WatchHistorySyncResult(
     val watchHistory: List<WatchHistoryEntry>,
     val watchedIds: Set<String>,
+    val watchlist: List<MediaItem>,
 )
 
 data class CloudSnapshot(
@@ -52,6 +57,8 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val refreshMutex = Mutex()
+    @Volatile var sessionExpired: Boolean = false
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
@@ -66,6 +73,20 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             val email = obj["email"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             sub to email
         }.getOrDefault(null to null)
+
+        fun decodeJwtExpSec(jwt: String): Long? = runCatching {
+            val parts = jwt.split(".")
+            if (parts.size < 2) return@runCatching null
+            val decoded = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val obj = AppJson.decodeFromString<JsonObject>(String(decoded, Charsets.UTF_8))
+            obj["exp"]?.jsonPrimitive?.longOrNull
+        }.getOrNull()
+
+        fun isTokenExpiringSoon(jwt: String, withinSec: Long = 120L): Boolean {
+            val exp = decodeJwtExpSec(jwt) ?: return false
+            val nowSec = System.currentTimeMillis() / 1000L
+            return nowSec + withinSec >= exp
+        }
     }
 
     suspend fun ensureUserId(cfg: SupabaseConfig): SupabaseConfig {
@@ -130,40 +151,65 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 email = obj["user"]?.jsonObject?.get("email")?.jsonPrimitive?.contentOrNull ?: email.trim(),
             )
             store.saveSupabase(updated)
+            sessionExpired = false
             updated
         }
     }
 
-    suspend fun refreshSession(): SupabaseConfig? = withContext(Dispatchers.IO) {
+    suspend fun refreshSession(failedAccessToken: String? = null): SupabaseConfig? = refreshMutex.withLock {
         val cfg = store.getSupabase()
-        if (!cfg.isConfigured || cfg.refreshToken.isBlank()) return@withContext null
-        val payload = buildJsonObject { put("refresh_token", cfg.refreshToken) }.toString()
-        val req = Request.Builder()
-            .url("${cfg.url.trimEnd('/')}/auth/v1/token?grant_type=refresh_token")
-            .header("apikey", cfg.anonKey)
-            .post(payload.toRequestBody(jsonMedia))
-            .build()
-        runCatching {
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@use null
-                val obj = AppJson.decodeFromString<JsonObject>(res.body?.string().orEmpty())
-                val access = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: cfg.accessToken
-                val (jwtSub, jwtEmail) = decodeJwtClaims(access)
-                val updated = cfg.copy(
-                    accessToken = access,
-                    refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: cfg.refreshToken,
-                    userId = obj["user"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull ?: jwtSub ?: cfg.userId,
-                    email = obj["user"]?.jsonObject?.get("email")?.jsonPrimitive?.contentOrNull ?: jwtEmail ?: cfg.email,
-                )
-                store.saveSupabase(updated)
-                updated
-            }
-        }.getOrNull()
+        if (!cfg.isConfigured || cfg.refreshToken.isBlank()) return@withLock null
+        // Another coroutine already rotated the session while we waited on the mutex.
+        if (failedAccessToken != null &&
+            cfg.accessToken.isNotBlank() &&
+            cfg.accessToken != failedAccessToken &&
+            !isTokenExpiringSoon(cfg.accessToken, 30L)
+        ) {
+            sessionExpired = false
+            return@withLock cfg
+        }
+        withContext(Dispatchers.IO) {
+            val payload = buildJsonObject { put("refresh_token", cfg.refreshToken) }.toString()
+            val req = Request.Builder()
+                .url("${cfg.url.trimEnd('/')}/auth/v1/token?grant_type=refresh_token")
+                .header("apikey", cfg.anonKey)
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            runCatching {
+                client.newCall(req).execute().use { res ->
+                    if (res.code == 400 || res.code == 401) {
+                        sessionExpired = true
+                        return@use null
+                    }
+                    if (!res.isSuccessful) return@use null
+                    val obj = AppJson.decodeFromString<JsonObject>(res.body?.string().orEmpty())
+                    val access = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: cfg.accessToken
+                    val (jwtSub, jwtEmail) = decodeJwtClaims(access)
+                    val updated = cfg.copy(
+                        accessToken = access,
+                        refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: cfg.refreshToken,
+                        userId = obj["user"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull ?: jwtSub ?: cfg.userId,
+                        email = obj["user"]?.jsonObject?.get("email")?.jsonPrimitive?.contentOrNull ?: jwtEmail ?: cfg.email,
+                    )
+                    store.saveSupabase(updated)
+                    sessionExpired = false
+                    updated
+                }
+            }.getOrNull()
+        }
+    }
+
+    private suspend fun ensureFreshSession(): SupabaseConfig? {
+        var cfg = ensureUserId(store.getSupabase())
+        if (!cfg.isSignedIn || sessionExpired) return null
+        if (isTokenExpiringSoon(cfg.accessToken, 120L)) {
+            cfg = refreshSession(cfg.accessToken) ?: return null
+        }
+        return cfg
     }
 
     private suspend fun restGet(path: String): String = withContext(Dispatchers.IO) {
-        var cfg = ensureUserId(store.getSupabase())
-        require(cfg.isSignedIn) { "Not signed in to Supabase" }
+        var cfg = ensureFreshSession() ?: error(if (sessionExpired) "Session expired" else "Not signed in to Supabase")
         val attempt: (SupabaseConfig) -> Pair<Int, String> = { c ->
             val req = Request.Builder()
                 .url("${c.url.trimEnd('/')}/rest/v1/$path")
@@ -175,7 +221,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         }
         var (code, body) = attempt(cfg)
         if (code == 401) {
-            cfg = refreshSession() ?: error("Session expired")
+            cfg = refreshSession(cfg.accessToken) ?: error("Session expired")
             val retry = attempt(cfg)
             code = retry.first
             body = retry.second
@@ -185,13 +231,12 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
     }
 
     private suspend fun authedWrite(buildRequest: (SupabaseConfig) -> Request): Boolean = withContext(Dispatchers.IO) {
-        var cfg = ensureUserId(store.getSupabase())
-        if (!cfg.isSignedIn) return@withContext false
+        var cfg = ensureFreshSession() ?: return@withContext false
         val code = runCatching {
             client.newCall(buildRequest(cfg)).execute().use { it.code }
         }.getOrDefault(0)
         if (code == 401) {
-            cfg = refreshSession() ?: return@withContext false
+            cfg = refreshSession(cfg.accessToken) ?: return@withContext false
             val retryCode = runCatching {
                 client.newCall(buildRequest(cfg)).execute().use { it.code }
             }.getOrDefault(0)
@@ -280,9 +325,85 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
     }
 
     private fun parseRemoteTombstones(catalogs: JsonObject?): Map<String, String> =
-        (catalogs?.get("watchHistoryTombstones") as? JsonObject)?.mapNotNull { (k, v) ->
+        parseStringMap(catalogs, "watchHistoryTombstones")
+
+    private fun parseStringMap(catalogs: JsonObject?, key: String): Map<String, String> =
+        (catalogs?.get(key) as? JsonObject)?.mapNotNull { (k, v) ->
             v.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let { k to it }
         }?.toMap() ?: emptyMap()
+
+    private fun pruneTimestampMap(raw: Map<String, String>, maxEntries: Int = 200): Map<String, String> {
+        val valid = raw.filter { (k, v) -> k.isNotBlank() && parseTsMs(v) > 0L }
+        if (valid.size <= maxEntries) return valid
+        return valid.entries.sortedByDescending { parseTsMs(it.value) }.take(maxEntries).associate { it.key to it.value }
+    }
+
+    private fun mergeTimestampMaps(
+        remoteMap: Map<String, String>,
+        localMap: Map<String, String>,
+        maxEntries: Int = 200,
+    ): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        for (src in listOf(remoteMap, localMap)) {
+            for ((k, v) in src) {
+                if (k.isBlank() || parseTsMs(v) <= 0L) continue
+                val prev = out[k]
+                if (prev == null || parseTsMs(v) > parseTsMs(prev)) out[k] = v
+            }
+        }
+        return pruneTimestampMap(out, maxEntries)
+    }
+
+    private data class WatchlistMergeResult(
+        val merged: List<MediaItem>,
+        val mergedAddedAt: Map<String, String>,
+        val mergedTombstones: Map<String, String>,
+        val remoteDirty: Boolean,
+    )
+
+    private fun mergeWatchlist(
+        localList: List<MediaItem>,
+        remoteList: List<MediaItem>,
+        localAddedAt: Map<String, String>,
+        remoteAddedAt: Map<String, String>,
+        localTombs: Map<String, String>,
+        remoteTombs: Map<String, String>,
+    ): WatchlistMergeResult {
+        val mergedAddedAt = mergeTimestampMaps(remoteAddedAt, localAddedAt, 250)
+        val mergedTombs = mergeTimestampMaps(remoteTombs, localTombs, 200)
+        fun isTombstoned(id: String): Boolean {
+            val tombMs = parseTsMs(mergedTombs[id])
+            if (tombMs <= 0L) return false
+            val addedMs = parseTsMs(mergedAddedAt[id])
+            return addedMs <= tombMs
+        }
+        fun richness(m: MediaItem): Int =
+            (if (!m.poster.isNullOrBlank()) 1 else 0) +
+                (if (!m.background.isNullOrBlank()) 1 else 0) +
+                (if (!m.description.isNullOrBlank()) 1 else 0)
+
+        val byId = linkedMapOf<String, MediaItem>()
+        val orderIdx = mutableMapOf<String, Int>()
+        var idx = 0
+        for (item in localList + remoteList) {
+            if (item.id.isBlank() || isTombstoned(item.id)) continue
+            val existing = byId[item.id]
+            if (existing == null) {
+                byId[item.id] = item
+                orderIdx[item.id] = idx++
+            } else if (richness(item) > richness(existing)) {
+                byId[item.id] = item
+            }
+        }
+        val merged = byId.values.sortedWith(
+            compareByDescending<MediaItem> { parseTsMs(mergedAddedAt[it.id]) }
+                .thenBy { orderIdx[it.id] ?: 0 },
+        ).take(250)
+        val remoteDirty = merged.map { it.id } != remoteList.map { it.id } ||
+            mergedAddedAt != pruneTimestampMap(remoteAddedAt, 250) ||
+            mergedTombs != pruneTimestampMap(remoteTombs, 200)
+        return WatchlistMergeResult(merged, mergedAddedAt, mergedTombs, remoteDirty)
+    }
 
     suspend fun pullAccountSnapshot(applyDeviceDefault: Boolean = false): CloudSnapshot? = runCatching {
         val cfg = ensureUserId(store.getSupabase())
@@ -373,6 +494,9 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         }?.toSet() ?: emptySet()
         val mergedWatchedIds = (remoteWatchedIds + store.getWatchedIds(activeId)).take(1500).toSet()
         store.saveWatchedIds(mergedWatchedIds, activeId)
+        if (mergedWatchedIds != remoteWatchedIds) {
+            runCatching { syncWatchedIds(mergedWatchedIds, activeId) }
+        }
         val favSports = catalogs?.get("favoriteSports")?.let { it as? JsonArray }?.mapNotNull {
             it.jsonPrimitive.contentOrNull
         } ?: emptyList()
@@ -453,8 +577,21 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         if (settingsRow != null && settingsRow.playlists.isNotEmpty()) {
             store.savePlaylists(settingsRow.playlists, activeId)
         }
-        val mergedWatchlist = (watchlist + store.getWatchlist(activeId)).distinctBy { it.id }
-        store.saveWatchlist(mergedWatchlist, activeId)
+        val wlMerge = mergeWatchlist(
+            localList = store.getWatchlist(activeId),
+            remoteList = watchlist,
+            localAddedAt = store.getWatchlistAddedAt(activeId),
+            remoteAddedAt = parseStringMap(catalogs, "watchlistAddedAt"),
+            localTombs = store.getWatchlistTombstones(activeId),
+            remoteTombs = parseStringMap(catalogs, "watchlistTombstones"),
+        )
+        store.saveWatchlist(wlMerge.merged, activeId)
+        store.saveWatchlistAddedAt(wlMerge.mergedAddedAt, activeId)
+        store.saveWatchlistTombstones(wlMerge.mergedTombstones, activeId)
+        if (wlMerge.remoteDirty) {
+            runCatching { syncWatchlist(wlMerge.merged, wlMerge.mergedAddedAt, wlMerge.mergedTombstones, activeId) }
+        }
+        val mergedWatchlist = wlMerge.merged
 
         // Merge cloud history with profile-scoped local history using tombstones & latest-wins timestamps.
         val localTombs = store.getWatchHistoryTombstones(activeId)
@@ -541,12 +678,33 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             it.jsonPrimitive.contentOrNull?.takeIf { s -> s.isNotBlank() }
         }?.toSet() ?: emptySet()
         val mergedWatched = (remoteWatched + store.getWatchedIds(profileId)).take(1500).toSet()
+        if (mergedWatched != remoteWatched) {
+            runCatching { syncWatchedIds(mergedWatched, profileId) }
+        }
+
+        val remoteWatchlist = (catalogs?.get("watchlist") as? JsonArray)?.mapNotNull {
+            runCatching { AppJson.decodeFromJsonElement<MediaItem>(it) }.getOrNull()
+        } ?: emptyList()
+        val wlMerge = mergeWatchlist(
+            localList = store.getWatchlist(profileId),
+            remoteList = remoteWatchlist,
+            localAddedAt = store.getWatchlistAddedAt(profileId),
+            remoteAddedAt = parseStringMap(catalogs, "watchlistAddedAt"),
+            localTombs = store.getWatchlistTombstones(profileId),
+            remoteTombs = parseStringMap(catalogs, "watchlistTombstones"),
+        )
+        if (wlMerge.remoteDirty) {
+            runCatching { syncWatchlist(wlMerge.merged, wlMerge.mergedAddedAt, wlMerge.mergedTombstones, profileId) }
+        }
 
         store.saveWatchHistory(mergeRes.merged, profileId)
         store.saveWatchHistoryTombstones(mergeRes.mergedTombstones, profileId)
         store.saveWatchedIds(mergedWatched, profileId)
+        store.saveWatchlist(wlMerge.merged, profileId)
+        store.saveWatchlistAddedAt(wlMerge.mergedAddedAt, profileId)
+        store.saveWatchlistTombstones(wlMerge.mergedTombstones, profileId)
 
-        WatchHistorySyncResult(mergeRes.merged, mergedWatched)
+        WatchHistorySyncResult(mergeRes.merged, mergedWatched, wlMerge.merged)
     }.getOrNull()
 
     suspend fun upsertWatchProgress(entry: WatchHistoryEntry, profileId: String = store.getActiveProfileId()): Boolean {
@@ -724,6 +882,51 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                     "profileOrder",
                     buildJsonArray {
                         order.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
+            val payload = buildJsonObject {
+                put("catalogs_json", mergedCatalogs)
+                put("updated_at", Instant.now().toString())
+            }.toString()
+            authedWrite { cfg ->
+                Request.Builder()
+                    .url("${cfg.url.trimEnd('/')}/rest/v1/profile_settings?profile_id=eq.${enc(profileId)}")
+                    .header("apikey", cfg.anonKey)
+                    .header("Authorization", "Bearer ${cfg.accessToken}")
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
+        }
+    }
+
+    suspend fun syncWatchlist(
+        watchlist: List<MediaItem>,
+        addedAt: Map<String, String>,
+        tombstones: Map<String, String>,
+        profileId: String = store.getActiveProfileId(),
+    ) {
+        if (profileId == "default") return
+        runCatching {
+            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=catalogs_json")
+            val arr = AppJson.decodeFromString<JsonArray>(body)
+            val existingCatalogs = arr.firstOrNull()?.jsonObject?.get("catalogs_json")?.let { it as? JsonObject }
+            val mergedCatalogs = buildJsonObject {
+                existingCatalogs?.forEach { (k, v) ->
+                    if (k != "watchlist" && k != "watchlistAddedAt" && k != "watchlistTombstones") put(k, v)
+                }
+                put("watchlist", AppJson.encodeToJsonElement(watchlist.take(250)))
+                put(
+                    "watchlistAddedAt",
+                    buildJsonObject {
+                        pruneTimestampMap(addedAt, 250).forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                    },
+                )
+                put(
+                    "watchlistTombstones",
+                    buildJsonObject {
+                        pruneTimestampMap(tombstones, 200).forEach { (k, v) -> put(k, JsonPrimitive(v)) }
                     },
                 )
             }

@@ -97,10 +97,14 @@ fun ProfilesScreen(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    if (state.workerConfigured) "Worker: ${state.byok.customWorkerUrl}" else "Scan the QR code with your phone to link Worker URL, sign-in & API keys.",
-                    color = CitadelColors.TextSecondary,
+                    when {
+                        state.cloudSessionExpired -> "Cloud Sync paused — session expired. Tap Link TV (QR) to reconnect and sync this TV's Watchlist & Continue Watching."
+                        state.workerConfigured -> "Worker: ${state.byok.customWorkerUrl}"
+                        else -> "Scan the QR code with your phone to link Worker URL, sign-in & API keys."
+                    },
+                    color = if (state.cloudSessionExpired) Color(0xFFFDE68A) else CitadelColors.TextSecondary,
                     fontSize = 11.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(8.dp))
