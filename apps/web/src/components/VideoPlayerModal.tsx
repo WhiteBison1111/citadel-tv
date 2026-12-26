@@ -28,6 +28,7 @@ import {
 import {
   buildExternalPlayerUrl,
   episodeWatchedKeys,
+  formatPlaybackEndTime,
   getStreamLanguages,
   resolvePreferredLanguage,
   scoreStreamForPlayback,
@@ -238,6 +239,7 @@ export const VideoPlayerModal: React.FC = () => {
     titleOptimizer,
     subtitleStyle,
     setSubtitleStyle,
+    appearance,
     playerVolume,
     playerMuted,
     setPlayerAudio,
@@ -314,6 +316,7 @@ export const VideoPlayerModal: React.FC = () => {
   const [iosBypassExternalOnce, setIosBypassExternalOnce] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
   const [showVersions, setShowVersions] = useState(false);
   const [showSubtitlesDrawer, setShowSubtitlesDrawer] = useState(false);
   const [trackDrawerTab, setTrackDrawerTab] = useState<'subtitles' | 'audio' | 'style'>('subtitles');
@@ -2893,6 +2896,26 @@ export const VideoPlayerModal: React.FC = () => {
     handleClose,
   ]);
 
+  const endTimeVisible =
+    controlsVisible ||
+    isPaused ||
+    isScrubbing ||
+    hoverSec !== null ||
+    showVersions ||
+    showSubtitlesDrawer ||
+    showEpisodesDrawer ||
+    showXRay ||
+    skipPreview !== null ||
+    upNextCountdown !== null ||
+    (nativeMpvActive && !embeddedMpv);
+
+  useEffect(() => {
+    if (!activePlayback || activePlayback.isLive || duration <= 0 || !endTimeVisible) return;
+    setClockNowMs(Date.now());
+    const id = window.setInterval(() => setClockNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activePlayback, duration, endTimeVisible]);
+
   if (!activePlayback) return null;
 
   const handleSelectVersion = async (
@@ -3716,6 +3739,18 @@ export const VideoPlayerModal: React.FC = () => {
             <p className="mt-1 font-mono text-xs text-zinc-400">
               {formatTime(currentTime)} / {duration > 0 ? formatTime(duration) : '--:--'}
               {isPaused ? ' · Paused' : ' · Playing'}
+              {!activePlayback.isLive &&
+                duration > 0 &&
+                (() => {
+                  const mpvEndsAt = formatPlaybackEndTime(
+                    currentTime,
+                    duration,
+                    playbackSpeed,
+                    clockNowMs,
+                    appearance.clockFormat === '24h' ? '24h' : '12h',
+                  );
+                  return mpvEndsAt ? ` · Ends at ${mpvEndsAt}` : '';
+                })()}
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               {supportsXRay && (
@@ -5107,6 +5142,16 @@ export const VideoPlayerModal: React.FC = () => {
             skipPreview && scrubSec === null && hoverSec === null
               ? `${skipPreview.delta > 0 ? '+' : ''}${skipPreview.delta}s`
               : undefined;
+          const endsAtLabel =
+            duration > 0
+              ? formatPlaybackEndTime(
+                  displaySec,
+                  duration,
+                  playbackSpeed,
+                  clockNowMs,
+                  appearance.clockFormat === '24h' ? '24h' : '12h',
+                )
+              : null;
 
           const getSecFromPointer = (clientX: number): number => {
             const el = trackRef.current;
@@ -5279,8 +5324,15 @@ export const VideoPlayerModal: React.FC = () => {
                   style={{ left: `${progressPct}%` }}
                 />
               </div>
-              <span className="w-11 text-right font-mono text-[11px] text-zinc-400">
+              <span className="shrink-0 whitespace-nowrap text-right font-mono text-[11px] text-zinc-400">
                 {formatTime(duration)}
+                {endsAtLabel && (
+                  <span className="ml-1.5 font-sans text-[11px] font-medium text-zinc-300">
+                    · <span className="hidden sm:inline">Ends at </span>
+                    <span className="sm:hidden">Ends </span>
+                    {endsAtLabel}
+                  </span>
+                )}
               </span>
             </div>
           );

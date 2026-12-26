@@ -20,3 +20,4 @@ export * from './keyVault.js';
 export * from './devicePairing.js';
 export * from './qrAuthCrypto.js';
 export * from './watchHistorySync.js';
+export * from './playbackTime.js';

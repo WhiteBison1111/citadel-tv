@@ -144,6 +144,9 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -342,6 +345,7 @@ fun CitadelPlayerScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
+    var clockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var liveLowLatency by remember(request.url) { mutableStateOf(false) }
     var liveWindowDurationMs by remember(currentUrl) { mutableLongStateOf(0L) }
     var liveBehindSec by remember(currentUrl) { mutableLongStateOf(0L) }
@@ -973,6 +977,7 @@ fun CitadelPlayerScreen(
             delay(500L)
             posMs = player.currentPosition.coerceAtLeast(0L)
             durMs = player.duration.coerceAtLeast(0L)
+            clockNowMs = System.currentTimeMillis()
             if (currentRequest.isLive) {
                 val tl = player.currentTimeline
                 if (!tl.isEmpty && player.currentMediaItemIndex in 0 until tl.windowCount) {
@@ -1543,10 +1548,19 @@ fun CitadelPlayerScreen(
         ) {
             val prog = (posMs.toFloat() / quickSeekMaxMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
             val deltaLabel = if (quickSeekDeltaSec >= 0) "+${quickSeekDeltaSec}s" else "${quickSeekDeltaSec}s"
+            val quickEndsAt = if (!request.isLive && durMs > 0L) {
+                formatEndsAt(
+                    posMs,
+                    durMs,
+                    speeds.getOrElse(speedIdx) { 1.0f },
+                    clockNowMs,
+                    appearance.clock24h,
+                )
+            } else null
             val hudLabel = if (request.isLive) {
                 if (liveBehindSec <= 2L) "LIVE EDGE  ·  $deltaLabel" else "-${liveBehindSec}s behind live  ·  $deltaLabel"
             } else {
-                "${formatMs(posMs)}  ·  $deltaLabel"
+                "${formatMs(posMs)}  ·  $deltaLabel${quickEndsAt?.let { "  ·  Ends at $it" }.orEmpty()}"
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1800,7 +1814,18 @@ fun CitadelPlayerScreen(
                                 modifier = Modifier.weight(1f).height(if (isScrubFocused) 6.dp else 4.dp).clip(CircleShape),
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text(formatMs(durMs), color = CitadelColors.TextSecondary, fontSize = 11.sp)
+                            val vodEndsAt = formatEndsAt(
+                                displayPos,
+                                durMs,
+                                speeds.getOrElse(speedIdx) { 1.0f },
+                                clockNowMs,
+                                appearance.clock24h,
+                            )
+                            Text(
+                                if (vodEndsAt != null) "${formatMs(durMs)}  ·  Ends at $vodEndsAt" else formatMs(durMs),
+                                color = CitadelColors.TextSecondary,
+                                fontSize = 11.sp,
+                            )
                         }
                         Spacer(Modifier.height(8.dp))
                     }
@@ -2329,4 +2354,19 @@ private fun formatMs(ms: Long): String {
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
     return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+private fun formatEndsAt(
+    positionMs: Long,
+    durationMs: Long,
+    speed: Float,
+    nowMs: Long,
+    clock24h: Boolean,
+): String? {
+    if (durationMs <= 0L || positionMs < 0L) return null
+    val safeSpeed = if (speed.isFinite() && speed > 0f) speed.coerceIn(0.25f, 4.0f) else 1.0f
+    val remainingMs = (((durationMs - positionMs).coerceAtLeast(0L)) / safeSpeed).toLong()
+    val endMs = nowMs + remainingMs
+    val pattern = if (clock24h) "HH:mm" else "h:mm a"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(endMs))
 }

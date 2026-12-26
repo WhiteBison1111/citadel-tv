@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +70,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.normandytv.app.data.MediaItem
 import com.normandytv.app.data.MediaShelf
@@ -173,8 +176,15 @@ fun HomeScreen(
     }
     val scope = rememberCoroutineScope()
     val restoreRequester = remember { FocusRequester() }
-    LaunchedEffect(restoreFocusKey) {
-        if (restoreFocusKey != null) {
+    LaunchedEffect(restoreFocusKey, state.cwMenuEntry, state.showTastePicker) {
+        if (restoreFocusKey != null && state.cwMenuEntry == null && !state.showTastePicker) {
+            repeat(6) {
+                withFrameNanos { }
+                if (runCatching { restoreRequester.requestFocus() }.isSuccess) {
+                    onFocusRestored()
+                    return@LaunchedEffect
+                }
+            }
             delay(60L)
             runCatching { restoreRequester.requestFocus() }
             onFocusRestored()
@@ -771,81 +781,94 @@ fun HomeScreen(
             }
         }
 
-        // Action modal for Continue Watching (focus-trapped for TV remote)
+        // Action modal for Continue Watching (true modal Dialog traps D-pad focus cleanly for TV remote)
         state.cwMenuEntry?.let { entry ->
-            val cwResumeFocus = remember { FocusRequester() }
-            LaunchedEffect(entry.mediaId, entry.season, entry.episode) {
-                delay(50L)
-                runCatching { cwResumeFocus.requestFocus() }
-            }
-            val posMin = entry.positionSec / 60
-            val posRem = entry.positionSec % 60
-            val cwSubtitle = if (entry.season != null && entry.episode != null) {
-                "S${"%02d".format(entry.season)}E${"%02d".format(entry.episode)}${entry.episodeTitle?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}"
-            } else {
-                val typeLabel = if (entry.mediaType.equals("series", true) || entry.mediaType.equals("tv", true)) "TV Series" else "Movie"
-                if (entry.positionSec > 0) "$typeLabel · Resume at %d:%02d".format(posMin, posRem) else typeLabel
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xCC000000)),
+            Dialog(
+                onDismissRequest = onDismissCwMenu,
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = true,
+                ),
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                val cwResumeFocus = remember(entry.mediaId, entry.season, entry.episode) { FocusRequester() }
+                LaunchedEffect(entry.mediaId, entry.season, entry.episode) {
+                    repeat(8) {
+                        withFrameNanos { }
+                        if (runCatching { cwResumeFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+                    }
+                    delay(50L)
+                    runCatching { cwResumeFocus.requestFocus() }
+                }
+                val posMin = entry.positionSec / 60
+                val posRem = entry.positionSec % 60
+                val cwSubtitle = if (entry.season != null && entry.episode != null) {
+                    "S${"%02d".format(entry.season)}E${"%02d".format(entry.episode)}${entry.episodeTitle?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}"
+                } else {
+                    val typeLabel = if (entry.mediaType.equals("series", true) || entry.mediaType.equals("tv", true)) "TV Series" else "Movie"
+                    if (entry.positionSec > 0) "$typeLabel · Resume at %d:%02d".format(posMin, posRem) else typeLabel
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .width(400.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF121218))
-                        .border(1.dp, CitadelColors.Border, RoundedCornerShape(22.dp))
-                        .focusGroup()
-                        .padding(22.dp),
+                        .fillMaxSize()
+                        .background(Color(0xB8000000)),
                 ) {
-                    Text(entry.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(cwSubtitle, color = CitadelColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(2.dp))
-                    TvPillButton(
-                        label = "Resume Playback",
-                        icon = Icons.Rounded.PlayArrow,
-                        selected = true,
-                        accentColor = accentColor,
-                        modifier = Modifier.fillMaxWidth().focusRequester(cwResumeFocus),
-                        onClick = {
-                            onDismissCwMenu()
-                            onPlayHistory(entry)
-                        },
-                    )
-                    TvPillButton(
-                        label = "Show / Movie Info",
-                        icon = Icons.Rounded.Info,
-                        accentColor = accentColor,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            onDismissCwMenu()
-                            onOpenDetail(MediaItem(id = entry.mediaId, type = entry.mediaType, name = entry.title, poster = entry.poster, background = entry.backdrop))
-                        },
-                    )
-                    TvPillButton(
-                        label = "Remove from Watch History",
-                        icon = Icons.Rounded.Delete,
-                        accentColor = CitadelColors.Rose,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { onRemoveCw(entry) },
-                    )
-                    TvPillButton(
-                        label = "Clear All Continue Watching",
-                        icon = Icons.Rounded.Delete,
-                        accentColor = CitadelColors.Rose,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onClearAllCw,
-                    )
-                    TvPillButton(
-                        label = "Cancel",
-                        accentColor = accentColor,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onDismissCwMenu,
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .width(400.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0xFF121218))
+                            .border(1.dp, CitadelColors.Border, RoundedCornerShape(22.dp))
+                            .focusGroup()
+                            .padding(22.dp),
+                    ) {
+                        Text(entry.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(cwSubtitle, color = CitadelColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(2.dp))
+                        TvPillButton(
+                            label = "Resume Playback",
+                            icon = Icons.Rounded.PlayArrow,
+                            selected = true,
+                            accentColor = accentColor,
+                            modifier = Modifier.fillMaxWidth().focusRequester(cwResumeFocus),
+                            onClick = {
+                                onDismissCwMenu()
+                                onPlayHistory(entry)
+                            },
+                        )
+                        TvPillButton(
+                            label = "Show / Movie Info",
+                            icon = Icons.Rounded.Info,
+                            accentColor = accentColor,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                onDismissCwMenu()
+                                onOpenDetail(MediaItem(id = entry.mediaId, type = entry.mediaType, name = entry.title, poster = entry.poster, background = entry.backdrop))
+                            },
+                        )
+                        TvPillButton(
+                            label = "Remove from Watch History",
+                            icon = Icons.Rounded.Delete,
+                            accentColor = CitadelColors.Rose,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onRemoveCw(entry) },
+                        )
+                        TvPillButton(
+                            label = "Clear All Continue Watching",
+                            icon = Icons.Rounded.Delete,
+                            accentColor = CitadelColors.Rose,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onClearAllCw,
+                        )
+                        TvPillButton(
+                            label = "Cancel",
+                            accentColor = accentColor,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onDismissCwMenu,
+                        )
+                    }
                 }
             }
         }

@@ -288,6 +288,7 @@ class MainActivity : ComponentActivity() {
                                             state = state,
                                             accentColor = accent,
                                             onOpenDetail = { vm.openTitleDetail(it) },
+                                            onChangeCardScale = { scale -> vm.updateAppearance { it.copy(cardScale = scale) } },
                                         )
                                         AppTab.LIVE_TV -> LiveTvScreen(
                                             state = state,

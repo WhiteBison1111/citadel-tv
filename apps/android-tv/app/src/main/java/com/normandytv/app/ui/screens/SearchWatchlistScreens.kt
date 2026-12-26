@@ -191,25 +191,87 @@ fun WatchlistScreen(
     state: AppUiState,
     accentColor: Color,
     onOpenDetail: (MediaItem) -> Unit,
+    onChangeCardScale: (String) -> Unit = {},
 ) {
+    var filter by remember { mutableStateOf("all") }
+    val movies = remember(state.watchlist) { state.watchlist.filter { !it.isSeries } }
+    val series = remember(state.watchlist) { state.watchlist.filter { it.isSeries } }
+    val filtered = remember(state.watchlist, movies, series, filter) {
+        when (filter) {
+            "movie" -> movies
+            "series" -> series
+            else -> state.watchlist
+        }
+    }
+    val posterWidth = remember(state.appearance.cardScale) {
+        when (state.appearance.cardScale) {
+            "xs" -> 112.dp
+            "sm" -> 126.dp
+            "lg" -> 164.dp
+            "xl" -> 186.dp
+            else -> 142.dp
+        }
+    }
+    val scaleOptions = remember {
+        listOf("xs" to "XS", "sm" to "S", "md" to "M", "lg" to "L", "xl" to "XL")
+    }
+    val badgeText = if (filter == "all") {
+        "${state.watchlist.size} saved"
+    } else {
+        "${filtered.size} of ${state.watchlist.size} saved"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(start = 24.dp, end = 28.dp, top = 24.dp),
     ) {
-        TvSectionHeader("Watchlist", badge = "${state.watchlist.size} saved")
-        Spacer(Modifier.height(8.dp))
-        if (state.watchlist.isEmpty()) {
-            Text("Your watchlist is empty. Open any movie or series and tap Watchlist.", color = CitadelColors.TextSecondary, fontSize = 13.sp)
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(142.dp),
+        TvSectionHeader("Watchlist", badge = badgeText)
+        Spacer(Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusGroup(),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvPillButton("All (${state.watchlist.size})", accentColor, selected = filter == "all", compact = true) { filter = "all" }
+                TvPillButton("Movies (${movies.size})", accentColor, selected = filter == "movie", compact = true) { filter = "movie" }
+                TvPillButton("TV Series (${series.size})", accentColor, selected = filter == "series", compact = true) { filter = "series" }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Size", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                scaleOptions.forEach { (key, label) ->
+                    TvPillButton(label, accentColor, selected = state.appearance.cardScale == key, compact = true) {
+                        onChangeCardScale(key)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        when {
+            state.watchlist.isEmpty() -> Text(
+                "Your watchlist is empty. Open any movie or series and tap Watchlist.",
+                color = CitadelColors.TextSecondary,
+                fontSize = 13.sp,
+            )
+            filtered.isEmpty() -> Text(
+                if (filter == "movie") "No movies in your watchlist yet." else "No TV series in your watchlist yet.",
+                color = CitadelColors.TextSecondary,
+                fontSize = 13.sp,
+            )
+            else -> LazyVerticalGrid(
+                columns = GridCells.Adaptive(posterWidth),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
             ) {
-                items(state.watchlist, key = { it.id }) { item ->
-                    TvPosterCard(item, 142.dp, accentColor) { onOpenDetail(item) }
+                items(filtered, key = { "${it.type}:${it.id}" }) { item ->
+                    TvPosterCard(item, posterWidth, accentColor) { onOpenDetail(item) }
                 }
             }
         }
