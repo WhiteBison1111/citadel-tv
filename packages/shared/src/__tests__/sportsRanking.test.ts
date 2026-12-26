@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_APPROVED_SPORTS_STREAMS,
+  SPORT_CATEGORIES,
+  SPORT_LEAGUES,
   detectStreamHeight,
   getSportsStreamQualityScore,
   isBelow720pStream,
   isHlsSlateUrl,
   isSportsPlaceholderOrNonStream,
+  matchStreamsForGame,
   rankAndTrimSportsStreams,
+  type M3UChannel,
   type MatchedSportStream,
+  type SportMatch,
   type StreamProbeResult,
 } from '../index.js';
 
@@ -209,5 +214,59 @@ describe('sportsMatcher ranking, 720p minimum & top-25 trim', () => {
         nowMs,
       }),
     ).toBe(false);
+  });
+
+  it('includes RedZone category and prioritizes RedZone channels over NFL Network', () => {
+    expect(SPORT_CATEGORIES.some((c) => c.key === 'redzone')).toBe(true);
+    expect(SPORT_LEAGUES.redzone.map((l) => l.slug)).toEqual(['nfl-redzone', 'nfl-network']);
+
+    const rzMatch: SportMatch = {
+      id: 'nfl-redzone',
+      sport: 'redzone',
+      leagueId: 'nfl-redzone',
+      leagueName: 'NFL RedZone',
+      status: 'live',
+      statusText: 'NFL RedZone · Whip-Around',
+      startTime: '2026-12-27T18:00:00Z',
+      home: { id: 'nfl-redzone', name: 'NFL RedZone', shortName: 'RedZone', abbreviation: 'RZ' },
+      away: { id: 'nfl-whiparound', name: 'Every Touchdown Live', shortName: 'Whip-Around', abbreviation: 'NFL' },
+    };
+    const channels: M3UChannel[] = [
+      {
+        id: 'nfln',
+        sourceId: 'src',
+        priority: 'fallback',
+        name: 'NFL Network HD',
+        cleanName: 'NFL Network HD',
+        url: 'https://example.com/nfln.m3u8',
+        badges: { resolution: '1080p' },
+        isHealthy: true,
+      },
+      {
+        id: 'rz',
+        sourceId: 'src',
+        priority: 'fallback',
+        name: 'NFL RedZone HD',
+        cleanName: 'NFL RedZone HD',
+        url: 'https://example.com/rz.m3u8',
+        badges: { resolution: '1080p' },
+        isHealthy: true,
+      },
+      {
+        id: 'soccer',
+        sourceId: 'src',
+        priority: 'fallback',
+        name: 'Sky Sports Premier League',
+        cleanName: 'Sky Sports Premier League',
+        url: 'https://example.com/epl.m3u8',
+        badges: { resolution: '1080p' },
+        isHealthy: true,
+      },
+    ];
+    const matched = matchStreamsForGame(rzMatch, [], channels);
+    expect(matched.map((s) => s.url)).toEqual([
+      'https://example.com/rz.m3u8',
+      'https://example.com/nfln.m3u8',
+    ]);
   });
 });

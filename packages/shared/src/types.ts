@@ -426,6 +426,7 @@ export interface CatalogPrefEntry {
 
 export type SportKey =
   | 'football'
+  | 'redzone'
   | 'basketball'
   | 'baseball'
   | 'hockey'

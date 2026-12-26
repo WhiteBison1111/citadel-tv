@@ -939,6 +939,10 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         val sportsCatRe = Regex("sport|live|tv|ppv|nfl|nba|mlb|nhl|ufc|mma|soccer|football|f1|racing|espn|dazn|sky|fox|bein|daddy|usa|stream|channel|event|box|golf|tennis|cricket", RegexOption.IGNORE_CASE)
         val leagueLower = event.leagueLabel.lowercase()
         val sportLower = event.sport.lowercase()
+        val isRedZone = sportLower == "redzone" || event.id == "nfl-redzone" || event.id == "nfl-network"
+        val wantsNetworkPrimary = event.id == "nfl-network" || event.leagueId == "nfl-network"
+        val redZoneRe = Regex("\\bred\\s*zone\\b|\\bredzone\\b|\\bnfl\\s*konferenz\\b|\\bscott\\s*hanson\\b", RegexOption.IGNORE_CASE)
+        val nflNetRe = Regex("\\bnfl\\s*network\\b|\\bsky\\s*sports\\s*nfl\\b|\\bnfl\\s*tv\\b", RegexOption.IGNORE_CASE)
 
         data class CatRef(val type: String, val id: String, val score: Int)
         val cats = catalogArr.mapNotNull { el ->
@@ -957,20 +961,32 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             }
             if (requiresSearch) return@mapNotNull null
             var sc = 0
-            if (Regex("\\blive\\b|\\btoday\\b").containsMatchIn(label)) sc += 3
-            when (sportLower) {
-                "football" -> {
-                    if (Regex("american[\\s._-]*football|\\bnfl\\b|\\bcfl\\b|\\bncaa\\b").containsMatchIn(label)) sc += 10
-                    else if (Regex("\\bfootball\\b").containsMatchIn(label) && !label.contains("american")) sc -= 5
+            if (isRedZone) {
+                if (Regex("red\\s*zone|redzone|\\bnfl\\b|american[\\s._-]*football").containsMatchIn(label)) sc += 14
+                if (Regex("networks?|channels?|dlhd|clown|\\btv\\b").containsMatchIn(label)) sc += 10
+                if (Regex("\\blive\\b|\\btoday\\b|\\ball\\b|schedule").containsMatchIn(label)) sc += 6
+                if ((Regex("soccer|cricket|tennis|golf|rugby|baseball|hockey|basketball|f1|motor").containsMatchIn(label) ||
+                        (Regex("\\bfootball\\b").containsMatchIn(label) && !label.contains("american"))) &&
+                    !Regex("\\ball\\b|live|networks?|channels?").containsMatchIn(label)
+                ) {
+                    sc -= 6
                 }
-                "soccer" -> {
-                    if (Regex("\\bsoccer\\b|\\bfootball\\b").containsMatchIn(label) && !label.contains("american")) sc += 10
+            } else {
+                if (Regex("\\blive\\b|\\btoday\\b").containsMatchIn(label)) sc += 3
+                when (sportLower) {
+                    "football" -> {
+                        if (Regex("american[\\s._-]*football|\\bnfl\\b|\\bcfl\\b|\\bncaa\\b").containsMatchIn(label)) sc += 10
+                        else if (Regex("\\bfootball\\b").containsMatchIn(label) && !label.contains("american")) sc -= 5
+                    }
+                    "soccer" -> {
+                        if (Regex("\\bsoccer\\b|\\bfootball\\b").containsMatchIn(label) && !label.contains("american")) sc += 10
+                    }
+                    else -> if (label.contains(sportLower)) sc += 10
                 }
-                else -> if (label.contains(sportLower)) sc += 10
+                if (leagueLower.isNotBlank() && label.contains(leagueLower)) sc += 8
             }
-            if (leagueLower.isNotBlank() && label.contains(leagueLower)) sc += 8
             CatRef(type, id, sc)
-        }.sortedByDescending { it.score }.take(5)
+        }.sortedByDescending { it.score }.take(if (isRedZone) 7 else 5)
         if (cats.isEmpty()) return emptyList()
 
         val base = addonBaseUrl(addon.manifestUrl)
@@ -995,6 +1011,18 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                         val genres = m["genres"].arrOrNull()?.mapNotNull { it.str() }?.joinToString(" ").orEmpty()
                         val rawText = "$mName $desc $genres"
                         if (replayRe.containsMatchIn(rawText)) return@mapNotNull null
+                        if (isRedZone) {
+                            val hitRz = redZoneRe.containsMatchIn(rawText)
+                            val hitNfl = nflNetRe.containsMatchIn(rawText)
+                            if (!hitRz && !hitNfl) return@mapNotNull null
+                            if (matchupRe.containsMatchIn(mName) && !hitRz) return@mapNotNull null
+                            val sc = if (hitRz) {
+                                if (wantsNetworkPrimary) 130 else 220
+                            } else {
+                                if (wantsNetworkPrimary) 220 else 135
+                            }
+                            return@mapNotNull MatchedMeta(mId, mType, mName, sc, hitRz)
+                        }
                         val norm = rawText.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
                         val hitHome = homeTokens.any { hasWholeSportsToken(norm, it) }
                         val hitAway = awayTokens.any { hasWholeSportsToken(norm, it) }
@@ -1004,7 +1032,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                     } ?: emptyList()
                 }
             }.awaitAll().flatten()
-        }.distinctBy { it.id }.sortedByDescending { it.score }.take(5)
+        }.distinctBy { it.id }.sortedByDescending { it.score }.take(if (isRedZone) 8 else 5)
         if (discovered.isEmpty()) return emptyList()
 
         val drmRe = Regex("(clear\\s*key|clearkey|widevine|playready|fairplay|nebula\\s*player|plays?\\s+only\\s+in\\s+(?:the\\s+)?nebula|(?:^|[\\s(\\[·|])dash(?:$|[\\s)\\]·|])|\\.mpd(?:[?#]|$))", RegexOption.IGNORE_CASE)
@@ -1055,6 +1083,12 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                             Regex("\\b(?:720[pi]?|hd|1280\\s*[x\u00d7]\\s*720)\\b", RegexOption.IGNORE_CASE).containsMatchIn(combinedLabel) -> "720p"
                             else -> null
                         }
+                        if (isRedZone) {
+                            val streamCheck = "$sName $sTitle $sDesc ${meta.name}"
+                            if (!redZoneRe.containsMatchIn(streamCheck) && !nflNetRe.containsMatchIn(streamCheck)) {
+                                return@forEachIndexed
+                            }
+                        }
                         out.add(
                             ResolvedStream(
                                 id = "direct-${addon.id}-${meta.id}-$idx",
@@ -1062,7 +1096,11 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                                 addonName = addonDisplayName,
                                 rawTitle = combinedLabel,
                                 cleanTitle = combinedLabel,
-                                subtitle = if (meta.hitBoth) "${event.home.shortName.ifBlank { event.home.name }} vs ${event.away.shortName.ifBlank { event.away.name }}" else meta.name,
+                                subtitle = if (isRedZone) {
+                                    if (redZoneRe.containsMatchIn("$combinedLabel ${meta.name}")) "NFL RedZone" else "NFL Network"
+                                } else if (meta.hitBoth) {
+                                    "${event.home.shortName.ifBlank { event.home.name }} vs ${event.away.shortName.ifBlank { event.away.name }}"
+                                } else meta.name,
                                 url = url,
                                 badges = StreamBadges(resolution = resBadge),
                                 webCompatible = url.contains(".m3u8", true) || url.contains(".mp4", true) || url.contains("hls", true),

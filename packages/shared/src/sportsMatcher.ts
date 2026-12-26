@@ -142,6 +142,7 @@ const BROADCAST_KEYWORDS: Record<string, string[]> = {
   soccer: ['futbol', 'football', 'soccer', 'calcio', 'bein', 'dazn', 'premier league', 'uefa', 'champions league', 'la liga', 'serie a', 'bundesliga', 'mls', 'gol tv', 'fox soccer'],
   basketball: ['nba', 'wnba', 'basketball', 'nba tv'],
   football: ['nfl', 'redzone', 'red zone', 'nfl network'],
+  redzone: ['redzone', 'red zone', 'nfl redzone', 'nfl network', 'sky sports nfl', 'nfl konferenz'],
   baseball: ['mlb', 'mlb network', 'baseball', 'yes network'],
   hockey: ['nhl', 'nhl network', 'hockey'],
   mma: ['ufc', 'mma', 'fight network', 'bellator', 'pfl', 'boxing'],
@@ -152,6 +153,8 @@ const BROADCAST_KEYWORDS: Record<string, string[]> = {
 
 const LEAGUE_BROADCAST_KEYWORDS: Record<string, string[]> = {
   nfl: ['nfl', 'redzone', 'red zone', 'nfl network', 'cbs', 'fox', 'nbc', 'espn'],
+  'nfl-redzone': ['redzone', 'red zone', 'nfl redzone', 'nfl konferenz', 'nfl network', 'sky sports nfl'],
+  'nfl-network': ['nfl network', 'sky sports nfl', 'nfl tv', 'redzone', 'red zone'],
   cfl: ['cfl', 'tsn'],
   'college-football': ['ncaa', 'college football', 'sec network', 'big ten', 'acc network', 'espn', 'cbs', 'fox'],
   nba: ['nba', 'nba tv', 'tnt', 'espn', 'abc'],
@@ -162,6 +165,39 @@ const LEAGUE_BROADCAST_KEYWORDS: Record<string, string[]> = {
 
 const WRONG_SPORT_TERMS: Record<string, string[]> = {
   football: [
+    'golf',
+    'cornhole',
+    'cricket',
+    'soccer',
+    'futbol',
+    'calcio',
+    'tennis',
+    'hockey',
+    'baseball',
+    'boxing',
+    'ufc',
+    'mma',
+    'racing',
+    'formula 1',
+    'f1',
+    'nascar',
+    'motogp',
+    'motorsport',
+    'poker',
+    'billiards',
+    'snooker',
+    'darts',
+    'rugby',
+    'volleyball',
+    'bowling',
+    'equestrian',
+    'cycling',
+    'surfing',
+    'pickleball',
+    'lacrosse',
+    'golazo',
+  ],
+  redzone: [
     'golf',
     'cornhole',
     'cricket',
@@ -276,11 +312,18 @@ function isWebCompatibleUrl(url: string): boolean {
 const NON_SPORTS_NETWORK_NOISE =
   /\b(news|weather|business|movies?|cinema|music|kids|shopping|comedy|drama|nature|history|travel|food|lifestyle|reality|religion|spanish\s+novelas|radio|classic\s+tv|game\s+show)\b/i;
 
+const REDZONE_RE = /\bred\s*zone\b|\bredzone\b|\bnfl\s*konferenz\b|\bscott\s*hanson\b/i;
+const NFL_NET_RE = /\bnfl\s*network\b|\bsky\s*sports\s*nfl\b|\bnfl\s*tv\b/i;
+
 export function matchStreamsForGame(
   match: SportMatch,
   addonStreams: MatchedSportStream[],
   channels: M3UChannel[],
 ): MatchedSportStream[] {
+  const isRedZone =
+    match.sport === 'redzone' || match.id === 'nfl-redzone' || match.id === 'nfl-network';
+  const wantsNetworkPrimary =
+    match.id === 'nfl-network' || match.leagueId === 'nfl-network';
   const homeTerms = expandTeamTokens(match.home.name, match.home.shortName, match.home.abbreviation);
   const awayTerms = expandTeamTokens(match.away.name, match.away.shortName, match.away.abbreviation);
   const leagueNorm = normalizeText(match.leagueName);
@@ -303,6 +346,40 @@ export function matchStreamsForGame(
     if (!nameText) continue;
 
     let score = 0;
+
+    if (isRedZone) {
+      const hitRz = REDZONE_RE.test(nameText);
+      const hitNflNet = NFL_NET_RE.test(nameText);
+      if (!hitRz && !hitNflNet) continue;
+      if (/\b(?:vs\.?|versus|at|v\.?)\b|@/i.test(channel.name) && !hitRz) continue;
+      if (hitRz) score += wantsNetworkPrimary ? 90 : 180;
+      else if (hitNflNet) score += wantsNetworkPrimary ? 180 : 90;
+
+      const tierBonus = channel.priority === 'byo' ? 50 : 0;
+      const resolutionBonus =
+        channel.badges.resolution === '4K'
+          ? 12
+          : channel.badges.resolution === '1080p'
+            ? 8
+            : channel.badges.resolution === 'HD'
+              ? 4
+              : 0;
+      m3uMatches.push({
+        id: `m3u-${channel.id}`,
+        sourceKind: channel.priority === 'byo' ? 'byo-m3u' : 'fallback-fta',
+        sourceName: channel.priority === 'byo' ? 'Your M3U Playlist' : 'Public FTA Fallback',
+        channelName: channel.name,
+        cleanTitle: channel.cleanName,
+        subtitle: hitRz ? 'NFL RedZone' : 'NFL Network',
+        logo: channel.logo,
+        url: channel.url,
+        badges: channel.badges,
+        score: score + tierBonus + resolutionBonus,
+        isHealthy: channel.isHealthy,
+        webCompatible: isWebCompatibleUrl(channel.url),
+      });
+      continue;
+    }
 
     const hitsHome = homeTerms.some((t) => hasWholeTerm(nameText, t));
     const hitsAway = awayTerms.some((t) => hasWholeTerm(nameText, t));

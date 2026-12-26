@@ -1004,10 +1004,29 @@ async function fetchMatchedSportStreamsDirect(
     .map((t) => t.toLowerCase())
     .filter((t) => t.length >= 3);
   const leagueLower = match.leagueName.toLowerCase();
+  const isRedZone =
+    match.sport === 'redzone' || match.id === 'nfl-redzone' || match.id === 'nfl-network';
+  const wantsNetworkPrimary =
+    match.id === 'nfl-network' || match.leagueId === 'nfl-network';
+  const REDZONE_RE = /\bred\s*zone\b|\bredzone\b|\bnfl\s*konferenz\b|\bscott\s*hanson\b/i;
+  const NFL_NET_RE = /\bnfl\s*network\b|\bsky\s*sports\s*nfl\b|\bnfl\s*tv\b/i;
 
   const catPriority = (cat: StremioCatalogRef): number => {
     const label = `${cat.id} ${cat.name ?? ''}`.toLowerCase();
     let score = 0;
+    if (isRedZone) {
+      if (/red\s*zone|redzone|\bnfl\b|american[\s._-]*football/.test(label)) score += 14;
+      if (/networks?|channels?|dlhd|clown|\btv\b/.test(label)) score += 10;
+      if (/\blive\b|\btoday\b|\ball\b|schedule/.test(label)) score += 6;
+      if (
+        (/soccer|cricket|tennis|golf|rugby|baseball|hockey|basketball|f1|motor/.test(label) ||
+          (/\bfootball\b/.test(label) && !/american/.test(label))) &&
+        !/\ball\b|live|networks?|channels?/.test(label)
+      ) {
+        score -= 6;
+      }
+      return score;
+    }
     if (/\blive\b|\btoday\b/.test(label)) score += 3;
     if (match.sport === 'football') {
       if (/american[\s._-]*football|\bnfl\b|\bcfl\b|\bncaa\b/.test(label)) score += 10;
@@ -1039,7 +1058,7 @@ async function fetchMatchedSportStreamsDirect(
       const catalogs = (manifest.catalogs ?? [])
         .filter((cat) => isUsableDirectSportsCatalog(addon, cat) && !DIRECT_REPLAY_RE.test(`${cat.id} ${cat.name ?? ''}`))
         .sort((a, b) => catPriority(b) - catPriority(a))
-        .slice(0, 5);
+        .slice(0, isRedZone ? 7 : 5);
       if (catalogs.length === 0) return;
 
       const discovered: Array<{ meta: StremioMetaPreview; fallbackType: string; score: number; hitBoth: boolean }> = [];
@@ -1059,10 +1078,25 @@ async function fetchMatchedSportStreamsDirect(
             if (DIRECT_REPLAY_RE.test(rawText) || /\bnflvideo\b|\bcondensed\s+game\b/i.test(rawText)) {
               continue;
             }
+            const looksLikeSpecificMatchup = /\b(?:vs\.?|versus|at|v\.?)\b|@/i.test(meta.name);
+            if (isRedZone) {
+              const hitRz = REDZONE_RE.test(rawText);
+              const hitNfl = NFL_NET_RE.test(rawText);
+              if (!hitRz && !hitNfl) continue;
+              if (looksLikeSpecificMatchup && !hitRz) continue;
+              discovered.push({
+                meta,
+                fallbackType: cat.type,
+                score: hitRz
+                  ? wantsNetworkPrimary ? 130 : 220
+                  : wantsNetworkPrimary ? 220 : 135,
+                hitBoth: hitRz,
+              });
+              continue;
+            }
             const norm = rawText.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
             const hitHome = homeTokens.some((t) => hasWholeTokenSimple(norm, t));
             const hitAway = awayTokens.some((t) => hasWholeTokenSimple(norm, t));
-            const looksLikeSpecificMatchup = /\b(?:vs\.?|versus|at|v\.?)\b|@/i.test(meta.name);
             if (looksLikeSpecificMatchup && !(hitHome && hitAway)) continue;
             if (!hitHome && !hitAway) continue;
             discovered.push({
@@ -1078,7 +1112,7 @@ async function fetchMatchedSportStreamsDirect(
       discovered.sort((a, b) => b.score - a.score);
       let matchesFound = 0;
       await Promise.allSettled(
-        discovered.slice(0, 5).map(async ({ meta, fallbackType, score, hitBoth }) => {
+        discovered.slice(0, isRedZone ? 8 : 5).map(async ({ meta, fallbackType, score, hitBoth }) => {
           const url = buildDirectAddonUrl(addon.manifestUrl, 'stream', meta.type || fallbackType || 'tv', meta.id);
           const res = await fetch(url, {
             headers: { Accept: 'application/json' },
@@ -1112,6 +1146,15 @@ async function fetchMatchedSportStreamsDirect(
             if (isBelow720pStream(combinedLabel, opt.extractedBadges.resolution)) {
               continue;
             }
+            let redzoneBonus = 0;
+            if (isRedZone) {
+              const streamText = `${combinedLabel} ${meta.name}`;
+              const sHitRz = REDZONE_RE.test(streamText);
+              const sHitNfl = NFL_NET_RE.test(streamText);
+              if (!sHitRz && !sHitNfl) continue;
+              if (sHitRz && !wantsNetworkPrimary) redzoneBonus = 25;
+              else if (sHitNfl && wantsNetworkPrimary) redzoneBonus = 25;
+            }
             const qualText = `${opt.extractedBadges.resolution ?? ''} ${combinedLabel}`.toLowerCase();
             let qualityBonus = 0;
             if (/\b(?:4k|2160p|uhd)\b/.test(qualText)) qualityBonus = 14;
@@ -1127,13 +1170,17 @@ async function fetchMatchedSportStreamsDirect(
               sourceName: manifest?.name || addon.name,
               channelName: meta.name,
               cleanTitle: opt.cleanTitle || meta.name,
-              subtitle: hitBoth
-                ? `${match.home.shortName} vs ${match.away.shortName}`
-                : optimizeTitle(meta.name, optimizerConfig).cleanTitle || meta.name,
+              subtitle: isRedZone
+                ? REDZONE_RE.test(`${combinedLabel} ${meta.name}`)
+                  ? 'NFL RedZone'
+                  : 'NFL Network'
+                : hitBoth
+                  ? `${match.home.shortName} vs ${match.away.shortName}`
+                  : optimizeTitle(meta.name, optimizerConfig).cleanTitle || meta.name,
               logo: meta.poster,
               url: s.url,
               badges: opt.extractedBadges,
-              score: score + qualityBonus,
+              score: score + qualityBonus + redzoneBonus,
               webCompatible: /\.(m3u8|mp4)(\?|$)|hls/i.test(s.url),
             });
           }

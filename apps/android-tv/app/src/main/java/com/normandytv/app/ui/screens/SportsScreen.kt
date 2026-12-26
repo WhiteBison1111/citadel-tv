@@ -67,6 +67,7 @@ import com.normandytv.app.ui.theme.TvSectionHeader
 
 private val SPORTS_CATEGORIES = listOf(
     "football" to "Football",
+    "redzone" to "RedZone",
     "basketball" to "Basketball",
     "baseball" to "Baseball",
     "hockey" to "Hockey",

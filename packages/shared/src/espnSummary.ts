@@ -75,6 +75,20 @@ const STAT_PRIORITY_KEYS: Record<SportKey, string[]> = {
     'totalpenaltiesyards',
     'yardsperplay',
   ],
+  redzone: [
+    'totalyards',
+    'netpassingyards',
+    'rushingyards',
+    'firstdowns',
+    'thirddowneff',
+    'fourthdowneff',
+    'turnovers',
+    'possessiontime',
+    'redzoneattempts',
+    'sacksyardslost',
+    'totalpenaltiesyards',
+    'yardsperplay',
+  ],
   basketball: [
     'fieldgoalpct',
     'threepointfieldgoalpct',
@@ -192,7 +206,7 @@ const FRIENDLY_STAT_LABELS: Record<string, string> = {
 };
 
 function periodLabel(sport: SportKey, index: number): string {
-  if (sport === 'football' || sport === 'basketball') {
+  if (sport === 'football' || sport === 'redzone' || sport === 'basketball') {
     return index < 4 ? `Q${index + 1}` : index === 4 ? 'OT' : `${index - 3}OT`;
   }
   if (sport === 'hockey') {
