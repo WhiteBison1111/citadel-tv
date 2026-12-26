@@ -107,11 +107,14 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -120,12 +123,14 @@ import com.normandytv.app.data.ActorProfile
 import com.normandytv.app.data.AppearancePrefs
 import com.normandytv.app.data.MediaSegment
 import com.normandytv.app.data.PlaybackRequest
+import com.normandytv.app.data.ResilientDns
 import com.normandytv.app.data.ResolvedStream
 import com.normandytv.app.data.XRayResult
 import com.normandytv.app.ui.theme.CitadelColors
 import com.normandytv.app.ui.theme.TvFocusableCard
 import com.normandytv.app.ui.theme.TvPillButton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -133,7 +138,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
 import java.io.ByteArrayOutputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 private data class TrackChoice(
@@ -321,6 +332,8 @@ fun CitadelPlayerScreen(
     var includeExternalSubs by remember(request.url) { mutableStateOf(true) }
     var triedUrls by remember(request.url) { mutableStateOf(setOf(request.url)) }
     var connectingNote by remember(request.url) { mutableStateOf("Connecting to stream...") }
+    var liveReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
+    var reconnectJob by remember { mutableStateOf<Job?>(null) }
     var resumeOverrideMs by remember(request.url) {
         mutableLongStateOf(if (!request.isLive && request.startPositionSec > 5) request.startPositionSec * 1000L else 0L)
     }
@@ -426,12 +439,48 @@ fun CitadelPlayerScreen(
                 .setBufferDurationsMs(15_000, 60_000, 2_000, 4_000)
                 .build()
         }
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
+        val okHttpClient = OkHttpClient.Builder()
+            .dns(ResilientDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+        val httpFactory = OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent("Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(25_000)
-        val mediaSourceFactory = DefaultMediaSourceFactory(context).setDataSourceFactory(httpFactory)
+        val retryPolicy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+                if (request.isLive) 8 else super.getMinimumLoadableRetryCount(dataType)
+
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                if (request.isLive && loadErrorInfo.errorCount <= 8) {
+                    val ex = loadErrorInfo.exception
+                    if (ex is HttpDataSource.InvalidResponseCodeException &&
+                        (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410)
+                    ) {
+                        return super.getRetryDelayMsFor(loadErrorInfo)
+                    }
+                    var cause: Throwable? = ex
+                    var depth = 0
+                    while (cause != null && depth < 8) {
+                        if (cause is UnknownHostException ||
+                            cause is SocketTimeoutException ||
+                            cause is ConnectException ||
+                            cause is HttpDataSource.HttpDataSourceException
+                        ) {
+                            return (loadErrorInfo.errorCount * 1000L).coerceAtMost(5_000L)
+                        }
+                        cause = cause.cause
+                        depth++
+                    }
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(httpFactory)
+            .setLoadErrorHandlingPolicy(retryPolicy)
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
@@ -651,6 +700,8 @@ fun CitadelPlayerScreen(
     }
 
     LaunchedEffect(currentUrl, includeExternalSubs, liveLowLatency) {
+        reconnectJob?.cancel()
+        reconnectJob = null
         errorMsg = null
         isBuffering = true
         val params = player.trackSelectionParameters.buildUpon().apply {
@@ -809,6 +860,43 @@ fun CitadelPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                fun hasCause(predicate: (Throwable) -> Boolean): Boolean {
+                    var t: Throwable? = error
+                    var depth = 0
+                    while (t != null && depth < 8) {
+                        if (predicate(t)) return true
+                        t = t.cause
+                        depth++
+                    }
+                    return false
+                }
+                val isDnsFailure = hasCause { it is UnknownHostException }
+                val isBehindLive = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+                val isTransient = isBehindLive ||
+                    error.errorCode in 2000..2008 ||
+                    isDnsFailure ||
+                    hasCause { it is SocketTimeoutException || it is ConnectException }
+
+                // 0) Reconnect live stream with backoff before giving up or burning backup streams.
+                if (currentRequest.isLive && isTransient && liveReconnectAttempts < 3) {
+                    val attempt = liveReconnectAttempts + 1
+                    liveReconnectAttempts = attempt
+                    connectingNote = if (isBehindLive) {
+                        "Resyncing live edge..."
+                    } else {
+                        "Reconnecting live stream ($attempt/3)..."
+                    }
+                    errorMsg = null
+                    isBuffering = true
+                    reconnectJob?.cancel()
+                    reconnectJob = scope.launch {
+                        delay(if (isBehindLive) 400L else attempt * 1_500L)
+                        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
+                        player.playWhenReady = true
+                        player.prepare()
+                    }
+                    return
+                }
                 // 1) Retry without external subtitle merging if a broken subtitle URL poisoned the source.
                 if (includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() && posMs < 5_000L) {
                     connectingNote = "Retrying stream without external subtitles..."
@@ -817,16 +905,27 @@ fun CitadelPlayerScreen(
                     includeExternalSubs = false
                     return
                 }
-                // 2) Auto-failover to the next direct HTTP stream (up to 4 attempts total).
-                if (triedUrls.size < 4) {
-                    val nextUrl = currentRequest.streams
+                // 2) Auto-failover to the next direct HTTP stream (up to 6 attempts total).
+                // On DNS failure, prefer a backup stream on a DIFFERENT host first.
+                if (triedUrls.size < 6) {
+                    val candidates = currentRequest.streams
                         .mapNotNull { it.url?.takeIf { u -> u.startsWith("http://", true) || u.startsWith("https://", true) } }
-                        .firstOrNull { it !in triedUrls }
+                        .filter { it !in triedUrls }
+                    val curHost = runCatching { URI(currentUrl).host?.lowercase() }.getOrNull()
+                    val nextUrl = if (isDnsFailure && !curHost.isNullOrBlank()) {
+                        candidates.firstOrNull { u ->
+                            val h = runCatching { URI(u).host?.lowercase() }.getOrNull()
+                            !h.isNullOrBlank() && h != curHost
+                        } ?: candidates.firstOrNull()
+                    } else {
+                        candidates.firstOrNull()
+                    }
                     if (nextUrl != null) {
                         if (posMs > 5_000L) resumeOverrideMs = posMs
                         val nextAttempt = triedUrls.size + 1
                         triedUrls = triedUrls + nextUrl
-                        connectingNote = "Source unavailable — trying backup stream ($nextAttempt/4)..."
+                        liveReconnectAttempts = 0
+                        connectingNote = "Source unavailable — trying backup stream ($nextAttempt/6)..."
                         errorMsg = null
                         isBuffering = true
                         includeExternalSubs = true
@@ -834,15 +933,21 @@ fun CitadelPlayerScreen(
                         return
                     }
                 }
-                val detail = error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: error.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: error.errorCodeName
+                val detail = if (isDnsFailure) {
+                    "Connection lost (DNS lookup failed). Check your Wi-Fi or switch to another stream."
+                } else {
+                    error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: error.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: error.errorCodeName
+                }
                 errorMsg = detail
                 controlsVisible = true
             }
         }
         player.addListener(listener)
         onDispose {
+            reconnectJob?.cancel()
+            reconnectJob = null
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
             val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
             if (!currentRequest.isLive && !transitioningToNext && posSec > 3) {
@@ -852,6 +957,13 @@ fun CitadelPlayerScreen(
             enhancerRef = null
             player.removeListener(listener)
             player.release()
+        }
+    }
+
+    LaunchedEffect(currentUrl, isPlaying, isBuffering, errorMsg, liveReconnectAttempts) {
+        if (currentRequest.isLive && isPlaying && !isBuffering && errorMsg == null && liveReconnectAttempts > 0) {
+            delay(15_000L)
+            liveReconnectAttempts = 0
         }
     }
 

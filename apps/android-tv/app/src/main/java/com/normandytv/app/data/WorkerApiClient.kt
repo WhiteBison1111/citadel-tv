@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 
 class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
     private val client = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()

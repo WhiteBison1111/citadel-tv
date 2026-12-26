@@ -28,14 +28,21 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 
@@ -46,8 +53,29 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
+import java.net.ConnectException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.SocketTimeoutException;
+import java.net.URLEncoder;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+import okhttp3.Dns;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 @CapacitorPlugin(name = "ExoPlayerPlugin")
 public class ExoPlayerPlugin extends Plugin {
@@ -58,7 +86,139 @@ public class ExoPlayerPlugin extends Plugin {
     private String currentAspectMode = "contain";
     private boolean currentIsLive = false;
     private boolean currentLowLatency = false;
+    private int liveReconnectAttempts = 0;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingReconnect;
+    private final Runnable resetReconnectCounter = () -> liveReconnectAttempts = 0;
     private final Timeline.Window timelineWindow = new Timeline.Window();
+
+    private static final class ResilientMobileDns implements Dns {
+        private static final long SYSTEM_FRESH_MS = 60_000L;
+        private static final long DOH_FRESH_MS = 3 * 60_000L;
+        private static final long STALE_MAX_MS = 30 * 60_000L;
+        private static final Pattern IPV4_RE = Pattern.compile("^\\d{1,3}(?:\\.\\d{1,3}){3}$");
+
+        private static final class Entry {
+            final List<InetAddress> addresses;
+            final long freshUntilMs;
+            final long staleUntilMs;
+            Entry(List<InetAddress> addresses, long freshUntilMs, long staleUntilMs) {
+                this.addresses = addresses;
+                this.freshUntilMs = freshUntilMs;
+                this.staleUntilMs = staleUntilMs;
+            }
+        }
+
+        private final ConcurrentHashMap<String, Entry> cache = new ConcurrentHashMap<>();
+        private final OkHttpClient dohClient = new OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build();
+
+        private List<InetAddress> sortIpv4First(List<InetAddress> in) {
+            List<InetAddress> copy = new ArrayList<>(in);
+            Collections.sort(copy, Comparator.comparingInt(a -> (a instanceof Inet4Address) ? 0 : 1));
+            return copy;
+        }
+
+        private List<InetAddress> resolveViaDoh(String host) {
+            String encoded;
+            try {
+                encoded = URLEncoder.encode(host, "UTF-8");
+            } catch (Exception e) {
+                encoded = host;
+            }
+            String[] endpoints = new String[] {
+                "https://1.1.1.1/dns-query?name=" + encoded + "&type=A",
+                "https://8.8.8.8/resolve?name=" + encoded + "&type=A"
+            };
+            for (String url : endpoints) {
+                Request req = new Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/dns-json")
+                    .get()
+                    .build();
+                try (Response res = dohClient.newCall(req).execute()) {
+                    if (!res.isSuccessful()) continue;
+                    ResponseBody body = res.body();
+                    if (body == null) continue;
+                    String text = body.string();
+                    if (text.trim().isEmpty()) continue;
+                    JSONObject json = new JSONObject(text);
+                    JSONArray answers = json.optJSONArray("Answer");
+                    if (answers == null) continue;
+                    List<InetAddress> ips = new ArrayList<>();
+                    for (int i = 0; i < answers.length(); i++) {
+                        JSONObject item = answers.optJSONObject(i);
+                        if (item == null || item.optInt("type") != 1) continue;
+                        String data = item.optString("data", "").trim();
+                        if (!data.isEmpty() && IPV4_RE.matcher(data).matches()) {
+                            try {
+                                ips.add(InetAddress.getByName(data));
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                    if (!ips.isEmpty()) return ips;
+                } catch (Exception ignored) {
+                }
+            }
+            return Collections.emptyList();
+        }
+
+        @Override
+        public List<InetAddress> lookup(String hostname) throws UnknownHostException {
+            String host = hostname == null ? "" : hostname.trim().toLowerCase();
+            if (host.isEmpty() || IPV4_RE.matcher(host).matches() || host.indexOf(':') >= 0) {
+                return Dns.SYSTEM.lookup(hostname);
+            }
+            long now = System.currentTimeMillis();
+            Entry cached = cache.get(host);
+            if (cached != null && now < cached.freshUntilMs) {
+                return cached.addresses;
+            }
+            try {
+                List<InetAddress> sys = Dns.SYSTEM.lookup(hostname);
+                if (sys != null && !sys.isEmpty()) {
+                    List<InetAddress> ordered = sortIpv4First(sys);
+                    cache.put(host, new Entry(ordered, now + SYSTEM_FRESH_MS, now + STALE_MAX_MS));
+                    return ordered;
+                }
+            } catch (Exception ignored) {
+            }
+            List<InetAddress> doh = resolveViaDoh(host);
+            if (!doh.isEmpty()) {
+                List<InetAddress> ordered = sortIpv4First(doh);
+                cache.put(host, new Entry(ordered, now + DOH_FRESH_MS, now + STALE_MAX_MS));
+                return ordered;
+            }
+            if (cached != null && now < cached.staleUntilMs) {
+                return cached.addresses;
+            }
+            throw new UnknownHostException("Unable to resolve host " + hostname + " (System DNS + DoH failed)");
+        }
+    }
+
+    private final ResilientMobileDns resilientDns = new ResilientMobileDns();
+
+    private void cancelPendingReconnect() {
+        if (pendingReconnect != null) {
+            mainHandler.removeCallbacks(pendingReconnect);
+            pendingReconnect = null;
+        }
+        mainHandler.removeCallbacks(resetReconnectCounter);
+    }
+
+    private static boolean hasCause(Throwable root, Class<? extends Throwable> target) {
+        Throwable t = root;
+        int depth = 0;
+        while (t != null && depth < 8) {
+            if (target.isInstance(t)) return true;
+            t = t.getCause();
+            depth++;
+        }
+        return false;
+    }
 
     private boolean isTelevision() {
         try {
@@ -181,10 +341,91 @@ public class ExoPlayerPlugin extends Plugin {
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build();
 
+            OkHttpClient okHttpClient = new OkHttpClient.Builder()
+                .dns(resilientDns)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
+                .build();
+            OkHttpDataSource.Factory httpFactory = new OkHttpDataSource.Factory(okHttpClient)
+                .setUserAgent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            DefaultLoadErrorHandlingPolicy retryPolicy = new DefaultLoadErrorHandlingPolicy() {
+                @Override
+                public int getMinimumLoadableRetryCount(int dataType) {
+                    return currentIsLive ? 8 : super.getMinimumLoadableRetryCount(dataType);
+                }
+
+                @Override
+                public long getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo loadErrorInfo) {
+                    if (currentIsLive && loadErrorInfo.errorCount <= 8) {
+                        Throwable ex = loadErrorInfo.exception;
+                        if (ex instanceof HttpDataSource.InvalidResponseCodeException) {
+                            int code = ((HttpDataSource.InvalidResponseCodeException) ex).responseCode;
+                            if (code == 403 || code == 404 || code == 410) {
+                                return super.getRetryDelayMsFor(loadErrorInfo);
+                            }
+                        }
+                        if (hasCause(ex, UnknownHostException.class)
+                            || hasCause(ex, SocketTimeoutException.class)
+                            || hasCause(ex, ConnectException.class)
+                            || hasCause(ex, HttpDataSource.HttpDataSourceException.class)) {
+                            return Math.min(5_000L, loadErrorInfo.errorCount * 1_000L);
+                        }
+                    }
+                    return super.getRetryDelayMsFor(loadErrorInfo);
+                }
+            };
+            DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(getContext())
+                .setDataSourceFactory(httpFactory)
+                .setLoadErrorHandlingPolicy(retryPolicy);
+
             player = new ExoPlayer.Builder(getContext(), renderersFactory)
+                .setMediaSourceFactory(mediaSourceFactory)
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttributes, true)
                 .build();
+
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onPlaybackStateChanged(int playbackState) {
+                    if (playbackState == Player.STATE_READY && player != null && player.getPlayWhenReady()) {
+                        mainHandler.removeCallbacks(resetReconnectCounter);
+                        if (liveReconnectAttempts > 0) {
+                            mainHandler.postDelayed(resetReconnectCounter, 15_000L);
+                        }
+                    }
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    boolean isBehindLive = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW;
+                    boolean isTransient = isBehindLive
+                        || (error.errorCode >= 2000 && error.errorCode <= 2008)
+                        || hasCause(error, UnknownHostException.class)
+                        || hasCause(error, SocketTimeoutException.class)
+                        || hasCause(error, ConnectException.class);
+                    if (currentIsLive && isTransient && liveReconnectAttempts < 3 && player != null) {
+                        int attempt = ++liveReconnectAttempts;
+                        long delayMs = isBehindLive ? 400L : attempt * 1_500L;
+                        if (pendingReconnect != null) {
+                            mainHandler.removeCallbacks(pendingReconnect);
+                        }
+                        pendingReconnect = () -> {
+                            pendingReconnect = null;
+                            if (player == null) return;
+                            MediaItem curItem = player.getCurrentMediaItem();
+                            if (curItem != null) {
+                                player.setMediaItem(curItem);
+                                player.prepare();
+                                player.play();
+                            }
+                        };
+                        mainHandler.postDelayed(pendingReconnect, delayMs);
+                    }
+                }
+            });
         }
 
         if (playerView == null) {
@@ -232,6 +473,8 @@ public class ExoPlayerPlugin extends Plugin {
             try {
                 enterPlaybackFullscreenOnMainThread();
                 ensurePlayerReadyOnMainThread();
+                cancelPendingReconnect();
+                liveReconnectAttempts = 0;
                 currentIsLive = isLive;
                 currentLowLatency = lowLatencyLive;
                 if (aspectMode != null && !aspectMode.trim().isEmpty()) {
@@ -640,6 +883,8 @@ public class ExoPlayerPlugin extends Plugin {
     }
 
     private void releaseInternal() {
+        cancelPendingReconnect();
+        liveReconnectAttempts = 0;
         if (player != null) {
             player.stop();
             player.release();
