@@ -939,8 +939,8 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         val sportsCatRe = Regex("sport|live|tv|ppv|nfl|nba|mlb|nhl|ufc|mma|soccer|football|f1|racing|espn|dazn|sky|fox|bein|daddy|usa|stream|channel|event|box|golf|tennis|cricket", RegexOption.IGNORE_CASE)
         val leagueLower = event.leagueLabel.lowercase()
         val sportLower = event.sport.lowercase()
-        val isRedZone = sportLower == "redzone" || event.id == "nfl-redzone" || event.id == "nfl-network"
-        val wantsNetworkPrimary = event.id == "nfl-network" || event.leagueId == "nfl-network"
+        val isRedZone = event.leagueId == "nfl-redzone" || event.id == "nfl-redzone" || event.id == "nfl-network"
+        val wantsNetworkPrimary = event.id == "nfl-network"
         val redZoneRe = Regex("\\bred\\s*zone\\b|\\bredzone\\b|\\bnfl\\s*konferenz\\b|\\bscott\\s*hanson\\b", RegexOption.IGNORE_CASE)
         val nflNetRe = Regex("\\bnfl\\s*network\\b|\\bsky\\s*sports\\s*nfl\\b|\\bnfl\\s*tv\\b", RegexOption.IGNORE_CASE)
 

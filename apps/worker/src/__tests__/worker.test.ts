@@ -2568,12 +2568,13 @@ describe('Vision X-Ray v2 (Dialogue + Multi-Frame + Click-to-Zoom)', () => {
         matches: Array<{ leagueId: string; home: { name: string }; away: { name: string } }>;
       };
       expect(json.leagues.map((l) => l.slug)).toEqual(
-        expect.arrayContaining(['nfl', 'cfl', 'college-football']),
+        expect.arrayContaining(['nfl', 'nfl-redzone', 'cfl', 'college-football']),
       );
-      expect(json.matches).toHaveLength(1);
-      expect(json.matches[0].leagueId).toBe('cfl');
-      expect(json.matches[0].home.name).toBe('Winnipeg Blue Bombers');
-      expect(json.matches[0].away.name).toBe('Toronto Argonauts');
+      expect(json.matches.some((m) => m.leagueId === 'nfl-redzone')).toBe(true);
+      const cflMatch = json.matches.find((m) => m.leagueId === 'cfl');
+      expect(cflMatch).toBeDefined();
+      expect(cflMatch!.home.name).toBe('Winnipeg Blue Bombers');
+      expect(cflMatch!.away.name).toBe('Toronto Argonauts');
     } finally {
       globalThis.fetch = origFetch;
     }

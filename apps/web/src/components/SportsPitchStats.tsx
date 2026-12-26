@@ -32,12 +32,6 @@ const VENUE_STYLE: Record<
     label: 'Gridiron',
     badgeClass: 'bg-emerald-500/20 text-emerald-200',
   },
-  redzone: {
-    bg: 'bg-gradient-to-b from-[#2b0b0e] via-[#3c1116] to-[#2b0b0e]',
-    border: 'border-rose-400/30',
-    label: 'RedZone',
-    badgeClass: 'bg-rose-500/20 text-rose-200',
-  },
   basketball: {
     bg: 'bg-gradient-to-b from-[#2b1a0c] via-[#382210] to-[#2b1a0c]',
     border: 'border-amber-400/25',

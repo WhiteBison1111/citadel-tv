@@ -142,7 +142,6 @@ const BROADCAST_KEYWORDS: Record<string, string[]> = {
   soccer: ['futbol', 'football', 'soccer', 'calcio', 'bein', 'dazn', 'premier league', 'uefa', 'champions league', 'la liga', 'serie a', 'bundesliga', 'mls', 'gol tv', 'fox soccer'],
   basketball: ['nba', 'wnba', 'basketball', 'nba tv'],
   football: ['nfl', 'redzone', 'red zone', 'nfl network'],
-  redzone: ['redzone', 'red zone', 'nfl redzone', 'nfl network', 'sky sports nfl', 'nfl konferenz'],
   baseball: ['mlb', 'mlb network', 'baseball', 'yes network'],
   hockey: ['nhl', 'nhl network', 'hockey'],
   mma: ['ufc', 'mma', 'fight network', 'bellator', 'pfl', 'boxing'],
@@ -165,39 +164,6 @@ const LEAGUE_BROADCAST_KEYWORDS: Record<string, string[]> = {
 
 const WRONG_SPORT_TERMS: Record<string, string[]> = {
   football: [
-    'golf',
-    'cornhole',
-    'cricket',
-    'soccer',
-    'futbol',
-    'calcio',
-    'tennis',
-    'hockey',
-    'baseball',
-    'boxing',
-    'ufc',
-    'mma',
-    'racing',
-    'formula 1',
-    'f1',
-    'nascar',
-    'motogp',
-    'motorsport',
-    'poker',
-    'billiards',
-    'snooker',
-    'darts',
-    'rugby',
-    'volleyball',
-    'bowling',
-    'equestrian',
-    'cycling',
-    'surfing',
-    'pickleball',
-    'lacrosse',
-    'golazo',
-  ],
-  redzone: [
     'golf',
     'cornhole',
     'cricket',
@@ -321,9 +287,8 @@ export function matchStreamsForGame(
   channels: M3UChannel[],
 ): MatchedSportStream[] {
   const isRedZone =
-    match.sport === 'redzone' || match.id === 'nfl-redzone' || match.id === 'nfl-network';
-  const wantsNetworkPrimary =
-    match.id === 'nfl-network' || match.leagueId === 'nfl-network';
+    match.leagueId === 'nfl-redzone' || match.id === 'nfl-redzone' || match.id === 'nfl-network';
+  const wantsNetworkPrimary = match.id === 'nfl-network';
   const homeTerms = expandTeamTokens(match.home.name, match.home.shortName, match.home.abbreviation);
   const awayTerms = expandTeamTokens(match.away.name, match.away.shortName, match.away.abbreviation);
   const leagueNorm = normalizeText(match.leagueName);

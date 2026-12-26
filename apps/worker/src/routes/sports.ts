@@ -44,7 +44,6 @@ function espnSportSegment(sport: SportKey): string {
     case 'basketball':
       return 'basketball';
     case 'football':
-    case 'redzone':
       return 'football';
     case 'baseball':
       return 'baseball';
@@ -278,7 +277,6 @@ const NETWORK_SPORTS_KEYWORDS: Record<SportKey, string[]> = {
   soccer: ['soccer', 'premier', 'champions', 'la liga', 'serie a', 'bundesliga', 'ligue 1', 'mls', 'bein', 'usa', 'peacock', 'tnt', 'sky'],
   basketball: ['nba', 'wnba', 'ncaa', 'college basketball', 'espn', 'tnt', 'abc', 'basket'],
   football: ['nfl', 'cfl', 'ncaa', 'college football', 'redzone', 'fox', 'cbs', 'nbc', 'espn'],
-  redzone: ['redzone', 'red zone', 'nfl redzone', 'nfl network', 'sky sports nfl', 'nfl'],
   baseball: ['mlb', 'ncaa', 'college baseball', 'espn', 'fox', 'tbs', 'fs1'],
   hockey: ['nhl', 'espn', 'tnt', 'hockey'],
   mma: ['ufc', 'ppv', 'mma', 'fight', 'espn', 'dazn'],
@@ -288,122 +286,23 @@ const NETWORK_SPORTS_KEYWORDS: Record<SportKey, string[]> = {
 };
 
 sportsRoutes.get('/scoreboard', async (c) => {
-  const rawSport = (c.req.query('sport') as SportKey) || 'soccer';
-  const sport: SportKey = Object.prototype.hasOwnProperty.call(ESPN_LEAGUES, rawSport)
-    ? rawSport
-    : 'soccer';
-  const leagueFilter = c.req.query('league') || 'all';
-  const cacheKey = `sports:scoreboard:${sport}:${leagueFilter}`;
+  const rawSportParam = c.req.query('sport') || 'soccer';
+  const rawLeagueParam = c.req.query('league') || 'all';
+  const mappedRedZoneSport = rawSportParam === 'redzone';
+  const sport: SportKey = mappedRedZoneSport
+    ? 'football'
+    : Object.prototype.hasOwnProperty.call(ESPN_LEAGUES, rawSportParam)
+      ? (rawSportParam as SportKey)
+      : 'soccer';
+  const leagueFilter =
+    mappedRedZoneSport && rawLeagueParam === 'all' ? 'nfl-redzone' : rawLeagueParam;
+  const cacheKey = `sports:scoreboard:v2:${sport}:${leagueFilter}`;
 
   const cached = await getCachedJson<{ leagues: SportLeague[]; matches: SportMatch[] }>(
     c.env,
     cacheKey,
   );
   if (cached) return c.json(cached);
-
-  if (sport === 'redzone') {
-    let liveNflCount = 0;
-    try {
-      const nflRes = await fetch(
-        'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard',
-        { signal: AbortSignal.timeout(5000) },
-      );
-      if (nflRes.ok) {
-        const nflData = (await nflRes.json()) as {
-          events?: Array<{ status?: { type?: { state?: string } } }>;
-        };
-        liveNflCount = (nflData.events ?? []).filter(
-          (ev) => ev.status?.type?.state === 'in',
-        ).length;
-      }
-    } catch {
-      // Non-fatal: still show RedZone & NFL Network cards
-    }
-
-    const now = new Date();
-    const isSundayRedZoneWindow =
-      now.getUTCDay() === 0 && now.getUTCHours() >= 17 && now.getUTCHours() <= 23;
-    const redzoneIsLive = liveNflCount > 0 || isSundayRedZoneWindow;
-    const nflLogo = 'https://a.espncdn.com/i/teamlogos/leagues/500/nfl.png';
-
-    const allRedZoneMatches: SportMatch[] = [
-      {
-        id: 'nfl-redzone',
-        sport: 'redzone',
-        leagueId: 'nfl-redzone',
-        leagueName: 'NFL RedZone',
-        status: redzoneIsLive ? 'live' : 'scheduled',
-        statusText:
-          liveNflCount > 0
-            ? `${liveNflCount} NFL Games Live · Whip-Around`
-            : 'NFL RedZone · Whip-Around',
-        minute: liveNflCount > 0 ? `${liveNflCount} LIVE` : undefined,
-        startTime: now.toISOString(),
-        venue:
-          liveNflCount > 0
-            ? `Whip-around coverage across ${liveNflCount} live NFL games`
-            : 'Sundays 1 PM – 8 PM ET · Live & 24/7 RedZone feeds',
-        home: {
-          id: 'nfl-redzone',
-          name: 'NFL RedZone',
-          shortName: 'RedZone',
-          abbreviation: 'RZ',
-          logo: nflLogo,
-        },
-        away: {
-          id: 'nfl-whiparound',
-          name: 'Every Touchdown Live',
-          shortName: 'Whip-Around',
-          abbreviation: 'NFL',
-          logo: nflLogo,
-        },
-      },
-      {
-        id: 'nfl-network',
-        sport: 'redzone',
-        leagueId: 'nfl-network',
-        leagueName: 'NFL Network',
-        status: 'live',
-        statusText: '24/7 Live · NFL Network & Sky Sports NFL',
-        minute: '24/7',
-        startTime: now.toISOString(),
-        venue: 'NFL Network & Sky Sports NFL 24/7 feeds',
-        home: {
-          id: 'nfl-network',
-          name: 'NFL Network',
-          shortName: 'NFL Network',
-          abbreviation: 'NFLN',
-          logo: nflLogo,
-        },
-        away: {
-          id: 'nfl-live-studio',
-          name: '24/7 Live Coverage',
-          shortName: '24/7 Live',
-          abbreviation: 'LIVE',
-          logo: nflLogo,
-        },
-      },
-    ];
-
-    const filteredMatches =
-      leagueFilter === 'all'
-        ? allRedZoneMatches
-        : allRedZoneMatches.filter((m) => m.leagueId === leagueFilter);
-    const rzLeagues: SportLeague[] = SPORT_LEAGUES.redzone.map((lg) => {
-      const subset = allRedZoneMatches.filter((m) => m.leagueId === lg.slug);
-      return {
-        id: lg.slug,
-        sport: 'redzone',
-        name: lg.name,
-        slug: lg.slug,
-        liveCount: subset.filter((m) => m.status === 'live').length,
-        totalCount: subset.length,
-      };
-    });
-    const payload = { leagues: rzLeagues, matches: filteredMatches };
-    await setCachedJson(c.env, cacheKey, payload, 60);
-    return c.json(payload);
-  }
 
   const leaguesConfig = ESPN_LEAGUES[sport] ?? ESPN_LEAGUES.soccer;
   const targetLeagues =
@@ -527,8 +426,10 @@ sportsRoutes.get('/scoreboard', async (c) => {
   };
 
   await Promise.allSettled(
-    targetLeagues.map(async (lg) => {
-      const url = `https://site.api.espn.com/apis/site/v2/sports/${espnSportSegment(sport)}/${lg.slug}/scoreboard`;
+    targetLeagues
+      .filter((lg) => lg.slug !== 'nfl-redzone')
+      .map(async (lg) => {
+        const url = `https://site.api.espn.com/apis/site/v2/sports/${espnSportSegment(sport)}/${lg.slug}/scoreboard`;
       const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
       if (!res.ok) return;
       const data = (await res.json()) as { events?: EspnEvent[] };
@@ -574,6 +475,105 @@ sportsRoutes.get('/scoreboard', async (c) => {
     }),
   );
 
+  // Add virtual NFL RedZone & NFL Network cards inside Football -> NFL RedZone league
+  if (sport === 'football' && (leagueFilter === 'all' || leagueFilter === 'nfl-redzone')) {
+    let liveNflCount = matches.filter((m) => m.leagueId === 'nfl' && m.status === 'live').length;
+    if (leagueFilter === 'nfl-redzone') {
+      try {
+        const nflRes = await fetch(
+          'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard',
+          { signal: AbortSignal.timeout(5000) },
+        );
+        if (nflRes.ok) {
+          const nflData = (await nflRes.json()) as {
+            events?: Array<{ status?: { type?: { state?: string } } }>;
+          };
+          liveNflCount = (nflData.events ?? []).filter(
+            (ev) => ev.status?.type?.state === 'in',
+          ).length;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    const now = new Date();
+    const isSundayRedZoneWindow =
+      now.getUTCDay() === 0 && now.getUTCHours() >= 17 && now.getUTCHours() <= 23;
+    const redzoneIsLive = liveNflCount > 0 || isSundayRedZoneWindow;
+    const nflLogo = 'https://a.espncdn.com/i/teamlogos/leagues/500/nfl.png';
+
+    const rzCards: SportMatch[] = [
+      {
+        id: 'nfl-redzone',
+        sport: 'football',
+        leagueId: 'nfl-redzone',
+        leagueName: 'NFL RedZone',
+        status: redzoneIsLive ? 'live' : 'scheduled',
+        statusText:
+          liveNflCount > 0
+            ? `${liveNflCount} NFL Games Live · Whip-Around`
+            : 'NFL RedZone · Whip-Around',
+        minute: liveNflCount > 0 ? `${liveNflCount} LIVE` : undefined,
+        startTime: now.toISOString(),
+        venue:
+          liveNflCount > 0
+            ? `Whip-around coverage across ${liveNflCount} live NFL games`
+            : 'Sundays 1 PM – 8 PM ET · Live & 24/7 RedZone feeds',
+        home: {
+          id: 'nfl-redzone',
+          name: 'NFL RedZone',
+          shortName: 'RedZone',
+          abbreviation: 'RZ',
+          logo: nflLogo,
+        },
+        away: {
+          id: 'nfl-whiparound',
+          name: 'Every Touchdown Live',
+          shortName: 'Whip-Around',
+          abbreviation: 'NFL',
+          logo: nflLogo,
+        },
+      },
+      {
+        id: 'nfl-network',
+        sport: 'football',
+        leagueId: 'nfl-redzone',
+        leagueName: 'NFL RedZone · Network',
+        status: 'live',
+        statusText: '24/7 Live · NFL Network & Sky Sports NFL',
+        minute: '24/7',
+        startTime: now.toISOString(),
+        venue: 'NFL Network & Sky Sports NFL 24/7 feeds',
+        home: {
+          id: 'nfl-network',
+          name: 'NFL Network',
+          shortName: 'NFL Network',
+          abbreviation: 'NFLN',
+          logo: nflLogo,
+        },
+        away: {
+          id: 'nfl-live-studio',
+          name: '24/7 Live Coverage',
+          shortName: '24/7 Live',
+          abbreviation: 'LIVE',
+          logo: nflLogo,
+        },
+      },
+    ];
+    matches.push(...rzCards);
+    leagues.push({
+      id: 'nfl-redzone',
+      sport: 'football',
+      name: 'NFL RedZone',
+      slug: 'nfl-redzone',
+      liveCount: rzCards.filter((m) => m.status === 'live').length,
+      totalCount: rzCards.length,
+    });
+  }
+
+  const leagueOrder = new Map(leaguesConfig.map((lg, idx) => [lg.slug, idx]));
+  leagues.sort((a, b) => (leagueOrder.get(a.slug) ?? 99) - (leagueOrder.get(b.slug) ?? 99));
+
   const payload = { leagues, matches };
   // Cache off-season/empty days too, so sport switching stays instant.
   await setCachedJson(c.env, cacheKey, payload, matches.length > 0 ? 120 : 60);
@@ -587,7 +587,7 @@ sportsRoutes.get('/match/:sport/:league/:eventId', async (c) => {
     : 'soccer';
   const league = c.req.param('league');
   const eventId = c.req.param('eventId');
-  if (sport === 'redzone' || eventId === 'nfl-redzone' || eventId === 'nfl-network') {
+  if (league === 'nfl-redzone' || eventId === 'nfl-redzone' || eventId === 'nfl-network') {
     return c.json({ parsed: null, hasData: false });
   }
   const cacheKey = `sports:match:v3:${sport}:${league}:${eventId}`;
@@ -1040,11 +1040,10 @@ sportsRoutes.post('/streams', async (c) => {
   const leagueLower = body.match.leagueName.toLowerCase();
   const netKeywords = NETWORK_SPORTS_KEYWORDS[body.match.sport] ?? ['sport'];
   const isRedZoneMatch =
-    body.match.sport === 'redzone' ||
+    body.match.leagueId === 'nfl-redzone' ||
     body.match.id === 'nfl-redzone' ||
     body.match.id === 'nfl-network';
-  const wantsNetworkPrimary =
-    body.match.id === 'nfl-network' || body.match.leagueId === 'nfl-network';
+  const wantsNetworkPrimary = body.match.id === 'nfl-network';
   const REDZONE_RE = /\bred\s*zone\b|\bredzone\b|\bnfl\s*konferenz\b|\bscott\s*hanson\b/i;
   const NFL_NET_RE = /\bnfl\s*network\b|\bsky\s*sports\s*nfl\b|\bnfl\s*tv\b/i;
 

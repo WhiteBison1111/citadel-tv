@@ -216,13 +216,13 @@ describe('sportsMatcher ranking, 720p minimum & top-25 trim', () => {
     ).toBe(false);
   });
 
-  it('includes RedZone category and prioritizes RedZone channels over NFL Network', () => {
-    expect(SPORT_CATEGORIES.some((c) => c.key === 'redzone')).toBe(true);
-    expect(SPORT_LEAGUES.redzone.map((l) => l.slug)).toEqual(['nfl-redzone', 'nfl-network']);
+  it('includes NFL RedZone as a Football league and prioritizes RedZone channels over NFL Network', () => {
+    expect(SPORT_CATEGORIES.some((c) => (c.key as string) === 'redzone')).toBe(false);
+    expect(SPORT_LEAGUES.football.some((l) => l.slug === 'nfl-redzone')).toBe(true);
 
     const rzMatch: SportMatch = {
       id: 'nfl-redzone',
-      sport: 'redzone',
+      sport: 'football',
       leagueId: 'nfl-redzone',
       leagueName: 'NFL RedZone',
       status: 'live',

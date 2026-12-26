@@ -19,13 +19,7 @@ export const SPORT_CATEGORIES: SportCategoryDefinition[] = [
     key: 'football',
     label: 'American Football',
     shortLabel: 'Football',
-    description: 'NFL, CFL, college football and more',
-  },
-  {
-    key: 'redzone',
-    label: 'NFL RedZone',
-    shortLabel: 'RedZone',
-    description: 'Live NFL RedZone whip-around & 24/7 NFL Network streams',
+    description: 'NFL, NFL RedZone, CFL, college football and more',
   },
   {
     key: 'basketball',
@@ -81,12 +75,9 @@ export const SPORT_CATEGORIES: SportCategoryDefinition[] = [
 export const SPORT_LEAGUES: Record<SportKey, SportLeagueDefinition[]> = {
   football: [
     { slug: 'nfl', name: 'NFL', shortName: 'NFL' },
+    { slug: 'nfl-redzone', name: 'NFL RedZone', shortName: 'RedZone' },
     { slug: 'cfl', name: 'CFL', shortName: 'CFL' },
     { slug: 'college-football', name: 'NCAA Football', shortName: 'NCAA' },
-  ],
-  redzone: [
-    { slug: 'nfl-redzone', name: 'NFL RedZone', shortName: 'RedZone' },
-    { slug: 'nfl-network', name: 'NFL Network', shortName: 'NFL Net' },
   ],
   basketball: [
     { slug: 'nba', name: 'NBA', shortName: 'NBA' },

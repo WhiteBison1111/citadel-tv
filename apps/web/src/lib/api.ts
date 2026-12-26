@@ -1005,9 +1005,8 @@ async function fetchMatchedSportStreamsDirect(
     .filter((t) => t.length >= 3);
   const leagueLower = match.leagueName.toLowerCase();
   const isRedZone =
-    match.sport === 'redzone' || match.id === 'nfl-redzone' || match.id === 'nfl-network';
-  const wantsNetworkPrimary =
-    match.id === 'nfl-network' || match.leagueId === 'nfl-network';
+    match.leagueId === 'nfl-redzone' || match.id === 'nfl-redzone' || match.id === 'nfl-network';
+  const wantsNetworkPrimary = match.id === 'nfl-network';
   const REDZONE_RE = /\bred\s*zone\b|\bredzone\b|\bnfl\s*konferenz\b|\bscott\s*hanson\b/i;
   const NFL_NET_RE = /\bnfl\s*network\b|\bsky\s*sports\s*nfl\b|\bnfl\s*tv\b/i;
 
