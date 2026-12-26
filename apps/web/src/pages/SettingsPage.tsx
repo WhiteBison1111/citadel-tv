@@ -45,8 +45,10 @@ import {
   STREAMING_SERVICE_CATALOGS,
   STREAMING_SERVICE_REGIONS,
   STUDIO_CATALOGS,
+  SUBTITLE_BG_COLOR_PRESETS,
   SUPPORTED_AUDIO_LANGUAGES,
   buildNormandyBackupJson,
+  defaultOpacityPctForStyle,
   formatMediaTypeLabel,
   getAddonConfigureUrl,
   getSeasonalThemeForDate,
@@ -54,6 +56,8 @@ import {
   parseNuvioLiveTvBackupJson,
   parseTransferPayload,
   resolvePreferredLanguage,
+  resolveSubtitleBgCss,
+  resolveSubtitleBgOpacityPct,
   type CardScale,
   type ContentGenreCategory,
   type ControlCenterSectionConfig,
@@ -4517,17 +4521,7 @@ export const SettingsPage: React.FC = () => {
                           : subtitleStyle.fontFamily === 'mono'
                             ? 'ui-monospace, SFMono-Regular, monospace'
                             : 'system-ui, -apple-system, sans-serif',
-                  backgroundColor:
-                    subtitleStyle.backgroundOpacity === 'none'
-                      ? 'transparent'
-                      : (() => {
-                          const hex = subtitleStyle.backgroundColor ?? '#000000';
-                          const alpha = subtitleStyle.backgroundOpacity === 'solid' ? '0.94' : subtitleStyle.backgroundOpacity === 'pill' ? '0.78' : '0.62';
-                          const r = parseInt(hex.slice(1, 3), 16);
-                          const g = parseInt(hex.slice(3, 5), 16);
-                          const b = parseInt(hex.slice(5, 7), 16);
-                          return `rgba(${r},${g},${b},${alpha})`;
-                        })(),
+                  backgroundColor: resolveSubtitleBgCss(subtitleStyle),
                   textShadow:
                     subtitleStyle.edgeStyle === 'none'
                       ? 'none'
@@ -4761,7 +4755,13 @@ export const SettingsPage: React.FC = () => {
                     <button
                       key={bg}
                       data-focusable="true"
-                      onClick={() => setSubtitleStyle({ ...subtitleStyle, backgroundOpacity: bg })}
+                      onClick={() =>
+                        setSubtitleStyle({
+                          ...subtitleStyle,
+                          backgroundOpacity: bg,
+                          backgroundOpacityPct: defaultOpacityPctForStyle(bg),
+                        })
+                      }
                       className={`rounded-lg px-3 py-1 font-semibold capitalize ${
                         subtitleStyle.backgroundOpacity === bg
                           ? 'bg-white text-black'
@@ -4774,33 +4774,97 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
 
+              <div className="space-y-2 px-5 py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-white">Background Opacity</div>
+                    <div className="text-[11px] text-zinc-400">
+                      Fine-tune how solid or transparent the subtitle backdrop looks
+                    </div>
+                  </div>
+                  <span className="rounded-lg bg-white/10 px-2.5 py-1 font-mono text-xs font-bold text-white">
+                    {resolveSubtitleBgOpacityPct(subtitleStyle)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={resolveSubtitleBgOpacityPct(subtitleStyle)}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setSubtitleStyle({
+                      ...subtitleStyle,
+                      backgroundOpacityPct: val,
+                      backgroundOpacity:
+                        val === 0
+                          ? 'none'
+                          : subtitleStyle.backgroundOpacity === 'none'
+                            ? 'semi'
+                            : subtitleStyle.backgroundOpacity,
+                    });
+                  }}
+                  aria-label="Subtitle background opacity"
+                  className="h-2 w-full cursor-pointer accent-white"
+                />
+                <div className="flex justify-between text-[10px] text-zinc-500">
+                  <span>0% (Clear)</span>
+                  <span>50%</span>
+                  <span>100% (Solid)</span>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
                 <span className="font-semibold text-white">Background Color</span>
-                <div className="flex gap-1.5">
-                  {(
-                    [
-                      { color: '#000000', label: 'Black' },
-                      { color: '#18181b', label: 'Charcoal' },
-                      { color: '#0f172a', label: 'Navy' },
-                    ] as const
-                  ).map((bgc) => (
-                    <button
-                      key={bgc.color}
-                      data-focusable="true"
-                      onClick={() => setSubtitleStyle({ ...subtitleStyle, backgroundColor: bgc.color })}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold ${
-                        (subtitleStyle.backgroundColor ?? '#000000') === bgc.color
-                          ? 'border-white bg-white/15 text-white'
-                          : 'border-white/10 text-zinc-400'
-                      }`}
-                    >
-                      <span
-                        style={{ backgroundColor: bgc.color }}
-                        className="h-3 w-3 rounded-full border border-white/25"
-                      />
-                      <span>{bgc.label}</span>
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {SUBTITLE_BG_COLOR_PRESETS.map((bgc) => {
+                    const active = (subtitleStyle.backgroundColor ?? '#000000').toLowerCase() === bgc.hex.toLowerCase();
+                    return (
+                      <button
+                        key={bgc.hex}
+                        data-focusable="true"
+                        onClick={() =>
+                          setSubtitleStyle({
+                            ...subtitleStyle,
+                            backgroundColor: bgc.hex,
+                            ...(resolveSubtitleBgOpacityPct(subtitleStyle) === 0
+                              ? { backgroundOpacity: 'semi', backgroundOpacityPct: 62 }
+                              : {}),
+                          })
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-semibold ${
+                          active
+                            ? 'border-white bg-white/15 text-white'
+                            : 'border-white/10 text-zinc-400 hover:border-white/30 hover:text-zinc-200'
+                        }`}
+                      >
+                        <span
+                          style={{ backgroundColor: bgc.hex }}
+                          className="h-3 w-3 rounded-full border border-white/30"
+                        />
+                        <span>{bgc.label}</span>
+                      </button>
+                    );
+                  })}
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950 px-2.5 py-1 font-semibold text-zinc-200 hover:border-white/40">
+                    <input
+                      type="color"
+                      value={/^#[0-9a-fA-F]{6}$/.test(subtitleStyle.backgroundColor ?? '') ? subtitleStyle.backgroundColor! : '#000000'}
+                      onChange={(e) =>
+                        setSubtitleStyle({
+                          ...subtitleStyle,
+                          backgroundColor: e.target.value,
+                          ...(resolveSubtitleBgOpacityPct(subtitleStyle) === 0
+                            ? { backgroundOpacity: 'semi', backgroundOpacityPct: 62 }
+                            : {}),
+                        })
+                      }
+                      aria-label="Custom subtitle background color"
+                      className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                    />
+                    <span>Custom</span>
+                  </label>
                 </div>
               </div>
 

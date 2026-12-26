@@ -26,11 +26,15 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  SUBTITLE_BG_COLOR_PRESETS,
   buildExternalPlayerUrl,
+  defaultOpacityPctForStyle,
   episodeWatchedKeys,
   formatPlaybackEndTime,
   getStreamLanguages,
   resolvePreferredLanguage,
+  resolveSubtitleBgCss,
+  resolveSubtitleBgOpacityPct,
   scoreStreamForPlayback,
   type CastMember,
   type ExternalSubtitleTrack,
@@ -3337,20 +3341,7 @@ export const VideoPlayerModal: React.FC = () => {
           : subtitleStyle.fontFamily === 'mono'
             ? 'ui-monospace, SFMono-Regular, monospace'
             : 'system-ui, -apple-system, sans-serif';
-  const cueBg = (() => {
-    if (subtitleStyle.backgroundOpacity === 'none') return 'transparent';
-    const hex = subtitleStyle.backgroundColor ?? '#000000';
-    const alpha =
-      subtitleStyle.backgroundOpacity === 'solid'
-        ? 0.94
-        : subtitleStyle.backgroundOpacity === 'pill'
-          ? 0.78
-          : 0.62;
-    const r = parseInt(hex.slice(1, 3), 16) || 0;
-    const g = parseInt(hex.slice(3, 5), 16) || 0;
-    const b = parseInt(hex.slice(5, 7), 16) || 0;
-    return `rgba(${r},${g},${b},${alpha})`;
-  })();
+  const cueBg = resolveSubtitleBgCss(subtitleStyle);
   const cueShadow =
     subtitleStyle.edgeStyle === 'none'
       ? 'none'
@@ -4613,7 +4604,11 @@ export const VideoPlayerModal: React.FC = () => {
                       key={bg}
                       type="button"
                       onClick={() =>
-                        setSubtitleStyle({ ...subtitleStyle, backgroundOpacity: bg })
+                        setSubtitleStyle({
+                          ...subtitleStyle,
+                          backgroundOpacity: bg,
+                          backgroundOpacityPct: defaultOpacityPctForStyle(bg),
+                        })
                       }
                       className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
                         subtitleStyle.backgroundOpacity === bg
@@ -4624,6 +4619,90 @@ export const VideoPlayerModal: React.FC = () => {
                       {bg}
                     </button>
                   ))}
+                </div>
+              </div>
+              <div className="space-y-1.5 border-t border-white/10 pt-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold uppercase tracking-wider text-zinc-400">
+                    Bg Opacity
+                  </span>
+                  <span className="font-mono font-bold text-white">
+                    {resolveSubtitleBgOpacityPct(subtitleStyle)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={resolveSubtitleBgOpacityPct(subtitleStyle)}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setSubtitleStyle({
+                      ...subtitleStyle,
+                      backgroundOpacityPct: val,
+                      backgroundOpacity:
+                        val === 0
+                          ? 'none'
+                          : subtitleStyle.backgroundOpacity === 'none'
+                            ? 'semi'
+                            : subtitleStyle.backgroundOpacity,
+                    });
+                  }}
+                  aria-label="Subtitle background opacity"
+                  className="h-1.5 w-full cursor-pointer accent-white"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Bg Color
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {SUBTITLE_BG_COLOR_PRESETS.map((bgc) => {
+                    const active = (subtitleStyle.backgroundColor ?? '#000000').toLowerCase() === bgc.hex.toLowerCase();
+                    return (
+                      <button
+                        key={bgc.hex}
+                        type="button"
+                        title={bgc.label}
+                        aria-label={`Subtitle background ${bgc.label}`}
+                        onClick={() =>
+                          setSubtitleStyle({
+                            ...subtitleStyle,
+                            backgroundColor: bgc.hex,
+                            ...(resolveSubtitleBgOpacityPct(subtitleStyle) === 0
+                              ? { backgroundOpacity: 'semi', backgroundOpacityPct: 62 }
+                              : {}),
+                          })
+                        }
+                        style={{ backgroundColor: bgc.hex }}
+                        className={`h-5 w-5 rounded-full border border-white/25 ${
+                          active ? 'ring-2 ring-white ring-offset-1 ring-offset-black' : 'opacity-80 hover:opacity-100'
+                        }`}
+                      />
+                    );
+                  })}
+                  <label
+                    title="Custom background color"
+                    className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border border-white/20 bg-white/10 px-1.5 text-[9px] font-bold text-zinc-200 hover:bg-white/20"
+                  >
+                    <span>Custom</span>
+                    <input
+                      type="color"
+                      value={/^#[0-9a-fA-F]{6}$/.test(subtitleStyle.backgroundColor ?? '') ? subtitleStyle.backgroundColor! : '#000000'}
+                      onChange={(e) =>
+                        setSubtitleStyle({
+                          ...subtitleStyle,
+                          backgroundColor: e.target.value,
+                          ...(resolveSubtitleBgOpacityPct(subtitleStyle) === 0
+                            ? { backgroundOpacity: 'semi', backgroundOpacityPct: 62 }
+                            : {}),
+                        })
+                      }
+                      aria-label="Custom subtitle background color"
+                      className="h-3.5 w-3.5 cursor-pointer rounded border-0 bg-transparent p-0"
+                    />
+                  </label>
                 </div>
               </div>
             </div>

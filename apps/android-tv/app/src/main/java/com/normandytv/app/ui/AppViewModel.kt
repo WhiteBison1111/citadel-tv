@@ -554,11 +554,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (supa.isConfigured && supa.accessToken.isNotBlank()) {
             supa = supabaseSync.ensureUserId(supa)
             _state.update { it.copy(supabase = supa) }
-            val refreshed = supabaseSync.refreshSession(supa.accessToken)
-            if (refreshed != null) {
-                _state.update { it.copy(supabase = refreshed, cloudSessionExpired = false) }
-            } else if (supabaseSync.sessionExpired) {
-                _state.update { it.copy(cloudSessionExpired = true, syncStatus = "error") }
+            if (SupabaseSyncClient.isTokenExpiringSoon(supa.accessToken, 120L)) {
+                val refreshed = supabaseSync.refreshSession(supa.accessToken)
+                if (refreshed != null) {
+                    _state.update { it.copy(supabase = refreshed, cloudSessionExpired = false) }
+                } else if (supabaseSync.sessionExpired) {
+                    _state.update { it.copy(cloudSessionExpired = true, syncStatus = "error") }
+                }
             }
             syncFromCloud()
         }

@@ -3,6 +3,7 @@ package com.normandytv.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -647,18 +649,154 @@ fun SettingsScreen(
                         }
                     }
                     item {
-                        SettingsCard("Background Style, Color & Edge") {
+                        val effectiveBgPct = if (state.appearance.subtitleBgStyle == "none") {
+                            0
+                        } else {
+                            state.appearance.subtitleBgOpacityPct.coerceIn(0, 100)
+                        }
+                        val previewBgBase = runCatching {
+                            android.graphics.Color.parseColor(state.appearance.subtitleBgColor)
+                        }.getOrDefault(android.graphics.Color.BLACK)
+                        val previewBgColor = if (effectiveBgPct <= 0) {
+                            Color.Transparent
+                        } else {
+                            Color(previewBgBase).copy(alpha = (effectiveBgPct / 100f).coerceIn(0f, 1f))
+                        }
+                        val previewFgColor = runCatching {
+                            Color(android.graphics.Color.parseColor(state.appearance.subtitleTextColor))
+                        }.getOrDefault(Color.White)
+                        val previewShape = if (state.appearance.subtitleBgStyle == "pill") {
+                            RoundedCornerShape(50)
+                        } else {
+                            RoundedCornerShape(10.dp)
+                        }
+                        val previewFontSize = when (state.appearance.subtitleSize) {
+                            "xs" -> 12.sp
+                            "sm" -> 14.sp
+                            "lg" -> 20.sp
+                            "xl" -> 22.sp
+                            else -> 16.sp
+                        }
+                        val bgColorPresets = listOf(
+                            "#000000" to "Black",
+                            "#18181b" to "Charcoal",
+                            "#334155" to "Slate",
+                            "#0f172a" to "Navy",
+                            "#1e1b4b" to "Indigo",
+                            "#052e16" to "Forest",
+                            "#450a0a" to "Burgundy",
+                            "#292524" to "Espresso",
+                            "#ffffff" to "White",
+                        )
+
+                        SettingsCard("Background Style, Color, Opacity & Edge") {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF14141B))
+                                    .border(1.dp, CitadelColors.Border, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(previewShape)
+                                        .background(previewBgColor)
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        "“The signal came from beneath the fjord.”",
+                                        color = previewFgColor,
+                                        fontSize = previewFontSize,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("none" to "None", "semi" to "Semi", "pill" to "Pill", "solid" to "Solid").forEach { (id, label) ->
+                                listOf(
+                                    Triple("none", "None", 0),
+                                    Triple("semi", "Semi", 62),
+                                    Triple("pill", "Pill", 78),
+                                    Triple("solid", "Solid", 94),
+                                ).forEach { (id, label, pct) ->
                                     TvPillButton(label, accentColor, selected = state.appearance.subtitleBgStyle == id) {
-                                        onUpdateAppearance { it.copy(subtitleBgStyle = id) }
+                                        onUpdateAppearance { it.copy(subtitleBgStyle = id, subtitleBgOpacityPct = pct) }
                                     }
                                 }
                             }
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "Background Opacity: $effectiveBgPct%",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { (effectiveBgPct / 100f).coerceIn(0f, 1f) },
+                                color = accentColor,
+                                trackColor = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape),
+                            )
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("#000000" to "Black", "#18181b" to "Charcoal", "#0f172a" to "Navy").forEach { (hex, label) ->
-                                    TvPillButton(label, accentColor, selected = state.appearance.subtitleBgColor == hex) {
+                            fun setOpacity(nextPct: Int) {
+                                val clamped = nextPct.coerceIn(0, 100)
+                                onUpdateAppearance {
+                                    it.copy(
+                                        subtitleBgOpacityPct = clamped,
+                                        subtitleBgStyle = when {
+                                            clamped == 0 -> "none"
+                                            it.subtitleBgStyle == "none" -> "semi"
+                                            else -> it.subtitleBgStyle
+                                        },
+                                    )
+                                }
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                item { TvPillButton("-10%", accentColor, compact = true) { setOpacity(effectiveBgPct - 10) } }
+                                item { TvPillButton("-5%", accentColor, compact = true) { setOpacity(effectiveBgPct - 5) } }
+                                item { TvPillButton("+5%", accentColor, compact = true) { setOpacity(effectiveBgPct + 5) } }
+                                item { TvPillButton("+10%", accentColor, compact = true) { setOpacity(effectiveBgPct + 10) } }
+                                items(listOf(0, 25, 50, 75, 100), key = { "op-$it" }) { pct ->
+                                    TvPillButton(
+                                        "$pct%",
+                                        accentColor,
+                                        selected = effectiveBgPct == pct,
+                                        compact = true,
+                                    ) { setOpacity(pct) }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "Background Color",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(bgColorPresets, key = { it.first }) { (hex, label) ->
+                                    val c = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(accentColor)
+                                    TvPillButton(
+                                        label,
+                                        if (hex.equals("#000000", true)) accentColor else c,
+                                        selected = state.appearance.subtitleBgColor.equals(hex, true),
+                                        compact = true,
+                                    ) {
                                         onUpdateAppearance { it.copy(subtitleBgColor = hex) }
                                     }
                                 }

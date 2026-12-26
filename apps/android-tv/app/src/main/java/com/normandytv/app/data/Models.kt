@@ -64,6 +64,7 @@ data class AppearancePrefs(
     val subtitleSize: String = "md",
     val subtitleTextColor: String = "#ffffff",
     val subtitleBgStyle: String = "semi",
+    val subtitleBgOpacityPct: Int = 62,
     val subtitleBgColor: String = "#000000",
     val subtitleFont: String = "sans",
     val subtitleEdge: String = "shadow",

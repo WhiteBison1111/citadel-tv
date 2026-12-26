@@ -32,6 +32,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -191,11 +193,12 @@ private fun matchesLang(trackLang: String, trackLabel: String, targetCode: Strin
 private fun buildCaptionStyle(appearance: AppearancePrefs): CaptionStyleCompat {
     val fg = runCatching { AndroidColor.parseColor(appearance.subtitleTextColor) }.getOrDefault(AndroidColor.WHITE)
     val bgBase = runCatching { AndroidColor.parseColor(appearance.subtitleBgColor) }.getOrDefault(AndroidColor.BLACK)
-    val bg = when (appearance.subtitleBgStyle) {
-        "none" -> AndroidColor.TRANSPARENT
-        "solid" -> AndroidColor.argb(240, AndroidColor.red(bgBase), AndroidColor.green(bgBase), AndroidColor.blue(bgBase))
-        "pill" -> AndroidColor.argb(200, AndroidColor.red(bgBase), AndroidColor.green(bgBase), AndroidColor.blue(bgBase))
-        else -> AndroidColor.argb(160, AndroidColor.red(bgBase), AndroidColor.green(bgBase), AndroidColor.blue(bgBase))
+    val bgPct = if (appearance.subtitleBgStyle == "none") 0 else appearance.subtitleBgOpacityPct.coerceIn(0, 100)
+    val bg = if (bgPct <= 0) {
+        AndroidColor.TRANSPARENT
+    } else {
+        val alphaByte = ((bgPct * 255) / 100).coerceIn(0, 255)
+        AndroidColor.argb(alphaByte, AndroidColor.red(bgBase), AndroidColor.green(bgBase), AndroidColor.blue(bgBase))
     }
     val edgeType = when (appearance.subtitleEdge) {
         "outline" -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
@@ -806,17 +809,13 @@ fun CitadelPlayerScreen(
             }
             scrubLoading = false
         } else if (retrieverFailed) {
-            // Tier 2: Pause and temporarily seek ExoPlayer so PixelCopy grabs a real frame even on MKV/HEVC/HLS.
-            if (player.isPlaying) player.pause()
-            delay(260L)
+            // Tier 2: Capture live frame non-destructively after ExoPlayer lands on the sought position (never pause).
+            delay(300L)
             scrubLoading = true
-            liveScrubMoved = true
-            player.seekTo(scrubMs)
-            repeat(12) {
-                delay(65L)
+            repeat(10) {
+                delay(60L)
                 if (player.playbackState == Player.STATE_READY) return@repeat
             }
-            delay(80L)
             val liveBmp = capturePlayerViewFrame(playerViewRef, player.videoSize.width, player.videoSize.height, 320)
             if (liveBmp != null) {
                 thumbCache.put(bucket, liveBmp)
@@ -1125,16 +1124,20 @@ fun CitadelPlayerScreen(
         upNextCountdown = (upNextCountdown ?: 1) - 1
     }
 
-    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive, activeSkipSegment?.first, upNextCountdown != null) {
+    val upNextVisible = request.nextEpisode != null && upNextCountdown != null && errorMsg == null && !anyDrawerOpen
+    val skipSegmentVisible = upNextCountdown == null && activeSkipSegment != null && errorMsg == null && !anyDrawerOpen
+    val floatingActionActive = upNextVisible || skipSegmentVisible
+
+    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive, skipSegmentVisible, upNextVisible) {
         if (isOverlayActive) return@LaunchedEffect
         val target = when {
             showTracksDrawer -> tracksDrawerFocusRequester
             showSourcesDrawer -> sourcesDrawerFocusRequester
             showXRayDrawer -> xrayDrawerFocusRequester
             errorMsg != null -> retryFocusRequester
+            upNextVisible && !controlsVisible -> upNextFocusRequester
+            skipSegmentVisible && !controlsVisible -> skipSegmentFocusRequester
             controlsVisible -> playPauseFocusRequester
-            upNextCountdown != null -> upNextFocusRequester
-            activeSkipSegment != null -> skipSegmentFocusRequester
             else -> rootFocusRequester
         }
         repeat(6) {
@@ -1168,7 +1171,7 @@ fun CitadelPlayerScreen(
     }
     val hiddenSubCount = (subChoices.size - filteredSubs.size).coerceAtLeast(0)
 
-    val overlayActive = controlsVisible || anyDrawerOpen || errorMsg != null
+    val overlayActive = controlsVisible || anyDrawerOpen || errorMsg != null || floatingActionActive
 
     fun handlePlayerBack() {
         when {
@@ -1294,6 +1297,9 @@ fun CitadelPlayerScreen(
                     } else if (code == AndroidKeyEvent.KEYCODE_ESCAPE) {
                         handlePlayerBack()
                         return@onPreviewKeyEvent true
+                    } else if (floatingActionActive && !controlsVisible && code == AndroidKeyEvent.KEYCODE_MENU) {
+                        wakeControls()
+                        return@onPreviewKeyEvent true
                     }
                 }
                 false
@@ -1374,129 +1380,6 @@ fun CitadelPlayerScreen(
                     .padding(horizontal = 18.dp, vertical = 8.dp),
             ) {
                 Text(msg, color = Color(0xFFA7F3D0), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-        }
-
-        if (upNextCountdown == null) {
-            activeSkipSegment?.let { (segKey, label, targetSec) ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 28.dp, bottom = if (controlsVisible) 108.dp else 36.dp)
-                        .focusGroup(),
-                ) {
-                    TvPillButton(
-                        label = label,
-                        icon = Icons.Rounded.SkipNext,
-                        selected = true,
-                        accentColor = accentColor,
-                        compact = true,
-                        modifier = Modifier.focusRequester(skipSegmentFocusRequester),
-                        onClick = {
-                            player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
-                            dismissedSegmentKey = segKey
-                        },
-                    )
-                    TvPillButton(
-                        label = "",
-                        icon = Icons.Rounded.Close,
-                        accentColor = CitadelColors.TextSecondary,
-                        compact = true,
-                        onClick = { dismissedSegmentKey = segKey },
-                    )
-                }
-            }
-        }
-
-        val nextEpCard = request.nextEpisode
-        val countDisplay = upNextCountdown
-        if (nextEpCard != null && countDisplay != null && errorMsg == null && !anyDrawerOpen) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 28.dp, bottom = if (controlsVisible) 108.dp else 36.dp)
-                    .width(300.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xEB111118))
-                    .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                    .padding(14.dp)
-                    .focusGroup(),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        "UP NEXT IN ${countDisplay}s",
-                        color = accentColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                    )
-                    if (request.nextEpisodePrefetched) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0x3310B981))
-                                .border(1.dp, Color(0x6634D399), RoundedCornerShape(50))
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        ) {
-                            Text("Ready", color = Color(0xFF6EE7B7), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "S${"%02d".format(nextEpCard.season)}E${"%02d".format(nextEpCard.episode)}${if (nextEpCard.name.isNotBlank()) " · ${nextEpCard.name}" else ""}",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                nextEpCard.overview?.takeIf { it.isNotBlank() }?.let { ov ->
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        ov,
-                        color = CitadelColors.TextSecondary,
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvPillButton(
-                        label = "Play Next",
-                        icon = Icons.Rounded.SkipNext,
-                        selected = true,
-                        accentColor = accentColor,
-                        compact = true,
-                        modifier = Modifier.focusRequester(upNextFocusRequester).weight(1f),
-                        onClick = {
-                            if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.60f) {
-                                autoMarkedWatched = true
-                                currentOnMarkWatched()
-                            }
-                            transitioningToNext = true
-                            upNextCountdown = null
-                            currentOnPlayNext()
-                        },
-                    )
-                    TvPillButton(
-                        label = "Cancel",
-                        accentColor = CitadelColors.TextSecondary,
-                        compact = true,
-                        onClick = {
-                            upNextCountdown = null
-                            upNextDismissed = true
-                            runCatching { rootFocusRequester.requestFocus() }
-                        },
-                    )
-                }
             }
         }
 
@@ -1749,26 +1632,28 @@ fun CitadelPlayerScreen(
                                         }
                                     }
                                     if (losing) {
-                                        if (liveScrubMoved) {
-                                            player.seekTo(preScrubPosMs)
-                                            if (wasPlayingBeforeScrub) player.play()
-                                            liveScrubMoved = false
-                                        }
                                         scrubMs = -1L
                                         scrubLoading = false
+                                        liveScrubMoved = false
                                     }
                                 }
                                 .onPreviewKeyEvent { evt ->
                                     if (evt.type == KeyEventType.KeyDown && isScrubFocused) {
-                                        val step = if (evt.nativeKeyEvent.repeatCount > 2) 30_000L else 15_000L
+                                        val step = if (evt.nativeKeyEvent.repeatCount > 2) 30_000L else 10_000L
                                         when (evt.nativeKeyEvent.keyCode) {
                                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) - step).coerceIn(0L, durMs)
+                                                val target = ((if (scrubMs >= 0L) scrubMs else posMs) - step).coerceIn(0L, durMs)
+                                                scrubMs = target
+                                                posMs = target
+                                                player.seekTo(target)
                                                 lastInteractionMs = System.currentTimeMillis()
                                                 return@onPreviewKeyEvent true
                                             }
                                             AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) + step).coerceIn(0L, durMs)
+                                                val target = ((if (scrubMs >= 0L) scrubMs else posMs) + step).coerceIn(0L, durMs)
+                                                scrubMs = target
+                                                posMs = target
+                                                player.seekTo(target)
                                                 lastInteractionMs = System.currentTimeMillis()
                                                 return@onPreviewKeyEvent true
                                             }
@@ -1776,25 +1661,17 @@ fun CitadelPlayerScreen(
                                             AndroidKeyEvent.KEYCODE_ENTER,
                                             AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
                                             -> {
-                                                if (scrubMs >= 0L) {
-                                                    player.seekTo(scrubMs)
-                                                    posMs = scrubMs
-                                                    liveScrubMoved = false
-                                                    if (wasPlayingBeforeScrub) player.play()
-                                                    scrubMs = -1L
-                                                    scrubLoading = false
-                                                }
+                                                scrubMs = -1L
+                                                scrubLoading = false
+                                                liveScrubMoved = false
+                                                if (!player.isPlaying) player.play()
                                                 wakeControls()
                                                 return@onPreviewKeyEvent true
                                             }
                                             AndroidKeyEvent.KEYCODE_BACK -> {
-                                                if (liveScrubMoved) {
-                                                    player.seekTo(preScrubPosMs)
-                                                    if (wasPlayingBeforeScrub) player.play()
-                                                    liveScrubMoved = false
-                                                }
                                                 scrubMs = -1L
                                                 scrubLoading = false
+                                                liveScrubMoved = false
                                                 playPauseFocusRequester.requestFocus()
                                                 return@onPreviewKeyEvent true
                                             }
@@ -1861,12 +1738,20 @@ fun CitadelPlayerScreen(
                                         val step = if (evt.nativeKeyEvent.repeatCount > 2) 20_000L else 10_000L
                                         when (evt.nativeKeyEvent.keyCode) {
                                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) - step).coerceIn(0L, liveMaxPos)
+                                                val target = ((if (scrubMs >= 0L) scrubMs else posMs) - step).coerceIn(0L, liveMaxPos)
+                                                scrubMs = target
+                                                posMs = target
+                                                player.seekTo(target)
+                                                liveBehindSec = ((liveWindowDurationMs - target).coerceAtLeast(0L) / 1000L)
                                                 lastInteractionMs = System.currentTimeMillis()
                                                 return@onPreviewKeyEvent true
                                             }
                                             AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                scrubMs = ((if (scrubMs >= 0L) scrubMs else posMs) + step).coerceIn(0L, liveMaxPos)
+                                                val target = ((if (scrubMs >= 0L) scrubMs else posMs) + step).coerceIn(0L, liveMaxPos)
+                                                scrubMs = target
+                                                posMs = target
+                                                player.seekTo(target)
+                                                liveBehindSec = ((liveWindowDurationMs - target).coerceAtLeast(0L) / 1000L)
                                                 lastInteractionMs = System.currentTimeMillis()
                                                 return@onPreviewKeyEvent true
                                             }
@@ -1874,13 +1759,7 @@ fun CitadelPlayerScreen(
                                             AndroidKeyEvent.KEYCODE_ENTER,
                                             AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
                                             -> {
-                                                if (scrubMs >= 0L) {
-                                                    val target = scrubMs.coerceIn(0L, liveMaxPos)
-                                                    player.seekTo(target)
-                                                    posMs = target
-                                                    liveBehindSec = ((liveWindowDurationMs - target).coerceAtLeast(0L) / 1000L)
-                                                    scrubMs = -1L
-                                                }
+                                                scrubMs = -1L
                                                 wakeControls()
                                                 return@onPreviewKeyEvent true
                                             }
@@ -1923,7 +1802,9 @@ fun CitadelPlayerScreen(
                             if (request.isLive) {
                                 seekLiveBy(-10_000L)
                             } else {
-                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                val target = (player.currentPosition - 10_000L).coerceIn(0L, if (durMs > 0L) durMs else Long.MAX_VALUE)
+                                player.seekTo(target)
+                                posMs = target
                             }
                             wakeControls()
                         }
@@ -1943,7 +1824,9 @@ fun CitadelPlayerScreen(
                             if (request.isLive) {
                                 seekLiveBy(10_000L)
                             } else {
-                                player.seekTo(player.currentPosition + 10_000L)
+                                val target = (player.currentPosition + 10_000L).coerceIn(0L, if (durMs > 0L) durMs else Long.MAX_VALUE)
+                                player.seekTo(target)
+                                posMs = target
                             }
                             wakeControls()
                         }
@@ -2038,6 +1921,132 @@ fun CitadelPlayerScreen(
             }
         }
 
+        // Skip Intro / Outro floating pill (placed after controls overlay so it stays on top & clickable)
+        if (skipSegmentVisible) {
+            activeSkipSegment?.let { (segKey, label, targetSec) ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 28.dp, bottom = if (controlsVisible) 118.dp else 36.dp)
+                        .focusGroup(),
+                ) {
+                    TvPillButton(
+                        label = label,
+                        icon = Icons.Rounded.SkipNext,
+                        selected = true,
+                        accentColor = accentColor,
+                        compact = true,
+                        modifier = Modifier.focusRequester(skipSegmentFocusRequester),
+                        onClick = {
+                            player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
+                            posMs = (targetSec * 1000.0).toLong().coerceAtLeast(0L)
+                            dismissedSegmentKey = segKey
+                        },
+                    )
+                    TvPillButton(
+                        label = "",
+                        icon = Icons.Rounded.Close,
+                        accentColor = CitadelColors.TextSecondary,
+                        compact = true,
+                        onClick = { dismissedSegmentKey = segKey },
+                    )
+                }
+            }
+        }
+
+        // Up Next countdown card (placed after controls overlay so it stays on top & clickable)
+        val nextEpCard = request.nextEpisode
+        val countDisplay = upNextCountdown
+        if (nextEpCard != null && countDisplay != null && errorMsg == null && !anyDrawerOpen) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = if (controlsVisible) 118.dp else 36.dp)
+                    .width(300.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xEB111118))
+                    .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .padding(14.dp)
+                    .focusGroup(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "UP NEXT IN ${countDisplay}s",
+                        color = accentColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                    if (request.nextEpisodePrefetched) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x3310B981))
+                                .border(1.dp, Color(0x6634D399), RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text("Ready", color = Color(0xFF6EE7B7), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "S${"%02d".format(nextEpCard.season)}E${"%02d".format(nextEpCard.episode)}${if (nextEpCard.name.isNotBlank()) " · ${nextEpCard.name}" else ""}",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                nextEpCard.overview?.takeIf { it.isNotBlank() }?.let { ov ->
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        ov,
+                        color = CitadelColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvPillButton(
+                        label = "Play Next",
+                        icon = Icons.Rounded.SkipNext,
+                        selected = true,
+                        accentColor = accentColor,
+                        compact = true,
+                        modifier = Modifier.focusRequester(upNextFocusRequester).weight(1f),
+                        onClick = {
+                            if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.60f) {
+                                autoMarkedWatched = true
+                                currentOnMarkWatched()
+                            }
+                            transitioningToNext = true
+                            upNextCountdown = null
+                            currentOnPlayNext()
+                        },
+                    )
+                    TvPillButton(
+                        label = "Cancel",
+                        accentColor = CitadelColors.TextSecondary,
+                        compact = true,
+                        onClick = {
+                            upNextCountdown = null
+                            upNextDismissed = true
+                            runCatching { rootFocusRequester.requestFocus() }
+                        },
+                    )
+                }
+            }
+        }
+
         // Audio / Subtitle Picker Drawer (Respects preferred languages + original language)
         if (showTracksDrawer) {
             Box(
@@ -2107,6 +2116,80 @@ fun CitadelPlayerScreen(
                                 }
                                 player.trackSelectionParameters = builder.build()
                                 showTracksDrawer = false
+                            }
+                        }
+                        item {
+                            val drawerBgPct = if (appearance.subtitleBgStyle == "none") 0 else appearance.subtitleBgOpacityPct.coerceIn(0, 100)
+                            fun setDrawerBgOpacity(nextPct: Int) {
+                                val clamped = nextPct.coerceIn(0, 100)
+                                onUpdateAppearance {
+                                    it.copy(
+                                        subtitleBgOpacityPct = clamped,
+                                        subtitleBgStyle = when {
+                                            clamped == 0 -> "none"
+                                            it.subtitleBgStyle == "none" -> "semi"
+                                            else -> it.subtitleBgStyle
+                                        },
+                                    )
+                                }
+                            }
+                            val bgPresets = listOf(
+                                "#000000" to "Black",
+                                "#18181b" to "Charcoal",
+                                "#334155" to "Slate",
+                                "#0f172a" to "Navy",
+                                "#1e1b4b" to "Indigo",
+                                "#052e16" to "Forest",
+                                "#450a0a" to "Burgundy",
+                                "#292524" to "Espresso",
+                                "#ffffff" to "White",
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Text("SUBTITLE BACKGROUND", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            Text("Opacity: $drawerBgPct%", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { (drawerBgPct / 100f).coerceIn(0f, 1f) },
+                                color = accentColor,
+                                trackColor = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                item { TvPillButton("-10%", accentColor, compact = true) { setDrawerBgOpacity(drawerBgPct - 10) } }
+                                item { TvPillButton("+10%", accentColor, compact = true) { setDrawerBgOpacity(drawerBgPct + 10) } }
+                                items(listOf(0, 50, 100), key = { "drw-op-$it" }) { pct ->
+                                    TvPillButton("$pct%", accentColor, selected = drawerBgPct == pct, compact = true) {
+                                        setDrawerBgOpacity(pct)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(bgPresets, key = { "drw-bg-${it.first}" }) { (hex, label) ->
+                                    val c = runCatching { Color(AndroidColor.parseColor(hex)) }.getOrDefault(accentColor)
+                                    TvPillButton(
+                                        label,
+                                        if (hex.equals("#000000", true)) accentColor else c,
+                                        selected = appearance.subtitleBgColor.equals(hex, true),
+                                        compact = true,
+                                    ) {
+                                        onUpdateAppearance {
+                                            it.copy(
+                                                subtitleBgColor = hex,
+                                                subtitleBgOpacityPct = if (it.subtitleBgStyle == "none") 62 else it.subtitleBgOpacityPct,
+                                                subtitleBgStyle = if (it.subtitleBgStyle == "none") "semi" else it.subtitleBgStyle,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

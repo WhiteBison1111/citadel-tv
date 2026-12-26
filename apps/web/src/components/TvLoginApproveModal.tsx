@@ -64,7 +64,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
   ephemeralKey,
   onClose,
 }) => {
-  const { byok, cloudUserEmail, hydrateFromCloud } = useAppStore();
+  const { byok, cloudUserEmail } = useAppStore();
   const [activeCode, setActiveCode] = useState<string | null>(code);
   const [activeKey, setActiveKey] = useState<string | null>(ephemeralKey);
 
@@ -79,6 +79,11 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [tvSessionPassword, setTvSessionPassword] = useState('');
+  const [mintedTvSession, setMintedTvSession] = useState<{
+    accessToken: string;
+    refreshToken: string;
+    email: string;
+  } | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -124,12 +129,16 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
       setApproved(false);
       setCodeValid(false);
       setStatusLoading(false);
+      setMintedTvSession(null);
+      setTvSessionPassword('');
       return;
     }
     setActiveCode(code);
     setActiveKey(ephemeralKey);
     setApproved(false);
     setErrorMsg(null);
+    setMintedTvSession(null);
+    setTvSessionPassword('');
   }, [open, code, ephemeralKey]);
 
   // Validate code & check current phone session whenever we have a code + key
@@ -293,25 +302,15 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
 
   const handleInlineSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    const client = getSupabaseClient();
-    if (!client) {
-      setErrorMsg('Cloud Sync (Supabase) is not configured on this browser.');
-      return;
-    }
     setSigningIn(true);
     setErrorMsg(null);
     try {
-      const { data, error } = await client.auth.signInWithPassword({
-        email: emailInput.trim(),
-        password: passwordInput,
-      });
-      if (error) throw error;
-      const uid = data.user?.id ?? null;
-      const email = data.user?.email ?? emailInput.trim();
-      setSessionEmail(email);
-      if (uid) {
-        await hydrateFromCloud(uid, email);
-      }
+      // Mint a dedicated in-memory TV session without saving it to this browser's localStorage.
+      // That prevents iOS Safari / mobile browsers from reusing and revoking the TV's refresh token.
+      const dedicated = await mintDedicatedDeviceSession(emailInput.trim(), passwordInput);
+      setMintedTvSession(dedicated);
+      setSessionEmail(dedicated.email);
+      setPasswordInput('');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
@@ -321,30 +320,39 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
 
   const handleApprove = async () => {
     if (!activeCode || !activeKey) return;
-    const client = getSupabaseClient();
-    if (!client) {
-      setErrorMsg('Cloud Sync (Supabase) is not configured on this browser.');
-      return;
-    }
     setApproving(true);
     setErrorMsg(null);
     try {
-      const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-      if (sessionErr || !sessionData.session) {
-        throw new Error('Please sign in first before approving this TV.');
-      }
-      const sess = sessionData.session;
       const supaCfg = getActiveSupabaseConfig();
       const activeWorker =
         byok.customWorkerUrl?.trim() && /^https?:\/\//i.test(byok.customWorkerUrl.trim())
           ? byok.customWorkerUrl.trim().replace(/\/+$/, '')
           : DEFAULT_WORKER_BASE;
 
-      let tvAccessToken = sess.access_token;
-      let tvRefreshToken = sess.refresh_token;
-      let tvEmail = sess.user.email ?? undefined;
-      if (tvSessionPassword.trim() && sess.user.email) {
-        const dedicated = await mintDedicatedDeviceSession(sess.user.email, tvSessionPassword);
+      let tvAccessToken: string;
+      let tvRefreshToken: string;
+      let tvEmail: string | undefined;
+
+      if (mintedTvSession) {
+        tvAccessToken = mintedTvSession.accessToken;
+        tvRefreshToken = mintedTvSession.refreshToken;
+        tvEmail = mintedTvSession.email;
+      } else {
+        const client = getSupabaseClient();
+        if (!client) {
+          throw new Error('Cloud Sync (Supabase) is not configured on this browser.');
+        }
+        const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+        if (sessionErr || !sessionData.session) {
+          throw new Error('Please sign in first before approving this TV.');
+        }
+        const sessEmail = sessionData.session.user.email;
+        if (!sessEmail || !tvSessionPassword.trim()) {
+          throw new Error(
+            'Enter your account password so your TV gets its own independent sign-in (sharing your phone session causes Supabase to sign the TV out after ~1 hour).',
+          );
+        }
+        const dedicated = await mintDedicatedDeviceSession(sessEmail, tvSessionPassword);
         tvAccessToken = dedicated.accessToken;
         tvRefreshToken = dedicated.refreshToken;
         tvEmail = dedicated.email;
@@ -365,6 +373,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
 
       const encryptedBlob = await encryptQrAuthPayload(payload, activeKey);
       await approveTvQrLogin(activeCode, encryptedBlob);
+      setMintedTvSession(null);
       setTvSessionPassword('');
       setApproved(true);
     } catch (err) {
@@ -564,22 +573,32 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
                 </p>
               </div>
 
-              <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <label className="block font-semibold text-white">
-                  Password for dedicated TV session (Recommended)
-                </label>
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  value={tvSessionPassword}
-                  onChange={(e) => setTvSessionPassword(e.target.value)}
-                  placeholder="Optional — autofill works"
-                  className="w-full rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-white placeholder:text-zinc-500"
-                />
-                <p className="text-[10px] leading-relaxed text-zinc-400">
-                  Gives your TV its own independent sign-in so refreshing your phone never signs the TV out. Leave blank for quick approval.
-                </p>
-              </div>
+              {mintedTvSession ? (
+                <div className="flex items-start gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-3 text-emerald-100">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
+                  <p className="text-[11px] leading-relaxed">
+                    <strong>Dedicated TV session ready</strong> — independent from this browser so
+                    your TV won&apos;t get signed out when your phone refreshes.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                  <label className="block font-semibold text-white">
+                    Confirm password for dedicated TV session
+                  </label>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={tvSessionPassword}
+                    onChange={(e) => setTvSessionPassword(e.target.value)}
+                    placeholder="Account password (required for permanent TV sync)"
+                    className="w-full rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-white placeholder:text-zinc-500"
+                  />
+                  <p className="text-[10px] leading-relaxed text-zinc-400">
+                    Gives your TV its own independent Supabase sign-in so refreshing your phone or browser never signs the TV out.
+                  </p>
+                </div>
+              )}
 
               <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] p-3">
                 <input
@@ -615,7 +634,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
 
               <button
                 type="button"
-                disabled={approving}
+                disabled={approving || (!mintedTvSession && !tvSessionPassword.trim())}
                 onClick={() => void handleApprove()}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl accent-bg py-3 text-xs font-bold disabled:opacity-60"
               >

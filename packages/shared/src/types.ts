@@ -815,7 +815,8 @@ export interface SubtitleStyleSettings {
   fontSize: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   textColor: string;
   backgroundOpacity: 'none' | 'semi' | 'pill' | 'solid';
-  backgroundColor?: '#000000' | '#18181b' | '#0f172a';
+  backgroundOpacityPct?: number;
+  backgroundColor?: string;
   fontFamily?: 'sans' | 'rounded' | 'serif' | 'condensed' | 'mono';
   edgeStyle?: 'shadow' | 'outline' | 'none';
 }
