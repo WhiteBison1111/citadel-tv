@@ -61,7 +61,7 @@ const NON_STREAM_URL_RE =
   /\/(?:configure|health)(?:[/?#]|$)|^https?:\/\/(?:www\.)?google\.com(?:\/|$)|premium\.highfly\.to/i;
 
 const SPORTS_PROMO_OR_NOTICE_RE =
-  /please reinstall|token required|upgrade to (?:premium|watch)|christmas sale|tip:\s*use an external player|not scheduled|no sources have been scheduled|visit\s+[\w.-]+\/configure/i;
+  /please reinstall|token required|upgrade to (?:premium|watch)|christmas sale|tip:\s*use an external player|channels\s+may\s+be\s+down\s+before\s+the\s+event|if\s+streams\s+are\s+not\s+working.*external\s+player|not scheduled|no sources have been scheduled|visit\s+[\w.-]+\/configure/i;
 
 const FUTURE_SLOT_MARKER_RE =
   /(?:[·|•]\s*next\s*(?:[·|•]|$)|(?:^|[·|•]\s*)next\s*[|·])/i;

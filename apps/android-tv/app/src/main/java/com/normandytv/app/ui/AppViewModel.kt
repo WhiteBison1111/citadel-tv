@@ -1923,10 +1923,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     selectedMatchLoading = false,
                 )
             }
-            // Sample up to 48 URLs round-robin across (addonName, hostname) so one dead provider
-            // cannot consume all probe slots before checking faster providers.
+            // Prioritize reliable providers (Nebula Sports -> Sports Streams -> other -> Nuvio) before
+            // round-robin bucketing across (addonName, hostname), then probe directly from the TV's residential IP.
+            fun sportsProviderPriority(addonName: String): Int {
+                val n = addonName.lowercase()
+                return when {
+                    n.contains("nebula") -> 3
+                    n.contains("sports streams") || n.contains("highfly") -> 2
+                    n.contains("nuvio") -> 0
+                    else -> 1
+                }
+            }
+            val prioritizedStreams = streams.sortedByDescending { sportsProviderPriority(it.addonName) }
             val buckets = linkedMapOf<String, MutableList<String>>()
-            for (s in streams) {
+            for (s in prioritizedStreams) {
                 val u = s.url?.takeIf { it.startsWith("http", true) } ?: continue
                 val host = runCatching { java.net.URI(u).host?.lowercase() }.getOrNull().orEmpty().ifBlank { "other" }
                 val key = "${s.addonName}|$host"
@@ -1948,25 +1958,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 round++
             }
             if (sampled.isNotEmpty()) {
-                val chunks = sampled.chunked(24)
-                val merged = mutableMapOf<String, StreamHealthInfo>()
-                coroutineScope {
-                    val defs = chunks.map { chunk ->
-                        async { runCatching { workerApi.probeSportsStreams(chunk) }.getOrDefault(emptyMap()) }
-                    }
-                    defs.forEach { d -> merged.putAll(d.await()) }
-                }
-                // Infer failing status on untested URLs from hosts where >=2 probed links failed and 0 passed.
+                val merged = workerApi.probeSportsStreamsDirect(sampled).toMutableMap()
+                // Infer failing status only on non-shared hosts where >= 4 hard transport failures occurred and 0 passed.
+                val sharedProxyHosts = setOf(
+                    "nuviosports.xyz",
+                    "sports.nebulapro.xyz",
+                    "sports.highfly.to",
+                    "addon.plavio.site",
+                )
                 val hostOk = mutableMapOf<String, Int>()
-                val hostDead = mutableMapOf<String, Int>()
+                val hostHardDead = mutableMapOf<String, Int>()
                 val hostReason = mutableMapOf<String, String>()
                 merged.forEach { (u, info) ->
                     val host = runCatching { java.net.URI(u).host?.lowercase() }.getOrNull().orEmpty()
                     if (host.isBlank()) return@forEach
-                    when (info.status) {
-                        "ok" -> hostOk[host] = (hostOk[host] ?: 0) + 1
-                        "dead", "blocked", "timeout" -> {
-                            hostDead[host] = (hostDead[host] ?: 0) + 1
+                    when {
+                        info.status == "ok" -> hostOk[host] = (hostOk[host] ?: 0) + 1
+                        info.status == "blocked" || info.reason == "Unreachable" || info.reason == "Timeout" -> {
+                            hostHardDead[host] = (hostHardDead[host] ?: 0) + 1
                             if (!hostReason.containsKey(host) && !info.reason.isNullOrBlank()) {
                                 hostReason[host] = info.reason
                             }
@@ -1977,7 +1986,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val u = s.url?.takeIf { it.startsWith("http", true) } ?: return@forEach
                     if (merged.containsKey(u)) return@forEach
                     val host = runCatching { java.net.URI(u).host?.lowercase() }.getOrNull().orEmpty()
-                    if (host.isNotBlank() && (hostOk[host] ?: 0) == 0 && (hostDead[host] ?: 0) >= 2) {
+                    if (host.isNotBlank() && host !in sharedProxyHosts && (hostOk[host] ?: 0) == 0 && (hostHardDead[host] ?: 0) >= 4) {
                         val r = hostReason[host]
                         merged[u] = StreamHealthInfo(
                             url = u,

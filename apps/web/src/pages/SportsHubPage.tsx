@@ -7,6 +7,7 @@ import {
   SPORTS_ADDON_PRESETS,
   findSportLeagueByKey,
   getSportCategory,
+  getSportsProviderReliabilityBonus,
   rankAndTrimSportsStreams,
   sportLeagueKey,
   type M3UChannel,
@@ -472,10 +473,15 @@ export const SportsHubPage: React.FC = () => {
 
   const probeCandidateBatch = async (streamsToProbe: MatchedSportStream[], force = false) => {
     if (streamsToProbe.length === 0) return;
-    // Sample round-robin across (sourceName, hostname) so one dead provider (e.g. 67 Kaizu feeds)
-    // doesn't consume all 24 probe slots before checking Leaf/Sports Streams/Nebula.
+    // Prioritize reliable providers (Nebula Sports -> Sports Streams -> other -> Nuvio) before round-robin bucketing
+    // so reliable streams are always probed first even when one addon returns 100+ links.
+    const prioritized = [...streamsToProbe].sort(
+      (a, b) =>
+        getSportsProviderReliabilityBonus(b.sourceName, b.sourceKind) -
+        getSportsProviderReliabilityBonus(a.sourceName, a.sourceKind),
+    );
     const buckets = new Map<string, string[]>();
-    for (const st of streamsToProbe) {
+    for (const st of prioritized) {
       if (!st.url || !/^https?:\/\//i.test(st.url)) continue;
       let host = 'other';
       try {
@@ -514,15 +520,28 @@ export const SportsHubPage: React.FC = () => {
       );
       const results = chunkResults.flat();
       const next: Record<string, StreamProbeResult> = {};
-      const hostStats = new Map<string, { ok: number; dead: number; reason?: string; code?: number }>();
+      const SHARED_PROXY_HOSTS = new Set([
+        'nuviosports.xyz',
+        'sports.nebulapro.xyz',
+        'sports.highfly.to',
+        'addon.plavio.site',
+      ]);
+      const hostStats = new Map<
+        string,
+        { ok: number; hardDead: number; reason?: string; code?: number }
+      >();
       for (const r of results) {
         next[r.url] = r;
         try {
           const h = new URL(r.url).hostname.toLowerCase();
-          const cur = hostStats.get(h) ?? { ok: 0, dead: 0 };
+          const cur = hostStats.get(h) ?? { ok: 0, hardDead: 0 };
           if (r.status === 'ok') cur.ok++;
-          else if (r.status === 'dead' || r.status === 'timeout' || r.status === 'blocked') {
-            cur.dead++;
+          else if (
+            r.status === 'blocked' ||
+            r.reason === 'Unreachable' ||
+            r.reason === 'Timeout'
+          ) {
+            cur.hardDead++;
             if (!cur.reason) cur.reason = r.reason;
             if (!cur.code) cur.code = r.httpCode;
           }
@@ -531,13 +550,14 @@ export const SportsHubPage: React.FC = () => {
           // ignore
         }
       }
-      // Infer failing status on untested URLs from the exact same host when >= 2 probed links failed and 0 passed
+      // Infer failing status only on non-shared hosts where >= 4 hard transport failures occurred and 0 passed.
       for (const st of streamsToProbe) {
         if (!st.url || next[st.url]) continue;
         try {
           const h = new URL(st.url).hostname.toLowerCase();
+          if (SHARED_PROXY_HOSTS.has(h)) continue;
           const hs = hostStats.get(h);
-          if (hs && hs.ok === 0 && hs.dead >= 2) {
+          if (hs && hs.ok === 0 && hs.hardDead >= 4) {
             next[st.url] = {
               url: st.url,
               status: 'dead',

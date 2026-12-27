@@ -3,8 +3,24 @@ import { detectStreamHeight, isBelow720pStream } from './streamFilters.js';
 
 export const MAX_APPROVED_SPORTS_STREAMS = 25;
 
+export function getSportsProviderReliabilityBonus(
+  sourceName?: string,
+  sourceKind?: string,
+): number {
+  const name = (sourceName ?? '').toLowerCase();
+  if (name.includes('nebula')) return 22;
+  if (name.includes('sports streams') || name.includes('highfly') || name.includes('sports.fly')) {
+    return 16;
+  }
+  if (sourceKind === 'byo-m3u') return 14;
+  if (name.includes('nuvio')) return -10;
+  if (sourceKind === 'stremio-addon') return 4;
+  return 0;
+}
+
 export function getSportsStreamQualityScore(
-  stream: Pick<MatchedSportStream, 'badges' | 'cleanTitle' | 'channelName' | 'subtitle'>,
+  stream: Pick<MatchedSportStream, 'badges' | 'cleanTitle' | 'channelName' | 'subtitle'> &
+    Partial<Pick<MatchedSportStream, 'sourceName' | 'sourceKind'>>,
   healthOrLatency?: Pick<StreamProbeResult, 'latencyMs' | 'height' | 'detectedResolution'> | number,
 ): number {
   const latencyMs =
@@ -25,11 +41,15 @@ export function getSportsStreamQualityScore(
     else score = -100;
   }
 
+  if (score >= 0) {
+    score += getSportsProviderReliabilityBonus(stream.sourceName, stream.sourceKind);
+  }
+
   if (/\b(?:50|60)\s?fps\b|\b1080p?(?:50|60)\b|\b720p?(?:50|60)\b/.test(combined)) {
     score += 5;
   }
-  if (typeof latencyMs === 'number' && latencyMs > 2500) {
-    score -= 15;
+  if (typeof latencyMs === 'number' && latencyMs > 4500) {
+    score -= 8;
   }
   return score;
 }

@@ -92,20 +92,33 @@ describe('sportsMatcher ranking, 720p minimum & top-25 trim', () => {
     expect(ranked.invalid.map((s) => s.id)).toContain('dim-low');
   });
 
-  it('penalizes sluggish streams (>2500ms) below snappy 1080p feeds', () => {
+  it('penalizes very sluggish streams (>4500ms) below snappy 1080p feeds and prioritizes provider reliability', () => {
     const streams = [
       makeStream('uhd-sluggish', 'Game 4K', '4K'),
       makeStream('fhd-snappy', 'Game 1080p', '1080p'),
     ];
     const health: Record<string, StreamProbeResult> = {
-      'https://example.com/uhd-sluggish.m3u8': { url: 'https://example.com/uhd-sluggish.m3u8', status: 'ok', latencyMs: 3200 },
+      'https://example.com/uhd-sluggish.m3u8': { url: 'https://example.com/uhd-sluggish.m3u8', status: 'ok', latencyMs: 5200 },
       'https://example.com/fhd-snappy.m3u8': { url: 'https://example.com/fhd-snappy.m3u8', status: 'ok', latencyMs: 200 },
     };
 
-    expect(getSportsStreamQualityScore(streams[0], health[streams[0].url])).toBe(29);
-    expect(getSportsStreamQualityScore(streams[1], health[streams[1].url])).toBe(40);
+    expect(getSportsStreamQualityScore(streams[0], health[streams[0].url])).toBe(40); // 44 + 4 (addon) - 8 (slow)
+    expect(getSportsStreamQualityScore(streams[1], health[streams[1].url])).toBe(44); // 40 + 4 (addon)
     const ranked = rankAndTrimSportsStreams(streams, health);
     expect(ranked.approved.map((s) => s.id)).toEqual(['fhd-snappy', 'uhd-sluggish']);
+
+    const providerStreams: MatchedSportStream[] = [
+      { ...makeStream('nuvio', 'NFL 1080p', '1080p'), sourceName: '🏆 Nuvio Live Sports' },
+      { ...makeStream('ss', 'NFL 1080p', '1080p'), sourceName: 'Sports Streams' },
+      { ...makeStream('nebula', 'NFL 1080p', '1080p'), sourceName: 'Nebula Sports' },
+    ];
+    const pHealth: Record<string, StreamProbeResult> = {
+      [providerStreams[0].url]: { url: providerStreams[0].url, status: 'ok', latencyMs: 180 },
+      [providerStreams[1].url]: { url: providerStreams[1].url, status: 'ok', latencyMs: 220 },
+      [providerStreams[2].url]: { url: providerStreams[2].url, status: 'ok', latencyMs: 250 },
+    };
+    const pRanked = rankAndTrimSportsStreams(providerStreams, pHealth);
+    expect(pRanked.approved.map((s) => s.id)).toEqual(['nebula', 'ss', 'nuvio']);
   });
 
   it('trims 60 approved candidates to top 25 while routing dead/blocked/timeout to invalid', () => {
@@ -153,6 +166,16 @@ describe('sportsMatcher ranking, 720p minimum & top-25 trim', () => {
     expect(isHlsSlateUrl('https://cdn.example.com/live/starting_soon/index.m3u8')).toBe(true);
     expect(isHlsSlateUrl('https://cdn.example.com/offline.m3u8')).toBe(true);
     expect(isHlsSlateUrl('https://east.papacito.cfd/leaf/23332ca-tsn-1/1798095814/seg_23970.ts')).toBe(false);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        title: 'Channels may be down before the event. They will usually go live near kickoff.',
+      }),
+    ).toBe(true);
+    expect(
+      isSportsPlaceholderOrNonStream({
+        title: 'If streams are not working, try using an external player',
+      }),
+    ).toBe(true);
 
     const nowMs = Date.parse('2026-12-25T23:00:00Z');
     expect(

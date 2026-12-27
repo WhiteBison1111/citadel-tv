@@ -1554,7 +1554,7 @@ async function probeSingleStreamUrl(
     return { url: rawUrl, status: 'dead', reason: 'Stream starting soon (slate)' };
   }
 
-  const cacheKey = `sports:probe:v3:${rawUrl}`;
+  const cacheKey = `sports:probe:v4:${rawUrl}`;
   if (!force) {
     const cached = await getCachedJson<StreamProbeResult>(env, cacheKey);
     if (cached) return cached;
@@ -1600,6 +1600,11 @@ async function probeSingleStreamUrl(
       });
     }
 
+    if (contentType.toLowerCase().includes('application/json')) {
+      await res.body?.cancel().catch(() => {});
+      return finish({ url: rawUrl, status: 'dead', httpCode: res.status, latencyMs, reason: 'Notice / non-stream' });
+    }
+
     const looksLikeHls =
       /\.m3u8(\?|$)/i.test(finalUrl) ||
       /mpegurl/i.test(contentType);
@@ -1611,6 +1616,10 @@ async function probeSingleStreamUrl(
       }
       if (isHtmlBody(bodyText, contentType)) {
         return finish({ url: rawUrl, status: 'dead', httpCode: res.status, latencyMs, reason: 'HTML page' });
+      }
+      const trimmedStart = bodyText.trimStart();
+      if (trimmedStart.startsWith('{') || trimmedStart.startsWith('[')) {
+        return finish({ url: rawUrl, status: 'dead', httpCode: res.status, latencyMs, reason: 'Notice / non-stream' });
       }
 
       if (bodyText.trimStart().startsWith('#EXTM3U')) {
@@ -1672,7 +1681,7 @@ async function probeSingleStreamUrl(
           const child = await fetchSafeExternal(firstUri, {
             method: 'GET',
             headers: { Accept: 'application/vnd.apple.mpegurl, */*' },
-            signal: AbortSignal.timeout(4500),
+            signal: AbortSignal.timeout(5500),
           });
           const childCt = child.response.headers.get('content-type') || '';
           if (child.response.status === 403) {
@@ -1737,8 +1746,7 @@ async function probeSingleStreamUrl(
             try {
               const seg = await fetchSafeExternal(firstSeg, {
                 method: 'GET',
-                headers: { Range: 'bytes=0-0' },
-                signal: AbortSignal.timeout(3000),
+                signal: AbortSignal.timeout(4500),
               });
               const totalBytes = parseTotalSegmentBytes(seg.response);
               await seg.response.body?.cancel().catch(() => {});
@@ -1796,8 +1804,7 @@ async function probeSingleStreamUrl(
           try {
             const seg = await fetchSafeExternal(firstUri, {
               method: 'GET',
-              headers: { Range: 'bytes=0-0' },
-              signal: AbortSignal.timeout(3000),
+              signal: AbortSignal.timeout(4500),
             });
             const totalBytes = parseTotalSegmentBytes(seg.response);
             await seg.response.body?.cancel().catch(() => {});

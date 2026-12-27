@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -33,6 +35,14 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         .dns(ResilientDns)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val probeClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -1037,7 +1047,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
 
         val drmRe = Regex("(clear\\s*key|clearkey|widevine|playready|fairplay|nebula\\s*player|plays?\\s+only\\s+in\\s+(?:the\\s+)?nebula|(?:^|[\\s(\\[·|])dash(?:$|[\\s)\\]·|])|\\.mpd(?:[?#]|$))", RegexOption.IGNORE_CASE)
         val nonStreamUrlRe = Regex("/(?:configure|health)(?:[/?#]|$)|^https?://(?:www\\.)?google\\.com(?:/|$)|premium\\.highfly\\.to|(?:^|[/_.-])(?:_?slate|starting[_-]?soon|offline|placeholder|standby|no[_-]?signal|not[_-]?started|coming[_-]?soon|off[_-]?air|intermission|promo[_-]?loop)(?:[/_.-]|$)", RegexOption.IGNORE_CASE)
-        val promoRe = Regex("support us|donat|ko-fi|patreon|please reinstall|token required|upgrade to (?:premium|watch)|christmas sale|tip:\\s*use an external player|not scheduled|no sources have been scheduled|visit\\s+[\\w.-]+/configure", RegexOption.IGNORE_CASE)
+        val promoRe = Regex("support us|donat|ko-fi|patreon|please reinstall|token required|upgrade to (?:premium|watch)|christmas sale|tip:\\s*use an external player|channels\\s+may\\s+be\\s+down\\s+before\\s+the\\s+event|if\\s+streams\\s+are\\s+not\\s+working.*external\\s+player|not scheduled|no sources have been scheduled|visit\\s+[\\w.-]+/configure", RegexOption.IGNORE_CASE)
         val futureSlotRe = Regex("(?:[·|•]\\s*next\\s*(?:[·|•]|$)|(?:^|[·|•]\\s*)next\\s*[|·])|\\b(?:starting\\s+soon|will\\s+be\\s+starting\\s+soon|not\\s+started|coming\\s+soon|standby|off[\\s._-]?air)\\b", RegexOption.IGNORE_CASE)
         val lowResRe = Regex("(?:\\b(?:576|540|480|360|240|[1-6]\\d{2})[pi]\\b|\\b(?:sd|lq|cam|hdcam|hdts|low[\\s._-]?quality|low[\\s._-]?res)\\b|~?\\s*0\\.[0-6]\\d*\\s*mbps|\\b[1-6]\\d{2}\\s*kbps\\b)", RegexOption.IGNORE_CASE)
         val dimRe = Regex("\\b(\\d{3,4})\\s*[x\u00d7]\\s*(\\d{3,4})\\b", RegexOption.IGNORE_CASE)
@@ -1188,6 +1198,260 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             }
         }
         return streams
+    }
+
+    /**
+     * Probes HLS/video stream URLs directly from the TV's residential connection (matching ExoPlayer's
+     * User-Agent & ResilientDns) so Cloudflare datacenter IP blocks/timeouts never falsely hide working streams.
+     */
+    suspend fun probeSportsStreamsDirect(urls: List<String>): Map<String, StreamHealthInfo> = withContext(Dispatchers.IO) {
+        val clean = urls.map { it.trim() }.filter { it.startsWith("http", true) }.distinct().take(64)
+        if (clean.isEmpty()) return@withContext emptyMap()
+
+        val ua = "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        val slateUrlRe = Regex("(?:^|[/_.-])(?:_?slate|starting[_-]?soon|offline|placeholder|standby|no[_-]?signal|not[_-]?started|coming[_-]?soon|off[_-]?air|intermission|promo[_-]?loop)(?:[/_.-]|$)", RegexOption.IGNORE_CASE)
+        val vodEndRe = Regex("#EXT-X-ENDLIST\\b|#EXT-X-PLAYLIST-TYPE\\s*:\\s*VOD\\b", RegexOption.IGNORE_CASE)
+        val resRe = Regex("RESOLUTION\\s*=\\s*\\d+\\s*x\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        val bwRe = Regex("BANDWIDTH\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        val extinfRe = Regex("#EXTINF\\s*:\\s*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+
+        fun resolveUri(base: String, rel: String): String? = runCatching {
+            java.net.URI(base).resolve(rel).toString()
+        }.getOrNull()
+
+        fun firstPlaylistUri(text: String, baseUrl: String): String? {
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isBlank() || line.startsWith("#")) continue
+                return resolveUri(baseUrl, line)
+            }
+            return null
+        }
+
+        fun pickHighestVariant(masterText: String, baseUrl: String): String? {
+            val lines = masterText.lines()
+            var bestUri: String? = null
+            var bestH = -1
+            var bestBw = -1L
+            for (i in lines.indices) {
+                val line = lines[i].trim()
+                if (!line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) continue
+                val h = resRe.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val bw = bwRe.find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                var nextUri: String? = null
+                for (j in i + 1 until lines.size) {
+                    val cand = lines[j].trim()
+                    if (cand.isBlank() || cand.startsWith("#")) continue
+                    nextUri = cand
+                    break
+                }
+                if (nextUri == null) continue
+                if (h > bestH || (h == bestH && bw > bestBw)) {
+                    val abs = resolveUri(baseUrl, nextUri) ?: continue
+                    bestUri = abs
+                    bestH = h
+                    bestBw = bw
+                }
+            }
+            return bestUri ?: firstPlaylistUri(masterText, baseUrl)
+        }
+
+        fun hasSlateSegment(mediaText: String, baseUrl: String): Boolean {
+            var checked = 0
+            for (rawLine in mediaText.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isBlank() || line.startsWith("#")) continue
+                checked++
+                val abs = resolveUri(baseUrl, line) ?: line
+                if (slateUrlRe.containsMatchIn(abs)) return true
+                if (checked >= 3) break
+            }
+            return false
+        }
+
+        fun readBoundedUtf8(res: okhttp3.Response, maxBytes: Int = 32768): String {
+            val source = res.body?.source() ?: return ""
+            return runCatching {
+                source.request(maxBytes.toLong())
+                val snap = source.buffer.snapshot()
+                val take = snap.size.coerceAtMost(maxBytes)
+                String(snap.toByteArray(), 0, take, Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+
+        fun formatHeight(h: Int): String = when {
+            h >= 2160 -> "4K"
+            h >= 1440 -> "1440p"
+            h >= 1080 -> "1080p"
+            h >= 720 -> "720p"
+            else -> "${h}p"
+        }
+
+        fun probeOne(url: String): StreamHealthInfo {
+            if (slateUrlRe.containsMatchIn(url)) {
+                return StreamHealthInfo(url = url, status = "dead", reason = "Stream starting soon (slate)")
+            }
+            val startMs = System.currentTimeMillis()
+            var detectedHeight: Int? = null
+            var detectedRes: String? = null
+            fun elapsed() = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+
+            return try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", ua)
+                    .header("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, video/*, */*")
+                    .get()
+                    .build()
+                probeClient.newCall(req).execute().use { res ->
+                    val ct = res.header("Content-Type").orEmpty().lowercase()
+                    val finalUrl = res.request.url.toString()
+                    if (res.code == 403) {
+                        return StreamHealthInfo(url, "blocked", elapsed(), "HTTP 403")
+                    }
+                    if (!res.isSuccessful && res.code != 206) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "HTTP ${res.code}")
+                    }
+                    if (ct.contains("application/json")) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "Notice / non-stream")
+                    }
+                    if (ct.contains("text/html")) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "HTML page")
+                    }
+                    val looksHls = finalUrl.contains(".m3u8", true) || ct.contains("mpegurl") || ct.contains("text/")
+                    if (!looksHls) {
+                        return StreamHealthInfo(url, "ok", elapsed())
+                    }
+                    val bodyText = readBoundedUtf8(res, 32768)
+                    val trimmed = bodyText.trimStart()
+                    if (trimmed.isBlank()) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "Empty playlist")
+                    }
+                    val leadLower = trimmed.take(120).lowercase()
+                    if (leadLower.startsWith("<!doctype") || leadLower.startsWith("<html") || leadLower.startsWith("<script")) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "HTML page")
+                    }
+                    if (leadLower.startsWith("{") || leadLower.startsWith("[")) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "Notice / non-stream")
+                    }
+                    if (!trimmed.startsWith("#EXTM3U")) {
+                        return StreamHealthInfo(url, "ok", elapsed())
+                    }
+                    if (slateUrlRe.containsMatchIn(finalUrl)) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "Stream starting soon (slate)")
+                    }
+                    val isMaster = bodyText.contains("#EXT-X-STREAM-INF", ignoreCase = true)
+                    val nextUri = if (isMaster) pickHighestVariant(bodyText, finalUrl) else firstPlaylistUri(bodyText, finalUrl)
+                    if (nextUri == null) {
+                        return StreamHealthInfo(url, "dead", elapsed(), "Empty HLS")
+                    }
+
+                    val mediaText: String
+                    val mediaBaseUrl: String
+                    if (isMaster) {
+                        val maxH = resRe.findAll(bodyText).mapNotNull { it.groupValues[1].toIntOrNull() }.filter { it in 180..4320 }.maxOrNull()
+                        if (maxH != null) {
+                            detectedHeight = maxH
+                            detectedRes = formatHeight(maxH)
+                            if (maxH < 720) {
+                                return StreamHealthInfo(url, "dead", elapsed(), "Below 720p ($detectedRes)", maxH, detectedRes)
+                            }
+                        }
+                        val maxBw = bwRe.findAll(bodyText).mapNotNull { it.groupValues[1].toLongOrNull() }.maxOrNull()
+                        if (maxBw != null && maxBw < 650_000L) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Low-bitrate slate", detectedHeight, detectedRes)
+                        }
+                        if (slateUrlRe.containsMatchIn(nextUri)) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Stream starting soon (slate)", detectedHeight, detectedRes)
+                        }
+                        val childReq = Request.Builder()
+                            .url(nextUri)
+                            .header("User-Agent", ua)
+                            .header("Accept", "application/vnd.apple.mpegurl, */*")
+                            .get()
+                            .build()
+                        val childPair = probeClient.newCall(childReq).execute().use { cres ->
+                            val cct = cres.header("Content-Type").orEmpty().lowercase()
+                            if (cres.code == 403) return StreamHealthInfo(url, "blocked", elapsed(), "Child HTTP 403", detectedHeight, detectedRes)
+                            if (!cres.isSuccessful && cres.code != 206) {
+                                return StreamHealthInfo(url, "dead", elapsed(), "Child HTTP ${cres.code}", detectedHeight, detectedRes)
+                            }
+                            if (cct.contains("text/html")) {
+                                return StreamHealthInfo(url, "dead", elapsed(), "Invalid child playlist", detectedHeight, detectedRes)
+                            }
+                            cres.request.url.toString() to readBoundedUtf8(cres, 16384)
+                        }
+                        mediaBaseUrl = childPair.first
+                        mediaText = childPair.second
+                        if (mediaText.isBlank()) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Empty child playlist", detectedHeight, detectedRes)
+                        }
+                        if (slateUrlRe.containsMatchIn(mediaBaseUrl) || hasSlateSegment(mediaText, mediaBaseUrl)) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Stream starting soon (slate)", detectedHeight, detectedRes)
+                        }
+                        if (vodEndRe.containsMatchIn(mediaText)) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Placeholder slate (VOD)", detectedHeight, detectedRes)
+                        }
+                    } else {
+                        if (!bodyText.contains("#EXTINF", ignoreCase = true)) {
+                            return StreamHealthInfo(url, "ok", elapsed())
+                        }
+                        if (hasSlateSegment(bodyText, finalUrl)) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Stream starting soon (slate)")
+                        }
+                        if (vodEndRe.containsMatchIn(bodyText)) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Placeholder slate (VOD)")
+                        }
+                        mediaBaseUrl = finalUrl
+                        mediaText = bodyText
+                    }
+
+                    val segUri = firstPlaylistUri(mediaText, mediaBaseUrl)
+                    if (segUri != null) {
+                        if (slateUrlRe.containsMatchIn(segUri)) {
+                            return StreamHealthInfo(url, "dead", elapsed(), "Stream starting soon (slate)", detectedHeight, detectedRes)
+                        }
+                        val segReq = Request.Builder()
+                            .url(segUri)
+                            .header("User-Agent", ua)
+                            .get()
+                            .build()
+                        probeClient.newCall(segReq).execute().use { sres ->
+                            if (sres.code == 403) {
+                                return StreamHealthInfo(url, "blocked", elapsed(), "Segment HTTP 403", detectedHeight, detectedRes)
+                            }
+                            if (!sres.isSuccessful && sres.code != 206) {
+                                return StreamHealthInfo(url, "dead", elapsed(), "Segment HTTP ${sres.code}", detectedHeight, detectedRes)
+                            }
+                            val contentLen = sres.header("Content-Length")?.toLongOrNull()
+                            val extinf = extinfRe.find(mediaText)?.groupValues?.get(1)?.toDoubleOrNull()
+                            if (contentLen != null && contentLen > 0L && extinf != null && extinf >= 2.0) {
+                                val kbps = ((contentLen * 8.0) / (extinf * 1000.0)).toInt()
+                                if (kbps < 350) {
+                                    return StreamHealthInfo(url, "dead", elapsed(), "Static slate (~$kbps kbps)", detectedHeight, detectedRes)
+                                }
+                            }
+                        }
+                    }
+
+                    StreamHealthInfo(url, "ok", elapsed(), height = detectedHeight, detectedResolution = detectedRes)
+                }
+            } catch (_: java.net.SocketTimeoutException) {
+                StreamHealthInfo(url, "timeout", elapsed(), "Timeout", detectedHeight, detectedRes)
+            } catch (_: Throwable) {
+                StreamHealthInfo(url, "dead", elapsed(), "Unreachable", detectedHeight, detectedRes)
+            }
+        }
+
+        val sem = Semaphore(14)
+        val out = coroutineScope {
+            clean.map { u ->
+                async {
+                    sem.withPermit { u to probeOne(u) }
+                }
+            }.awaitAll()
+        }
+        out.toMap()
     }
 
     suspend fun probeSportsStreams(urls: List<String>, force: Boolean = false): Map<String, StreamHealthInfo> = runCatching {

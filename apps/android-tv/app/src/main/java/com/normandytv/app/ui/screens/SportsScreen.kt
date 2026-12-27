@@ -143,6 +143,16 @@ private fun isBelow720pSportsStream(
     return false
 }
 
+private fun sportsProviderReliabilityBonus(stream: ResolvedStream): Int {
+    val name = stream.addonName.lowercase()
+    return when {
+        name.contains("nebula") -> 22
+        name.contains("sports streams") || name.contains("highfly") || name.contains("sports.fly") -> 16
+        name.contains("nuvio") -> -10
+        else -> 4
+    }
+}
+
 private fun sportsQualityScore(
     stream: ResolvedStream,
     health: com.normandytv.app.data.StreamHealthInfo?,
@@ -155,10 +165,13 @@ private fun sportsQualityScore(
         h >= 720 -> 22
         else -> -100
     }
+    if (score >= 0) {
+        score += sportsProviderReliabilityBonus(stream)
+    }
     val combined = listOfNotNull(stream.badges.resolution, stream.cleanTitle, stream.rawTitle, stream.subtitle).joinToString(" ")
     if (FPS_HIGH_RE.containsMatchIn(combined)) score += 5
     val latencyMs = health?.latencyMs
-    if (latencyMs != null && latencyMs > 2500) score -= 15
+    if (latencyMs != null && latencyMs > 4500) score -= 8
     return score
 }
 
@@ -544,9 +557,9 @@ fun SportsMatchHubOverlay(
                                 if (workingStreams.isNotEmpty()) {
                                     Text(
                                         if (totalApprovedCount > workingStreams.size) {
-                                            "Top ${workingStreams.size} of $totalApprovedCount · Highest Quality & Lowest Latency"
+                                            "Top ${workingStreams.size} of $totalApprovedCount · Sorted by Reliability, Quality & Latency"
                                         } else {
-                                            "Sorted by Highest Quality & Lowest Latency"
+                                            "Sorted by Reliability, Quality & Latency"
                                         },
                                         color = CitadelColors.TextSecondary,
                                         fontSize = 11.sp,
