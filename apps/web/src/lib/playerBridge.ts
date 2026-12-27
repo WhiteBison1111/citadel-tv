@@ -122,6 +122,7 @@ export interface ExoPlayerBridgePlugin {
     positionSec: number;
     durationSec: number;
     isPlaying: boolean;
+    isBuffering?: boolean;
     behindLiveSec?: number;
     liveSeekable?: boolean;
   }>;
@@ -459,9 +460,10 @@ export async function mountSinglePlayer(
   // so route both through the Worker proxy upfront when available.
   const shouldApplyProxyUpfront = Boolean(
     !options.transmux &&
-      !isIos &&
       isExternal &&
-      (options.forceCorsProxy || isInsecureOnHttps || (options.useCorsProxy && isHlsStream)),
+      (options.forceCorsProxy ||
+        isInsecureOnHttps ||
+        (!isIos && options.useCorsProxy && isHlsStream)),
   );
   const usingDesktopDirect = Boolean(desktopBridge && !isHlsStream && options.disableAnonymousCors);
   const resolvedUrl =
@@ -539,30 +541,53 @@ export async function mountSinglePlayer(
   videoEl.setAttribute('x-webkit-airplay', 'allow');
 
   const onLoadedMeta = () => {
+    delete videoEl.dataset.proxyRetryPending;
     if (startSec > 0) {
       videoEl.currentTime = startSec;
     }
     if (typeof options.playbackRate === 'number' && options.playbackRate > 0) {
       videoEl.playbackRate = options.playbackRate;
     }
-    safePlay(videoEl);
+    if (videoEl.paused) {
+      safePlay(videoEl);
+    }
   };
   const onNativeError = () => {
-    if (isIos || !isExternal || options.transmux) return;
+    if (!isExternal || options.transmux) {
+      delete videoEl.dataset.proxyRetryPending;
+      return;
+    }
+    if (isIos) {
+      if (!shouldApplyProxyUpfront && !options.forceCorsProxy) {
+        videoEl.dataset.proxyRetryPending = '1';
+        void mountSinglePlayer(videoEl, rawUrl, { ...options, forceCorsProxy: true });
+        return;
+      }
+      delete videoEl.dataset.proxyRetryPending;
+      return;
+    }
     if (!shouldApplyProxyUpfront && !options.disableAnonymousCors) {
+      videoEl.dataset.proxyRetryPending = '1';
       void mountSinglePlayer(videoEl, rawUrl, { ...options, disableAnonymousCors: true });
     } else if (!shouldApplyProxyUpfront && !options.forceCorsProxy) {
+      videoEl.dataset.proxyRetryPending = '1';
       void mountSinglePlayer(videoEl, rawUrl, { ...options, forceCorsProxy: true });
     } else if (!options.forceHls && Hls.isSupported()) {
       // Extensionless IPTV/sports endpoints (e.g. /play/token) often return HLS playlists
+      videoEl.dataset.proxyRetryPending = '1';
       void mountSinglePlayer(videoEl, rawUrl, {
         ...options,
         forceCorsProxy: true,
         forceHls: true,
       });
+    } else {
+      delete videoEl.dataset.proxyRetryPending;
     }
   };
 
+  if (options.forceCorsProxy || options.disableAnonymousCors || options.forceHls) {
+    delete videoEl.dataset.proxyRetryPending;
+  }
   videoEl.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
   videoEl.addEventListener('error', onNativeError, { once: true });
   videoEl.src = resolvedUrl;
@@ -716,6 +741,7 @@ export async function getActivePlayerPosition(
   positionSec: number;
   durationSec: number;
   isPlaying: boolean;
+  isBuffering?: boolean;
   behindLiveSec?: number;
   liveSeekable?: boolean;
 }> {

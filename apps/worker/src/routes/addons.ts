@@ -6,6 +6,7 @@ import {
   extractFileSize,
   isBelow720pStream,
   isBlockedDrmOrDashStream,
+  isMismatchedVodStreamTitle,
   normalizeManifestUrl,
   optimizeTitle,
   type DebridProvider,
@@ -213,11 +214,47 @@ function shouldQueryAddonForStreams(
   return true;
 }
 
+async function resolveCinemetaTitleMeta(
+  env: WorkerEnv,
+  mediaType: string,
+  rawId: string,
+): Promise<{ title?: string; releaseYear?: string } | null> {
+  if (mediaType !== 'movie' && mediaType !== 'series') return null;
+  const baseImdbId = rawId.split(':')[0]?.trim();
+  if (!baseImdbId || !/^tt\d+$/i.test(baseImdbId)) return null;
+
+  const cacheKey = `cinemeta:meta:${mediaType}:${baseImdbId}`;
+  const cached = await getCachedJson<{ title?: string; releaseYear?: string }>(env, cacheKey);
+  if (cached?.title) return cached;
+
+  try {
+    const res = await fetch(
+      `https://v3-cinemeta.strem.io/meta/${encodeURIComponent(mediaType)}/${encodeURIComponent(baseImdbId)}.json`,
+      { signal: AbortSignal.timeout(1800) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      meta?: { name?: string; releaseInfo?: string | number; year?: string | number };
+    };
+    const title = data.meta?.name?.trim();
+    const rawYear = data.meta?.releaseInfo ?? data.meta?.year;
+    const releaseYear = rawYear !== undefined && rawYear !== null ? String(rawYear).trim() : undefined;
+    if (!title) return null;
+    const info = { title, releaseYear };
+    await setCachedJson(env, cacheKey, info, 86400);
+    return info;
+  } catch {
+    return null;
+  }
+}
+
 addonRoutes.post('/addons/streams', async (c) => {
   const body = await c.req.json<{
     addons: InstalledAddon[];
     type: string;
     id: string;
+    title?: string;
+    releaseYear?: string | number;
     optimizerConfig?: TitleOptimizerConfig;
   }>();
 
@@ -226,52 +263,61 @@ addonRoutes.post('/addons/streams', async (c) => {
     shouldQueryAddonForStreams(a, body.type, body.id),
   );
 
-  const results = await Promise.allSettled(
-    enabledAddons.map(async (addon) => {
-      const url = addonResourceUrl(addon.manifestUrl, 'stream', body.type, body.id);
-      const res = await fetch(url, { signal: AbortSignal.timeout(6500) });
-      if (!res.ok) return [] as ResolvedStream[];
-      const payload = (await res.json()) as { streams?: StremioStream[] };
+  const isVod = body.type === 'movie' || body.type === 'series';
+  const expectedMetaPromise =
+    !body.title?.trim() && isVod && /^tt\d+/i.test(body.id)
+      ? resolveCinemetaTitleMeta(c.env, body.type, body.id)
+      : Promise.resolve(null);
 
-      return (payload.streams ?? [])
-        .filter((stream) => !isBlockedDrmOrDashStream(stream))
-        .map((stream, index): ResolvedStream => {
-        const raw = [stream.name, stream.title, stream.description].filter(Boolean).join(' · ') || 'Stream';
-        const optimized = optimizeTitle(stream.title ?? stream.name ?? raw, optConfig);
-        const fullText = `${raw} ${stream.behaviorHints?.filename ?? ''} ${stream.url ?? ''}`;
-        const audioTag = detectAudioTag(fullText);
-        const sizeText = extractFileSize(fullText);
-        const webReady = isWebReadyStream(stream, fullText, audioTag);
-        const languages = detectStreamLanguages(fullText);
-        const badges = {
-          ...optimized.extractedBadges,
-          ...(languages.length > 0 ? { language: languages.join(' / ') } : {}),
-        };
-        return {
-          id: `${addon.id}-${index}-${stream.infoHash ?? stream.url ?? index}`,
-          addonId: addon.id,
-          addonName: addon.name,
-          rawTitle: raw,
-          cleanTitle: optimized.cleanTitle,
-          subtitle: stream.description || stream.behaviorHints?.filename || addon.name,
-          url: stream.url,
-          infoHash: stream.infoHash,
-          fileIdx: stream.fileIdx,
-          badges,
-          languages,
-          originalIndex: index,
-          isDebridCached:
-            /\[(?:rd|tb|ad|pm|ed|dl|oc)\+\]|⚡|cached|instant/i.test(raw) &&
-            !/⏳|\[(?:rd|tb|ad|pm|ed)\s*(?:download|-)\]|uncached/i.test(raw),
-          webCompatible: webReady,
-          bingeGroup: stream.behaviorHints?.bingeGroup,
-          audioTag,
-          sizeText,
-          webAudioSafe: webReady,
-        };
-      });
-    }),
-  );
+  const [results, fetchedMeta] = await Promise.all([
+    Promise.allSettled(
+      enabledAddons.map(async (addon) => {
+        const url = addonResourceUrl(addon.manifestUrl, 'stream', body.type, body.id);
+        const res = await fetch(url, { signal: AbortSignal.timeout(6500) });
+        if (!res.ok) return [] as ResolvedStream[];
+        const payload = (await res.json()) as { streams?: StremioStream[] };
+
+        return (payload.streams ?? [])
+          .filter((stream) => !isBlockedDrmOrDashStream(stream))
+          .map((stream, index): ResolvedStream => {
+            const raw = [stream.name, stream.title, stream.description].filter(Boolean).join(' · ') || 'Stream';
+            const optimized = optimizeTitle(stream.title ?? stream.name ?? raw, optConfig);
+            const fullText = `${raw} ${stream.behaviorHints?.filename ?? ''} ${stream.url ?? ''}`;
+            const audioTag = detectAudioTag(fullText);
+            const sizeText = extractFileSize(fullText);
+            const webReady = isWebReadyStream(stream, fullText, audioTag);
+            const languages = detectStreamLanguages(fullText);
+            const badges = {
+              ...optimized.extractedBadges,
+              ...(languages.length > 0 ? { language: languages.join(' / ') } : {}),
+            };
+            return {
+              id: `${addon.id}-${index}-${stream.infoHash ?? stream.url ?? index}`,
+              addonId: addon.id,
+              addonName: addon.name,
+              rawTitle: raw,
+              cleanTitle: optimized.cleanTitle,
+              subtitle: stream.description || stream.behaviorHints?.filename || addon.name,
+              url: stream.url,
+              infoHash: stream.infoHash,
+              fileIdx: stream.fileIdx,
+              badges,
+              languages,
+              originalIndex: index,
+              isDebridCached:
+                /\[(?:rd|tb|ad|pm|ed|dl|oc)\+\]|⚡|cached|instant/i.test(raw) &&
+                !/⏳|\[(?:rd|tb|ad|pm|ed)\s*(?:download|-)\]|uncached/i.test(raw),
+              webCompatible: webReady,
+              bingeGroup: stream.behaviorHints?.bingeGroup,
+              audioTag,
+              sizeText,
+              webAudioSafe: webReady,
+            };
+          });
+      }),
+    ),
+    expectedMetaPromise,
+  ]);
 
   const rawStreams: ResolvedStream[] = [];
   for (const r of results) {
@@ -280,11 +326,27 @@ addonRoutes.post('/addons/streams', async (c) => {
     }
   }
 
+  // Filter out wrong-title/wrong-year/featurette streams (e.g. mockbuster "Doomsday Avengers" for "Avengers: Doomsday").
+  const expectedTitle = body.title?.trim() || fetchedMeta?.title;
+  const expectedYear =
+    body.type === 'movie'
+      ? body.releaseYear !== undefined && body.releaseYear !== null && String(body.releaseYear).trim() !== ''
+        ? body.releaseYear
+        : fetchedMeta?.releaseYear
+      : undefined;
+
+  const titleMatchedStreams =
+    isVod && expectedTitle
+      ? rawStreams.filter(
+          (s) => !isMismatchedVodStreamTitle(`${s.rawTitle} ${s.subtitle ?? ''}`, expectedTitle, expectedYear),
+        )
+      : rawStreams;
+
   // Enforce 720p minimum for VOD streams whenever at least one >= 720p/unlabelled stream exists.
-  const hdOrBetter = rawStreams.filter(
+  const hdOrBetter = titleMatchedStreams.filter(
     (s) => !isBelow720pStream(`${s.rawTitle} ${s.subtitle ?? ''}`, s.badges.resolution),
   );
-  const streams = hdOrBetter.length > 0 ? hdOrBetter : rawStreams;
+  const streams = hdOrBetter.length > 0 ? hdOrBetter : titleMatchedStreams;
 
   return c.json({ streams });
 });

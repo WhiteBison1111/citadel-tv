@@ -284,6 +284,13 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
           selectedTitle.type,
           streamTargetId,
           titleOptimizer,
+          {
+            title: detailsRes?.title || mergedTitle.name,
+            releaseYear:
+              selectedTitle.type === 'movie'
+                ? detailsRes?.releaseYear || mergedTitle.releaseInfo
+                : undefined,
+          },
         ).catch(() => []);
 
         if (cancelled) return;
@@ -457,6 +464,10 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
         selectedTitle.type,
         targetId,
         titleOptimizer,
+        {
+          title: enrichedMeta.name,
+          releaseYear: selectedTitle.type === 'movie' ? enrichedMeta.releaseInfo : undefined,
+        },
       );
       setDetailStreams(streams);
     } catch {

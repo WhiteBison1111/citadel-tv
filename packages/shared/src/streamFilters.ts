@@ -180,3 +180,179 @@ export function isSportsPlaceholderOrNonStream(opts: {
 
   return false;
 }
+
+const VOD_TITLE_STOP_WORDS = new Set([
+  'the', 'a', 'an', 'of', 'and', 'in', 'to', 'for', 'at', 'by', 'on',
+]);
+
+const VOD_TECH_TOKENS = new Set([
+  '2160p', '1440p', '1080p', '1080i', '720p', '576p', '540p', '480p', '360p', '240p',
+  '4k', 'uhd', 'fhd', 'hd', 'sd', 'hdr', 'hdr10', 'hdr10plus', 'dv', 'dovi', 'dolby', 'vision', 'sdr',
+  '10bit', '8bit', 'web', 'dl', 'webdl', 'webrip', 'bluray', 'bdrip', 'brrip', 'remux', 'hdtv',
+  'dvdrip', 'hdrip', 'cam', 'hdcam', 'ts', 'hdts', 'tc', 'telesync', 'scr', 'dvdscr',
+  'avc', 'hevc', 'x264', 'x265', 'h264', 'h265', 'av1', 'xvid', 'mpeg2',
+  'aac', 'ac3', 'eac3', 'dd', 'ddp', 'dd5', 'ddp5', 'dts', 'dtshd', 'atmos', 'truehd', 'flac', 'mp3', 'opus', 'pcm',
+  'multi', 'dual', 'audio', 'dub', 'dubbed', 'sub', 'subs', 'subbed',
+  'mkv', 'mp4', 'avi', 'mov', 'm4v', 'webm', 'clean', 'proper', 'repack', 'extended', 'unrated', 'imax',
+  'english', 'eng', 'hindi', 'tamil', 'telugu', 'spanish', 'french', 'german', 'italian', 'portuguese',
+  'russian', 'japanese', 'korean', 'chinese', 'plaviohd', 'torrentio', 'comet', 'meteor', 'pikashow', 'hdhub4u', 'movies4u',
+  'direct', 'stream', 'source', 'proxy', 'debrid', 'link', 'video', 'movie', 'series', 'episode', 'season', 'watch', 'play', 'cdn', 'server',
+]);
+
+const VOD_BONUS_OR_FEATURETTE_RE =
+  /\b(?:special\s+look|world\s+premiere|behind\s+the\s+scenes|making\s+of|featurette|official\s+trailer|teaser\s+trailer|sneak\s+peek)\b/i;
+
+const ROMAN_NUMERAL_MAP: Record<string, string> = {
+  ii: '2',
+  iii: '3',
+  iv: '4',
+  v: '5',
+  vi: '6',
+  vii: '7',
+  viii: '8',
+  ix: '9',
+  x: '10',
+};
+
+function normalizeVodToken(token: string): string {
+  const lower = token.toLowerCase();
+  return ROMAN_NUMERAL_MAP[lower] ?? lower;
+}
+
+function tokenizeVodWords(raw: string): string[] {
+  const normalized = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!normalized) return [];
+  const rawTokens = normalized.split(/\s+/).filter(Boolean);
+  if (rawTokens.length > 1 && (rawTokens[0] === 'the' || rawTokens[0] === 'a' || rawTokens[0] === 'an')) {
+    rawTokens.shift();
+  }
+  return rawTokens.map(normalizeVodToken);
+}
+
+function extractDeclaredVodTitle(streamText: string): string {
+  const text = (streamText || '').replace(/\r?\n/g, ' ').trim();
+  if (!text) return '';
+
+  // 1) AIOStreams-style formatted label with movie clapper emoji `🎬`
+  const clapperIdx = text.indexOf('🎬');
+  if (clapperIdx >= 0) {
+    let slice = text.slice(clapperIdx + '🎬'.length).trim();
+    slice = slice.split(/[|🎥🎞🎧🔊🌐📦⏱🌱🔍]/u)[0]?.trim() ?? slice;
+    slice = slice.replace(/\(\s*(?:19[2-9]\d|20[0-3]\d)\s*\).*$/u, '').trim();
+    slice = slice.replace(/\s+\b(?:19[2-9]\d|20[0-3]\d)\b.*$/u, '').trim();
+    slice = slice.replace(/\.(?:mkv|mp4|avi|mov|m4v|webm)\b.*$/i, '').trim();
+    if (slice) return slice;
+  }
+
+  // 2) Generic release / addon line: strip provider badges, then stop at year, resolution, or SxxEyy
+  let candidate = text
+    .replace(/^\[[^\]]+\]\s*/g, '')
+    .replace(/^(?:torrentio|comet|meteor|plaviohd|mediafusion|stremthru|jackettio)\b[^·|]*[·|]\s*/i, '')
+    .replace(/^[^·|]{1,36}⚡\s*[·|]\s*/u, '')
+    .trim();
+
+  candidate = candidate.split(/[|]/)[0]?.trim() ?? candidate;
+  const cutMatch = candidate.match(
+    /\s*(?:\(\s*(?:19[2-9]\d|20[0-3]\d)\s*\)|(?<![a-z0-9])(?:19[2-9]\d|20[0-3]\d)(?![a-z0-9])|\b(?:2160p|1440p|1080[pi]?|720[pi]?|480p|4k|uhd)\b|\bS\d{1,2}\s*E\d{1,3}\b|\b(?:web-?dl|webrip|blu-?ray|remux|hdtv|hdcam|telesync)\b)/i,
+  );
+  if (cutMatch && cutMatch.index !== undefined && cutMatch.index > 0) {
+    candidate = candidate.slice(0, cutMatch.index).trim();
+  }
+  candidate = candidate.replace(/\.(?:mkv|mp4|avi|mov|m4v|webm)\b.*$/i, '').trim();
+  return candidate;
+}
+
+function isOrderedSubsequence(needle: string[], haystack: string[]): boolean {
+  let hIdx = 0;
+  for (const word of needle) {
+    let found = false;
+    while (hIdx < haystack.length) {
+      if (haystack[hIdx] === word) {
+        found = true;
+        hIdx++;
+        break;
+      }
+      hIdx++;
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true when a VOD stream's declared title/year clearly refers to a different
+ * movie/show or bonus featurette (e.g. "Doomsday Avengers (2026)" returned for "Avengers: Doomsday").
+ * Returns false for unlabeled streams so valid direct/debrid streams are never dropped unfairly.
+ */
+export function isMismatchedVodStreamTitle(
+  streamText: string,
+  expectedTitle: string,
+  expectedYear?: string | number,
+): boolean {
+  const expectedClean = (expectedTitle || '').trim();
+  if (!expectedClean || !streamText) return false;
+
+  const expectedWordsAll = tokenizeVodWords(expectedClean);
+  const expectedSig = expectedWordsAll.filter(
+    (w) => w.length >= 2 && !VOD_TITLE_STOP_WORDS.has(w),
+  );
+  if (expectedSig.length === 0) return false;
+
+  const rawCandidate = extractDeclaredVodTitle(streamText);
+  if (!rawCandidate) return false;
+
+  // Strip trailing/embedded technical tokens from the extracted candidate
+  const candidateTokens = tokenizeVodWords(rawCandidate).filter(
+    (t) => t && !VOD_TECH_TOKENS.has(t),
+  );
+  const candidateCompact = candidateTokens.join('');
+  if (candidateCompact.length < 2) return false;
+
+  // Bonus / featurette / trailer / world premiere filter (unless expected title itself is one)
+  if (
+    VOD_BONUS_OR_FEATURETTE_RE.test(rawCandidate) &&
+    !VOD_BONUS_OR_FEATURETTE_RE.test(expectedClean)
+  ) {
+    return true;
+  }
+
+  // Year mismatch check (only when caller supplies expectedYear, e.g. for movies)
+  if (expectedYear !== undefined && expectedYear !== null && String(expectedYear).trim() !== '') {
+    const expYearMatch = String(expectedYear).match(/(19[2-9]\d|20[0-3]\d)/);
+    if (expYearMatch) {
+      const expY = Number(expYearMatch[1]);
+      // Inspect the title line/header (not file size or URL hashes) for explicit release years
+      const yearScope = streamText.includes('🎬')
+        ? streamText.slice(streamText.indexOf('🎬')).split(/[🎥🎞🎧🔊🌐📦⏱🌱🔍]/u)[0] ?? streamText
+        : streamText.split(/[|📦⏱]/u)[0] ?? streamText;
+      const foundYears = [...yearScope.matchAll(/(?<!\d)(19[2-9]\d|20[0-3]\d)(?!\d)/g)]
+        .map((m) => Number(m[1]))
+        .filter((y) => y !== 2160 && y !== 1080);
+      if (foundYears.length > 0 && !foundYears.some((y) => Math.abs(y - expY) <= 1)) {
+        return true;
+      }
+    }
+  }
+
+  // Ordered subsequence check on significant words
+  const candidateSig = candidateTokens.filter((w) => w.length >= 2 && !VOD_TITLE_STOP_WORDS.has(w));
+  if (candidateSig.length === 0) return false;
+
+  if (isOrderedSubsequence(expectedSig, candidateSig)) {
+    return false;
+  }
+
+  // Compact substring fallback for hyphenated/concatenated spellings (e.g. "SpiderMan" vs "Spider-Man")
+  const expectedCompact = expectedSig.join('');
+  if (expectedCompact.length >= 4 && candidateCompact.includes(expectedCompact)) {
+    return false;
+  }
+
+  return true;
+}

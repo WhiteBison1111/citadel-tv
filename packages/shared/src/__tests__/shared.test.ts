@@ -18,6 +18,7 @@ import {
   getGenreCategoryById,
   isBlockedDrmOrDashStream,
   isBrowserAudioSafe,
+  isMismatchedVodStreamTitle,
   matchFaceDescriptorsToCast,
   matchGenreCategories,
   matchStreamsForGame,
@@ -1056,5 +1057,74 @@ describe('getAddonConfigureUrl', () => {
         },
       }),
     ).toBeNull();
+  });
+});
+
+describe('isMismatchedVodStreamTitle', () => {
+  it('rejects reversed-word mockbusters like Doomsday Avengers for Avengers: Doomsday', () => {
+    expect(
+      isMismatchedVodStreamTitle(
+        '[1080p] PlavioHD · 🎬 Doomsday Avengers (2026) 🎥 WEB-DL 🎞️ AVC 🎧 DD+ 🌐 English',
+        'Avengers: Doomsday',
+        '2026',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps genuine Avengers-Doomsday releases and tolerates punctuation differences', () => {
+    expect(
+      isMismatchedVodStreamTitle(
+        '[1080p] PlavioHD · 🎬 Avengers-Doomsday (2026) 🎥 TC 🎞️ AVC 🌐 English',
+        'Avengers: Doomsday',
+        '2026',
+      ),
+    ).toBe(false);
+    expect(
+      isMismatchedVodStreamTitle(
+        '[1080p] PlavioHD · 🎬 Avengers Doomsday (2026) 🎥 TC 🎞️ HEVC 🌐 English',
+        'Avengers: Doomsday',
+        2026,
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects bonus featurettes, trailers, and wrong-year releases', () => {
+    expect(
+      isMismatchedVodStreamTitle(
+        '[1080p] Torrentio ⚡ · 🎬 Avengers: Doomsday - A Special Look (2026)',
+        'Avengers: Doomsday',
+        '2026',
+      ),
+    ).toBe(true);
+    expect(
+      isMismatchedVodStreamTitle(
+        '[1080p] Torrentio ⚡ · 🎬 The Avengers (2012) BluRay',
+        'Avengers: Doomsday',
+        '2026',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps valid alternate-prefix titles, unlabeled streams, and TV series without year check', () => {
+    expect(
+      isMismatchedVodStreamTitle(
+        '[1080p] Meteor ⚡ · 🎬 Marvels The Avengers (2012) 🎥 BluRay REMUX',
+        'The Avengers',
+        '2012',
+      ),
+    ).toBe(false);
+    expect(
+      isMismatchedVodStreamTitle(
+        '[1080p] Direct · 1080p WEB-DL x264 AAC',
+        'Avengers: Doomsday',
+        '2026',
+      ),
+    ).toBe(false);
+    expect(
+      isMismatchedVodStreamTitle(
+        'Reacher.S03E01.2025.1080p.WEB-DL.DDP5.1.H264',
+        'Reacher',
+      ),
+    ).toBe(false);
   });
 });

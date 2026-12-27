@@ -1952,7 +1952,7 @@ describe('Stremio Account Transfer Endpoint', () => {
       const json = (await res.json()) as { streams: Array<{ addonId: string }> };
       expect(json.streams).toHaveLength(1);
       expect(json.streams[0].addonId).toBe('streamer');
-      expect(requestedUrls.some((u) => u.includes('cinemeta'))).toBe(false);
+      expect(requestedUrls.some((u) => u.includes('cinemeta') && u.includes('/stream/'))).toBe(false);
       expect(requestedUrls.some((u) => u.includes('streams.example.com/stream/movie/tt0133093.json'))).toBe(true);
     } finally {
       globalThis.fetch = origFetch;
@@ -2575,6 +2575,99 @@ describe('Vision X-Ray v2 (Dialogue + Multi-Frame + Click-to-Zoom)', () => {
       expect(cflMatch).toBeDefined();
       expect(cflMatch!.home.name).toBe('Winnipeg Blue Bombers');
       expect(cflMatch!.away.name).toBe('Toronto Argonauts');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('VOD stream title validation & proxy range hardening', () => {
+  it('filters out reversed mockbuster titles from /api/addons/streams', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes('addon.example/stream/movie/tt21357150.json')) {
+        return new Response(
+          JSON.stringify({
+            streams: [
+              {
+                name: '[1080p] PlavioHD',
+                title: '🎬 Doomsday Avengers (2026) 🎥 WEB-DL 🎞️ AVC 🌐 English',
+                url: 'https://cdn.example/doomsday-avengers.mp4',
+              },
+              {
+                name: '[1080p] PlavioHD',
+                title: '🎬 Avengers-Doomsday (2026) 🎥 TC 🎞️ AVC 🌐 English',
+                url: 'https://cdn.example/avengers-doomsday.mp4',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return origFetch(input);
+    }) as typeof fetch;
+
+    try {
+      const res = await app.request(
+        '/api/addons/streams',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'movie',
+            id: 'tt21357150',
+            title: 'Avengers: Doomsday',
+            releaseYear: '2026',
+            addons: [
+              {
+                id: 'a1',
+                name: 'Example',
+                kind: 'stremio',
+                enabled: true,
+                manifestUrl: 'https://addon.example/manifest.json',
+              },
+            ],
+          }),
+        },
+        {},
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { streams: Array<{ url?: string; rawTitle: string }> };
+      expect(json.streams).toHaveLength(1);
+      expect(json.streams[0].url).toBe('https://cdn.example/avengers-doomsday.mp4');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('sets Accept-Ranges on 206 proxy responses and allows If-Range in OPTIONS', async () => {
+    const optRes = await app.request('/api/proxy', { method: 'OPTIONS' }, {});
+    expect(optRes.status).toBe(204);
+    const allowHeaders = optRes.headers.get('access-control-allow-headers') ?? '';
+    expect(allowHeaders).toContain('Range');
+    expect(allowHeaders).toContain('If-Range');
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response('abcd', {
+        status: 206,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Range': 'bytes 0-3/100',
+          'Content-Length': '4',
+        },
+      })) as typeof fetch;
+
+    try {
+      const res = await app.request(
+        `/api/proxy?url=${encodeURIComponent('https://cdn.example/movie.mp4')}`,
+        { headers: { Range: 'bytes=0-3' } },
+        {},
+      );
+      expect(res.status).toBe(206);
+      expect(res.headers.get('accept-ranges')).toBe('bytes');
+      expect(res.headers.get('content-type')).toBe('video/mp4');
     } finally {
       globalThis.fetch = origFetch;
     }

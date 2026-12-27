@@ -186,7 +186,8 @@ proxyRoutes.options('/', (c) => {
   return c.body(null, 204, {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Range, Content-Type, Accept',
+    'Access-Control-Allow-Headers': 'Range, If-Range, Cache-Control, Pragma, Content-Type, Accept',
+    'Access-Control-Max-Age': '86400',
   });
 });
 
@@ -267,6 +268,8 @@ proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
   const upstreamHeaders = new Headers();
   const range = c.req.header('Range');
   if (range) upstreamHeaders.set('Range', range);
+  const ifRange = c.req.header('If-Range');
+  if (ifRange) upstreamHeaders.set('If-Range', ifRange);
   upstreamHeaders.set('User-Agent', BROWSER_UA);
 
   try {
@@ -277,11 +280,17 @@ proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
     const upstream = upstreamResult.response;
     const upstreamUrl = upstreamResult.finalUrl;
 
-    const contentType = upstream.headers.get('content-type') ?? 'application/octet-stream';
+    const rawContentType = (upstream.headers.get('content-type') ?? '').trim();
     const isHls =
       targetUrl.toLowerCase().includes('.m3u8') ||
-      contentType.toLowerCase().includes('mpegurl') ||
-      contentType.toLowerCase().includes('x-mpegurl');
+      rawContentType.toLowerCase().includes('mpegurl') ||
+      rawContentType.toLowerCase().includes('x-mpegurl');
+
+    const looksLikeMp4 = /\.(mp4|m4v|mov)(\?|$)/i.test(upstreamUrl) || /\.(mp4|m4v|mov)(\?|$)/i.test(targetUrl);
+    const contentType =
+      !isHls && (!rawContentType || /application\/octet-stream/i.test(rawContentType)) && looksLikeMp4
+        ? 'video/mp4'
+        : rawContentType || 'application/octet-stream';
 
     const responseHeaders = new Headers();
     responseHeaders.set('Access-Control-Allow-Origin', '*');
@@ -305,6 +314,9 @@ proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
     for (const h of ['content-length', 'content-range', 'accept-ranges', 'cache-control']) {
       const val = upstream.headers.get(h);
       if (val) responseHeaders.set(h, val);
+    }
+    if (upstream.status === 206 && !responseHeaders.has('accept-ranges')) {
+      responseHeaders.set('accept-ranges', 'bytes');
     }
 
     if (c.req.method === 'HEAD') {

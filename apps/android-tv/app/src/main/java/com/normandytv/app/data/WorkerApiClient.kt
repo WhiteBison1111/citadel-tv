@@ -522,10 +522,17 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         addons: List<InstalledAddon>,
         type: String,
         streamId: String,
+        title: String? = null,
+        releaseYear: String? = null,
     ): List<ResolvedStream> {
+        val isSeries = type.equals("series", true) || type.equals("tv", true)
         val body = buildJsonObject {
-            put("type", if (type.equals("series", true) || type.equals("tv", true)) "series" else "movie")
+            put("type", if (isSeries) "series" else "movie")
             put("id", streamId)
+            title?.takeIf { it.isNotBlank() }?.let { put("title", it.trim()) }
+            if (!isSeries) {
+                releaseYear?.takeIf { it.isNotBlank() }?.let { put("releaseYear", it.trim()) }
+            }
             putJsonArray("addons") {
                 addons.filter { it.enabled && it.manifestUrl.isNotBlank() }.forEach { a ->
                     add(

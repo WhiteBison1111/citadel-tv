@@ -571,12 +571,29 @@ public class ExoPlayerPlugin extends Plugin {
 
     @PluginMethod
     public void seekTo(PluginCall call) {
-        double positionSec = call.getDouble("positionSec", 0.0);
+        double positionSec = 0.0;
+        Object rawPos = call.getData() != null ? call.getData().opt("positionSec") : null;
+        if (rawPos instanceof Number) {
+            positionSec = ((Number) rawPos).doubleValue();
+        } else {
+            positionSec = call.getDouble("positionSec", 0.0);
+        }
+        if (Double.isNaN(positionSec) || Double.isInfinite(positionSec)) {
+            positionSec = 0.0;
+        }
+        final double requestedSec = Math.max(0.0, positionSec);
         getBridge().executeOnMainThread(() -> {
+            JSObject ret = new JSObject();
+            long targetMs = (long) (requestedSec * 1000.0);
             if (player != null) {
-                player.seekTo((long) (Math.max(0.0, positionSec) * 1000.0));
+                long durMs = player.getDuration();
+                if (durMs != C.TIME_UNSET && durMs > 0L) {
+                    targetMs = Math.max(0L, Math.min(durMs, targetMs));
+                }
+                player.seekTo(targetMs);
             }
-            call.resolve();
+            ret.put("positionSec", targetMs / 1000.0);
+            call.resolve(ret);
         });
     }
 
@@ -692,9 +709,13 @@ public class ExoPlayerPlugin extends Plugin {
             if (player != null) {
                 long posMs = Math.max(0L, player.getCurrentPosition());
                 long durMs = player.getDuration() == C.TIME_UNSET ? 0L : Math.max(0L, player.getDuration());
+                int pbState = player.getPlaybackState();
+                boolean intendedPlaying = player.getPlayWhenReady() && pbState != Player.STATE_ENDED;
+                boolean isBuffering = pbState == Player.STATE_BUFFERING;
                 ret.put("positionSec", posMs / 1000.0);
                 ret.put("durationSec", durMs / 1000.0);
-                ret.put("isPlaying", player.isPlaying());
+                ret.put("isPlaying", intendedPlaying);
+                ret.put("isBuffering", isBuffering);
                 if (currentIsLive) {
                     Timeline tl = player.getCurrentTimeline();
                     int idx = player.getCurrentMediaItemIndex();

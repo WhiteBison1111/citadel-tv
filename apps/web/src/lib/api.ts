@@ -237,6 +237,8 @@ export async function resolveStreamUrlForWeb(rawUrl: string): Promise<{
   resolvedUrl: string;
   corsAllowed: boolean;
   usedProxy: boolean;
+  contentType?: string;
+  status?: number;
 }> {
   if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
     return { playableUrl: rawUrl, resolvedUrl: rawUrl, corsAllowed: true, usedProxy: false };
@@ -253,8 +255,10 @@ export async function resolveStreamUrlForWeb(rawUrl: string): Promise<{
     if (res.ok) {
       const data = (await res.json()) as {
         ok?: boolean;
+        status?: number;
         resolvedUrl?: string;
         corsAllowed?: boolean;
+        contentType?: string;
       };
       if (data.ok === false) {
         return {
@@ -262,17 +266,28 @@ export async function resolveStreamUrlForWeb(rawUrl: string): Promise<{
           resolvedUrl: rawUrl,
           corsAllowed: false,
           usedProxy: false,
+          contentType: data.contentType,
+          status: data.status,
         };
       }
       const resolvedUrl = data.resolvedUrl || rawUrl;
       if (data.corsAllowed === true) {
-        return { playableUrl: resolvedUrl, resolvedUrl, corsAllowed: true, usedProxy: false };
+        return {
+          playableUrl: resolvedUrl,
+          resolvedUrl,
+          corsAllowed: true,
+          usedProxy: false,
+          contentType: data.contentType,
+          status: data.status,
+        };
       }
       return {
         playableUrl: buildProxyStreamUrl(resolvedUrl),
         resolvedUrl,
         corsAllowed: false,
         usedProxy: true,
+        contentType: data.contentType,
+        status: data.status,
       };
     }
   } catch {
@@ -384,13 +399,19 @@ export async function fetchStreamsForTitle(
   type: string,
   id: string,
   optimizerConfig: TitleOptimizerConfig,
+  meta?: { title?: string; releaseYear?: string | number },
 ): Promise<ResolvedStream[]> {
   const enabledUrls = addons
     .filter((a) => a.enabled)
     .map((a) => a.manifestUrl)
     .sort()
     .join(',');
-  const cacheKey = `${type}|${id}|${enabledUrls}`;
+  const cleanTitle = meta?.title?.trim() ?? '';
+  const releaseYear =
+    type === 'movie' && meta?.releaseYear !== undefined && meta?.releaseYear !== null
+      ? String(meta.releaseYear).trim()
+      : undefined;
+  const cacheKey = `${type}|${id}|${cleanTitle}|${releaseYear ?? ''}|${enabledUrls}`;
   const hit = streamResultCache.get(cacheKey);
   if (hit && hit.expiresAt > Date.now()) {
     return hit.streams;
@@ -400,6 +421,8 @@ export async function fetchStreamsForTitle(
     addons,
     type,
     id,
+    title: cleanTitle || undefined,
+    releaseYear: releaseYear || undefined,
     optimizerConfig,
   });
   const streams = (res.streams ?? []).filter(

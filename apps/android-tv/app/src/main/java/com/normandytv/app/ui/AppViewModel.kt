@@ -1197,7 +1197,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val streamId = details?.imdbId ?: item.imdbId ?: item.id
             val streams = runCatching {
-                workerApi.fetchStreamsForTitle(_state.value.addons, item.type, streamId)
+                workerApi.fetchStreamsForTitle(
+                    _state.value.addons,
+                    item.type,
+                    streamId,
+                    title = details?.title ?: item.name,
+                    releaseYear = if (!item.isSeries) (details?.releaseYear ?: item.releaseInfo) else null,
+                )
             }.getOrDefault(emptyList())
             _state.update { it.copy(titleStreams = streams) }
         }
@@ -1225,11 +1231,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ?: item.imdbId?.takeIf { it.isNotBlank() }
                 ?: item.id
             var streams = runCatching {
-                workerApi.fetchStreamsForTitle(_state.value.addons, item.type, "$baseImdb:$season:$episode")
+                workerApi.fetchStreamsForTitle(
+                    _state.value.addons,
+                    item.type,
+                    "$baseImdb:$season:$episode",
+                    title = _state.value.selectedDetails?.title ?: item.name,
+                )
             }.getOrDefault(emptyList())
             if (streams.isEmpty() && baseImdb != item.id) {
                 streams = runCatching {
-                    workerApi.fetchStreamsForTitle(_state.value.addons, item.type, "${item.id}:$season:$episode")
+                    workerApi.fetchStreamsForTitle(
+                        _state.value.addons,
+                        item.type,
+                        "${item.id}:$season:$episode",
+                        title = _state.value.selectedDetails?.title ?: item.name,
+                    )
                 }.getOrDefault(emptyList())
             }
             val externalOnlyRe = Regex("clearkey|nebula player|plays only in", RegexOption.IGNORE_CASE)
@@ -1360,7 +1376,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val baseImdb = req.imdbId?.takeIf { it.isNotBlank() } ?: req.mediaId
                 val streamId = "$baseImdb:${nextEp.season}:${nextEp.episode}"
                 val streams = runCatching {
-                    workerApi.fetchStreamsForTitle(_state.value.addons, req.mediaType, streamId)
+                    workerApi.fetchStreamsForTitle(
+                        _state.value.addons,
+                        req.mediaType,
+                        streamId,
+                        title = req.title,
+                    )
                 }.getOrDefault(emptyList())
                 val chosen = streams.firstOrNull { !it.url.isNullOrBlank() } ?: streams.firstOrNull() ?: return@launch
                 val directUrl = if (!chosen.url.isNullOrBlank()) {
@@ -1511,12 +1532,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 var streams = if (explicitStream != null) {
                     (listOf(explicitStream) + _state.value.titleStreams).distinctBy { it.url ?: it.infoHash ?: it.id }
                 } else {
-                    runCatching { workerApi.fetchStreamsForTitle(_state.value.addons, item.type, streamId) }.getOrDefault(emptyList())
+                    runCatching {
+                        workerApi.fetchStreamsForTitle(
+                            _state.value.addons,
+                            item.type,
+                            streamId,
+                            title = details?.title ?: item.name,
+                            releaseYear = if (!item.isSeries) (details?.releaseYear ?: item.releaseInfo) else null,
+                        )
+                    }.getOrDefault(emptyList())
                 }
                 if (reqId != activePlayRequestId) return@launch
                 if (explicitStream == null && streams.isEmpty() && baseImdb != item.id) {
                     val fallbackId = if (resolvedSeason != null && resolvedEpisode != null) "${item.id}:$resolvedSeason:$resolvedEpisode" else item.id
-                    streams = runCatching { workerApi.fetchStreamsForTitle(_state.value.addons, item.type, fallbackId) }.getOrDefault(emptyList())
+                    streams = runCatching {
+                        workerApi.fetchStreamsForTitle(
+                            _state.value.addons,
+                            item.type,
+                            fallbackId,
+                            title = details?.title ?: item.name,
+                            releaseYear = if (!item.isSeries) (details?.releaseYear ?: item.releaseInfo) else null,
+                        )
+                    }.getOrDefault(emptyList())
                     if (reqId != activePlayRequestId) return@launch
                 }
                 val externalOnlyRe = Regex("clearkey|nebula player|plays only in", RegexOption.IGNORE_CASE)

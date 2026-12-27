@@ -1810,7 +1810,9 @@ export const HomePage: React.FC = () => {
             metaAddon
               ? fetchAddonMeta(metaAddon.manifestUrl, resolvedMeta.type, addonLookupId).catch(() => null)
               : Promise.resolve(null),
-            fetchStreamsForTitle(addons, resolvedMeta.type, parallelStreamId, titleOptimizer).catch(
+            fetchStreamsForTitle(addons, resolvedMeta.type, parallelStreamId, titleOptimizer, {
+              title: cleanName,
+            }).catch(
               () => [] as ResolvedStream[],
             ),
           ]);
@@ -1919,6 +1921,11 @@ export const HomePage: React.FC = () => {
             resolvedMeta.type,
             streamTargetId,
             titleOptimizer,
+            {
+              title: cleanName,
+              releaseYear:
+                resolvedMeta.type === 'movie' ? resolvedMeta.releaseInfo : undefined,
+            },
           );
         } catch {
           rawStreams = [];

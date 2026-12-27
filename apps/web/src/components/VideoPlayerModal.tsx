@@ -32,6 +32,7 @@ import {
   episodeWatchedKeys,
   formatPlaybackEndTime,
   getStreamLanguages,
+  parseFileSizeGB,
   resolvePreferredLanguage,
   resolveSubtitleBgCss,
   resolveSubtitleBgOpacityPct,
@@ -278,6 +279,9 @@ export const VideoPlayerModal: React.FC = () => {
   const lastUiTimeUpdateRef = useRef(0);
   const seekDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSeekTargetRef = useRef<number | null>(null);
+  const seekHoldUntilRef = useRef(0);
+  const isScrubbingRef = useRef(false);
+  const scrubSecRef = useRef<number | null>(null);
   const transmuxKindCacheRef = useRef<Map<string, 'citadel' | 'stremio'>>(new Map());
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1064,7 +1068,9 @@ export const VideoPlayerModal: React.FC = () => {
     setUpNextCountdown(null);
     setHoverSec(null);
     setIsScrubbing(false);
+    isScrubbingRef.current = false;
     setScrubSec(null);
+    scrubSecRef.current = null;
     setSkipPreview(null);
     setSegments(null);
     setDismissedSegmentKey(null);
@@ -1074,6 +1080,7 @@ export const VideoPlayerModal: React.FC = () => {
     destroyPreloadVideo();
     lastUiTimeUpdateRef.current = 0;
     pendingSeekTargetRef.current = null;
+    seekHoldUntilRef.current = 0;
     vttCuesCacheRef.current = null;
     h264FallbackTriedRef.current = false;
     iosFallbackCountRef.current = 0;
@@ -1334,16 +1341,76 @@ export const VideoPlayerModal: React.FC = () => {
       );
 
       // Mode 3 (Nuvio Web architecture): WebCodecs + FFmpeg WASM in-app canvas engine
-      // Only engage Movi when the container/codec actually requires WASM demuxing so
-      // standard MP4/H.264/AAC streams play immediately via native <video> on Web & iOS.
+      // On iOS Safari/PWA, probe extensionless/non-HLS VOD URLs ONCE so real MP4/MOV/HLS URLs
+      // skip WASM completely and confirmed huge MKVs (>6GB) never OOM WebKit.
+      let iosConfirmedNativeSafari = false;
+      let iosConfirmedMkv = false;
+      if (isIos && !activePlayback.isLive && !/\.m3u8(\?|$)/i.test(playableUrl)) {
+        const hasExplicitMkvExt = /\.(mkv|avi)(\?|$)/i.test(playableUrl);
+        const hasExplicitMp4Ext = /\.(mp4|m4v|mov)(\?|$)/i.test(playableUrl);
+        if (hasExplicitMkvExt) {
+          iosConfirmedMkv = true;
+        } else {
+          const probe = await resolveStreamUrlForWeb(playableUrl);
+          if (cancelled) return;
+          const ct = (probe.contentType ?? '').toLowerCase();
+          if (
+            ct.includes('mpegurl') ||
+            ct.includes('video/mp4') ||
+            ct.includes('video/quicktime') ||
+            /\.(m3u8|mp4|m4v|mov)(\?|$)/i.test(probe.resolvedUrl)
+          ) {
+            iosConfirmedNativeSafari = true;
+            if (/^http:\/\//i.test(probe.resolvedUrl) && window.location.protocol === 'https:') {
+              playableUrl = probe.playableUrl;
+            } else {
+              playableUrl = probe.resolvedUrl;
+            }
+            activePlayableUrlRef.current = playableUrl;
+            setPlayableStreamUrl(playableUrl);
+          } else if (ct.includes('matroska') || ct.includes('webm') || ct.includes('x-msvideo') || /\.(mkv|avi)(\?|$)/i.test(probe.resolvedUrl)) {
+            iosConfirmedMkv = true;
+            playableUrl = probe.playableUrl;
+            activePlayableUrlRef.current = playableUrl;
+            setPlayableStreamUrl(playableUrl);
+          } else if (hasExplicitMp4Ext) {
+            iosConfirmedNativeSafari = true;
+          }
+        }
+
+        const sizeGB = parseFileSizeGB(
+          activePlayback.currentStream.sizeText ?? activePlayback.currentStream.rawTitle,
+        );
+        if (iosConfirmedMkv && sizeGB > 6) {
+          // Huge MKVs/Remuxes crash iOS WebKit WASM memory limits — try compatible MP4/HLS first or show external player card.
+          const fallbackIos = findNextUntriedIosStream();
+          if (fallbackIos && iosFallbackCountRef.current < 3) {
+            iosFallbackCountRef.current += 1;
+            triedStreamIdsRef.current.add(fallbackIos.id);
+            setStatusMessage('Large MKV skipped on iOS — switching to compatible MP4/HLS...');
+            setTimeout(() => setStatusMessage(null), 4000);
+            await handleSelectVersion(fallbackIos);
+            return;
+          }
+          setPlaybackError({
+            isIosMkv: true,
+            message:
+              'This large MKV/Remux file exceeds iOS Safari/PWA memory limits. Tap Outplayer, Infuse, VidHub, or VLC below to play immediately, or switch to a smaller MP4/HLS version.',
+          });
+          return;
+        }
+      }
+
       const streamNeedsWebCodecs =
-        /\.mkv(\?|$)/i.test(playableUrl) ||
-        /\bmkv\b/i.test(activePlayback.currentStream.rawTitle) ||
-        isLikelyBrowserSilentCodec(activePlayback.currentStream) ||
-        (/\b(hevc|h\.?265|x265)\b/i.test(
-          `${activePlayback.currentStream.rawTitle} ${activePlayback.currentStream.badges.codec ?? ''}`,
-        ) &&
-          !detectBrowserAudioCapabilities().hevc);
+        !iosConfirmedNativeSafari &&
+        (iosConfirmedMkv ||
+          /\.mkv(\?|$)/i.test(playableUrl) ||
+          /\bmkv\b/i.test(activePlayback.currentStream.rawTitle) ||
+          isLikelyBrowserSilentCodec(activePlayback.currentStream) ||
+          (/\b(hevc|h\.?265|x265)\b/i.test(
+            `${activePlayback.currentStream.rawTitle} ${activePlayback.currentStream.badges.codec ?? ''}`,
+          ) &&
+            !detectBrowserAudioCapabilities().hevc));
 
       const canTryMovi =
         !nativeAndroid &&
@@ -1380,14 +1447,18 @@ export const VideoPlayerModal: React.FC = () => {
           fitMode: aspectMode,
           preferredAudioLang: preferredIsoLang,
           isMobile: isIos,
+          loadTimeoutMs: isIos ? 10_000 : 12_000,
           onDecodeMode: (info) => {
             if (!cancelled) setMoviSoftwareDecode(info);
           },
           onTimeUpdate: (pos, dur) => {
             if (cancelled) return;
-            posRef.current.currentTime = pos;
             if (dur > 0) posRef.current.duration = dur;
-            if (pendingSeekTargetRef.current !== null) return;
+            if (isScrubbingRef.current || pendingSeekTargetRef.current !== null) return;
+            if (Date.now() < seekHoldUntilRef.current && Math.abs(pos - posRef.current.currentTime) > 3) {
+              return;
+            }
+            posRef.current.currentTime = pos;
             const now = Date.now();
             if (now - lastUiTimeUpdateRef.current >= 500) {
               lastUiTimeUpdateRef.current = now;
@@ -1473,6 +1544,23 @@ export const VideoPlayerModal: React.FC = () => {
       if (!moviStarted) {
         setMoviActive(false);
         setMoviBuffering(false);
+        if (isIos && iosConfirmedMkv) {
+          const fallbackIos = findNextUntriedIosStream();
+          if (fallbackIos && iosFallbackCountRef.current < 3) {
+            iosFallbackCountRef.current += 1;
+            triedStreamIdsRef.current.add(fallbackIos.id);
+            setStatusMessage('Switching to iOS Safari compatible MP4/HLS version...');
+            setTimeout(() => setStatusMessage(null), 4000);
+            await handleSelectVersion(fallbackIos);
+            return;
+          }
+          setPlaybackError({
+            isIosMkv: true,
+            message:
+              'iOS Safari cannot play MKV / non-MP4 streams directly. Tap Infuse, Outplayer, VidHub, or VLC below to play immediately, or pick an MP4/HLS version.',
+          });
+          return;
+        }
         await mountSinglePlayer(videoRef.current, playableUrl, {
         title: activePlayback.title,
         positionSec: requestedStartSec,
@@ -1781,19 +1869,34 @@ export const VideoPlayerModal: React.FC = () => {
     };
   }, [activePlayback?.currentStream.id, nativeAndroid, playerMuted]);
 
-  // Sync playback clock from native Media3 ExoPlayer on Android TV (web uses throttled <video onTimeUpdate>)
+  // Sync playback clock from native Media3 ExoPlayer on Android TV/Mobile (web uses throttled <video onTimeUpdate>)
   useEffect(() => {
     if (!activePlayback || !nativeAndroid) return;
     const id = setInterval(() => {
       void getActivePlayerPosition(null).then((pos) => {
-        posRef.current = { currentTime: pos.positionSec, duration: pos.durationSec };
-        setCurrentTime(pos.positionSec);
-        if (pos.durationSec > 0) setDuration(pos.durationSec);
+        if (pos.durationSec > 0) {
+          posRef.current.duration = pos.durationSec;
+          setDuration(pos.durationSec);
+        }
+        const seekingActive =
+          isScrubbingRef.current || pendingSeekTargetRef.current !== null;
+        const holdingSeek = Date.now() < seekHoldUntilRef.current;
+        if (!seekingActive) {
+          const caughtUp =
+            !holdingSeek || Math.abs(pos.positionSec - posRef.current.currentTime) <= 3;
+          if (caughtUp) {
+            if (holdingSeek) seekHoldUntilRef.current = 0;
+            posRef.current.currentTime = pos.positionSec;
+            setCurrentTime(pos.positionSec);
+          }
+        }
         if (activePlayback.isLive) {
           setLiveSeekable(Boolean(pos.liveSeekable));
           setLiveBehindSec(Math.max(0, Math.round(pos.behindLiveSec ?? 0)));
         }
-        setIsPaused(!pos.isPlaying);
+        if (!seekingActive && !holdingSeek && !pos.isBuffering) {
+          setIsPaused(!pos.isPlaying);
+        }
       });
     }, 1000);
     return () => clearInterval(id);
@@ -2010,7 +2113,9 @@ export const VideoPlayerModal: React.FC = () => {
             ? targetEp.id
             : `${baseSeriesId}:${seasonNum}:${epNum}`;
 
-        let raw = await fetchStreamsForTitle(addons, 'series', primaryLookup, titleOptimizer).catch(
+        let raw = await fetchStreamsForTitle(addons, 'series', primaryLookup, titleOptimizer, {
+          title: activePlayback.title,
+        }).catch(
           () => [] as ResolvedStream[],
         );
         if (raw.length === 0) {
@@ -2021,6 +2126,7 @@ export const VideoPlayerModal: React.FC = () => {
               'series',
               fallbackLookup,
               titleOptimizer,
+              { title: activePlayback.title },
             ).catch(() => [] as ResolvedStream[]);
           }
         }
@@ -2227,7 +2333,9 @@ export const VideoPlayerModal: React.FC = () => {
           targetEp.id && !targetEp.id.startsWith('tmdb:')
             ? targetEp.id
             : `${baseSeriesId}:${targetEp.season ?? 1}:${targetEp.episode ?? episodeIdx + 1}`;
-        let raw = await fetchStreamsForTitle(addons, 'series', lookupId, titleOptimizer).catch(() => []);
+        let raw = await fetchStreamsForTitle(addons, 'series', lookupId, titleOptimizer, {
+          title: activePlayback.title,
+        }).catch(() => []);
         if (raw.length === 0) {
           const fallbackLookup = `${baseSeriesId}:${targetEp.season ?? 1}:${targetEp.episode ?? episodeIdx + 1}`;
           if (fallbackLookup !== lookupId) {
@@ -2236,6 +2344,7 @@ export const VideoPlayerModal: React.FC = () => {
               'series',
               fallbackLookup,
               titleOptimizer,
+              { title: activePlayback.title },
             ).catch(() => []);
           }
         }
@@ -2471,16 +2580,17 @@ export const VideoPlayerModal: React.FC = () => {
       }
 
       const usingNativePos = nativeAndroid || moviActive || (embeddedMpv && nativeMpvActive);
-      const currentPos = usingNativePos
-        ? posRef.current.currentTime
-        : getActivePlayerPositionSync(videoRef.current).positionSec;
+      const syncPos = getActivePlayerPositionSync(videoRef.current);
+      const currentPos = usingNativePos ? posRef.current.currentTime : syncPos.positionSec;
       const baseSec = pendingSeekTargetRef.current ?? currentPos;
-      const maxSec = usingNativePos
-        ? posRef.current.duration || 99999
-        : getActivePlayerPositionSync(videoRef.current).durationSec || posRef.current.duration || 99999;
+      const knownDur = usingNativePos
+        ? posRef.current.duration || duration
+        : syncPos.durationSec || posRef.current.duration || duration;
+      const maxSec = knownDur > 0 ? knownDur : 99999;
       const target = Math.max(0, Math.min(maxSec, baseSec + delta));
 
       pendingSeekTargetRef.current = target;
+      seekHoldUntilRef.current = Date.now() + 2200;
       posRef.current.currentTime = target;
       lastUiTimeUpdateRef.current = Date.now();
       setCurrentTime(target);
@@ -2494,6 +2604,7 @@ export const VideoPlayerModal: React.FC = () => {
       if (seekDebounceTimerRef.current) clearTimeout(seekDebounceTimerRef.current);
       seekDebounceTimerRef.current = setTimeout(() => {
         const finalTarget = pendingSeekTargetRef.current ?? target;
+        seekHoldUntilRef.current = Date.now() + 2200;
         pendingSeekTargetRef.current = null;
         seekDebounceTimerRef.current = null;
         if (moviActive) {
@@ -2503,9 +2614,9 @@ export const VideoPlayerModal: React.FC = () => {
         } else {
           void seekActivePlayer(videoRef.current, finalTarget);
         }
-      }, 220);
+      }, 120);
     },
-    [activePlayback?.isLive, liveLowLatency, nativeAndroid, embeddedMpv, nativeMpvActive, moviActive],
+    [activePlayback?.isLive, liveLowLatency, nativeAndroid, embeddedMpv, nativeMpvActive, moviActive, duration],
   );
 
   const readCurrentPosAndDur = useCallback((): { posSec: number; durSec: number } => {
@@ -3137,38 +3248,33 @@ export const VideoPlayerModal: React.FC = () => {
     });
   };
 
+  const findNextUntriedIosStream = (): ResolvedStream | undefined => {
+    if (!activePlayback) return undefined;
+    const caps = detectBrowserAudioCapabilities();
+    const deviceLocale = getDeviceLocale();
+    const candidates = activePlayback.versions.filter((v) => {
+      if (triedStreamIdsRef.current.has(v.id)) return false;
+      const hay = `${v.url ?? ''} ${v.rawTitle} ${v.subtitle ?? ''}`;
+      if (/\.(mkv|avi)(\?|$)/i.test(hay)) return false;
+      if (/\b(dts|dts-?hd|truehd)\b/i.test(hay)) return false;
+      return true;
+    });
+    candidates.sort(
+      (a, b) =>
+        scoreStreamForPlayback(b, { onWeb: true, isIos: true, caps, playback, deviceLocale }) -
+        scoreStreamForPlayback(a, { onWeb: true, isIos: true, caps, playback, deviceLocale }),
+    );
+    return candidates[0];
+  };
+
   const handleVideoElementError = async (el: HTMLVideoElement) => {
     if (nativeAndroid || !activePlayback) return;
+    if (el.dataset.proxyRetryPending === '1') return;
     const srcNow = el.currentSrc || el.src || '';
 
     if (isIos) {
-      if (iosFallbackCountRef.current < 2) {
-        const untriedSafari = activePlayback.versions
-          .filter(
-            (v) =>
-              !triedStreamIdsRef.current.has(v.id) &&
-              /\.(mp4|m4v|mov|m3u8)(\?|$)/i.test(
-                `${v.url ?? ''} ${v.rawTitle} ${v.subtitle ?? ''}`,
-              ),
-          )
-          .sort(
-            (a, b) =>
-              scoreStreamForPlayback(b, {
-                onWeb: true,
-                isIos: true,
-                caps: detectBrowserAudioCapabilities(),
-                playback,
-                deviceLocale: getDeviceLocale(),
-              }) -
-              scoreStreamForPlayback(a, {
-                onWeb: true,
-                isIos: true,
-                caps: detectBrowserAudioCapabilities(),
-                playback,
-                deviceLocale: getDeviceLocale(),
-              }),
-          );
-        const nextIos = untriedSafari[0];
+      if (iosFallbackCountRef.current < 3) {
+        const nextIos = findNextUntriedIosStream();
         if (nextIos) {
           iosFallbackCountRef.current += 1;
           triedStreamIdsRef.current.add(nextIos.id);
@@ -3405,11 +3511,20 @@ export const VideoPlayerModal: React.FC = () => {
         style={{ transform: 'translateZ(0)' }}
         onTimeUpdate={(e) => {
           const { positionSec, durationSec } = getActivePlayerPositionSync(e.currentTarget);
-          posRef.current.currentTime = positionSec;
           if (Number.isFinite(durationSec) && durationSec > 0) {
             posRef.current.duration = durationSec;
           }
-          if (pendingSeekTargetRef.current !== null) return;
+          if (isScrubbingRef.current || pendingSeekTargetRef.current !== null) return;
+          if (
+            Date.now() < seekHoldUntilRef.current &&
+            Math.abs(positionSec - posRef.current.currentTime) > 3
+          ) {
+            return;
+          }
+          if (Date.now() < seekHoldUntilRef.current) {
+            seekHoldUntilRef.current = 0;
+          }
+          posRef.current.currentTime = positionSec;
           const now = Date.now();
           if (now - lastUiTimeUpdateRef.current >= 500) {
             lastUiTimeUpdateRef.current = now;
@@ -3448,6 +3563,7 @@ export const VideoPlayerModal: React.FC = () => {
           syncWebAudioBoost(e.currentTarget);
         }}
         onError={(e) => {
+          if (e.currentTarget.dataset.proxyRetryPending === '1') return;
           void handleVideoElementError(e.currentTarget);
         }}
         onEnded={() => {
@@ -3582,9 +3698,11 @@ export const VideoPlayerModal: React.FC = () => {
               e.stopPropagation();
               revealControls();
               if (moviActive) {
-                void resumeMoviPlayer();
+                void resumeMoviPlayer({ muted: playerMuted });
               } else if (embeddedMpv && nativeMpvActive) {
                 void getDesktopBridgeInfo()?.mpv?.resume?.();
+              } else if (videoRef.current && !nativeAndroid) {
+                void videoRef.current.play().catch(() => {});
               } else {
                 void resumeActivePlayer(videoRef.current);
               }
@@ -5240,6 +5358,34 @@ export const VideoPlayerModal: React.FC = () => {
             return ratio * maxDur;
           };
 
+          const commitScrub = (clientX?: number) => {
+            if (!isScrubbingRef.current) return;
+            const fallbackSec =
+              typeof clientX === 'number' ? getSecFromPointer(clientX) : posRef.current.currentTime;
+            const finalSec = scrubSecRef.current ?? fallbackSec;
+            isScrubbingRef.current = false;
+            scrubSecRef.current = null;
+            setIsScrubbing(false);
+            setScrubSec(null);
+            setHoverSec(null);
+            if (seekDebounceTimerRef.current) {
+              clearTimeout(seekDebounceTimerRef.current);
+              seekDebounceTimerRef.current = null;
+            }
+            pendingSeekTargetRef.current = null;
+            seekHoldUntilRef.current = Date.now() + 2200;
+            posRef.current.currentTime = finalSec;
+            lastUiTimeUpdateRef.current = Date.now();
+            setCurrentTime(finalSec);
+            if (moviActive) {
+              void seekMoviPlayer(finalSec);
+            } else if (embeddedMpv && nativeMpvActive) {
+              void getDesktopBridgeInfo()?.mpv?.seek?.(finalSec);
+            } else {
+              void seekActivePlayer(videoRef.current, finalSec);
+            }
+          };
+
           return (
             <div className="mb-2 flex items-center gap-2.5">
               <span className="w-11 font-mono text-[11px] text-zinc-300">{formatTime(displaySec)}</span>
@@ -5263,47 +5409,56 @@ export const VideoPlayerModal: React.FC = () => {
                     seekBy(stepSec);
                   }
                 }}
-                onPointerEnter={(e) => setHoverSec(getSecFromPointer(e.clientX))}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  revealControls();
+                }}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'touch') return;
+                  setHoverSec(getSecFromPointer(e.clientX));
+                }}
                 onPointerMove={(e) => {
                   const sec = getSecFromPointer(e.clientX);
-                  setHoverSec(sec);
-                  if (isScrubbing) setScrubSec(sec);
+                  if (e.pointerType !== 'touch') {
+                    setHoverSec(sec);
+                  }
+                  if (isScrubbingRef.current) {
+                    if (e.cancelable) e.preventDefault();
+                    scrubSecRef.current = sec;
+                    setScrubSec(sec);
+                  }
                 }}
-                onPointerLeave={() => {
-                  if (!isScrubbing) setHoverSec(null);
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'touch') return;
+                  if (!isScrubbingRef.current) setHoverSec(null);
                 }}
                 onPointerDown={(e) => {
+                  e.stopPropagation();
+                  revealControls();
                   try {
                     e.currentTarget.setPointerCapture(e.pointerId);
                   } catch {
                     // ignore if unsupported
                   }
                   const sec = getSecFromPointer(e.clientX);
+                  isScrubbingRef.current = true;
+                  scrubSecRef.current = sec;
                   setIsScrubbing(true);
                   setScrubSec(sec);
-                  setHoverSec(sec);
+                  if (e.pointerType !== 'touch') {
+                    setHoverSec(sec);
+                  }
                   setSkipPreview(null);
                 }}
                 onPointerUp={(e) => {
-                  if (!isScrubbing) return;
-                  const finalSec = scrubSec ?? getSecFromPointer(e.clientX);
-                  setIsScrubbing(false);
-                  setScrubSec(null);
-                  posRef.current.currentTime = finalSec;
-                  setCurrentTime(finalSec);
-                  if (moviActive) {
-                    void seekMoviPlayer(finalSec);
-                  } else if (embeddedMpv && nativeMpvActive) {
-                    void getDesktopBridgeInfo()?.mpv?.seek?.(finalSec);
-                  } else {
-                    void seekActivePlayer(videoRef.current, finalSec);
-                  }
+                  e.stopPropagation();
+                  commitScrub(e.clientX);
                 }}
-                onPointerCancel={() => {
-                  setIsScrubbing(false);
-                  setScrubSec(null);
+                onPointerCancel={(e) => {
+                  e.stopPropagation();
+                  commitScrub(e.clientX);
                 }}
-                className="group relative flex h-5 flex-1 cursor-pointer touch-none items-center select-none focus:outline-none"
+                className="group relative flex h-9 flex-1 cursor-pointer touch-none items-center select-none focus:outline-none sm:h-6"
               >
                 {playback.showSeekPreview !== false ? (
                   <SeekPreviewCard
@@ -5399,7 +5554,9 @@ export const VideoPlayerModal: React.FC = () => {
                 </div>
 
                 <div
-                  className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full accent-bg shadow-pill ring-2 ring-black/40 transition-transform group-hover:scale-110"
+                  className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full accent-bg shadow-pill ring-2 ring-black/40 transition-transform ${
+                    isScrubbing ? 'h-4 w-4 scale-110' : 'h-3 w-3 group-hover:scale-110'
+                  }`}
                   style={{ left: `${progressPct}%` }}
                 />
               </div>
@@ -5420,14 +5577,20 @@ export const VideoPlayerModal: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <button
+              type="button"
               data-focusable="true"
-              onClick={() => seekBy(-stepSec)}
-              className="rounded-full bg-white/10 p-2 text-white transition hover:bg-white/20"
+              onClick={(e) => {
+                e.stopPropagation();
+                revealControls();
+                seekBy(-stepSec);
+              }}
+              className="rounded-full bg-white/10 p-2.5 text-white transition hover:bg-white/20 active:scale-95"
               title={`Back ${stepSec}s`}
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
             <button
+              type="button"
               data-focusable="true"
               onClick={togglePlayPause}
               className="flex h-9 w-9 items-center justify-center rounded-full accent-bg shadow-pill transition hover:brightness-110"
@@ -5440,9 +5603,14 @@ export const VideoPlayerModal: React.FC = () => {
               )}
             </button>
             <button
+              type="button"
               data-focusable="true"
-              onClick={() => seekBy(stepSec)}
-              className="rounded-full bg-white/10 p-2 text-white transition hover:bg-white/20"
+              onClick={(e) => {
+                e.stopPropagation();
+                revealControls();
+                seekBy(stepSec);
+              }}
+              className="rounded-full bg-white/10 p-2.5 text-white transition hover:bg-white/20 active:scale-95"
               title={`Forward ${stepSec}s`}
             >
               <RotateCw className="h-3.5 w-3.5" />

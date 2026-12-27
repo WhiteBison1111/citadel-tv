@@ -21,6 +21,7 @@ export interface MoviMountOptions {
   fitMode?: 'contain' | 'cover' | 'fill';
   preferredAudioLang?: string;
   isMobile?: boolean;
+  loadTimeoutMs?: number;
   onTimeUpdate?: (posSec: number, durSec: number) => void;
   onStateChange?: (state: {
     playing: boolean;
@@ -169,7 +170,7 @@ export async function mountMoviPlayer(
       renderer: 'canvas',
       decoder: 'auto',
       canvas,
-      cache: { type: 'lru', maxSizeMB: opts.isMobile ? 48 : 160 },
+      cache: { type: 'lru', maxSizeMB: opts.isMobile ? 16 : 160 },
       enablePreviews: false,
     });
     activeMovi = player;
@@ -236,7 +237,20 @@ export async function mountMoviPlayer(
       opts.onError?.(err?.message || 'MoviPlayer failed to decode this stream.');
     });
 
-    await player.load();
+    const loadTimeoutMs = opts.loadTimeoutMs ?? (opts.isMobile ? 10_000 : 12_000);
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        player.load(),
+        new Promise<never>((_resolve, reject) => {
+          timeoutId = setTimeout(() => {
+            reject(new Error(`MoviPlayer load timed out after ${loadTimeoutMs}ms`));
+          }, loadTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
     if (myGen !== activeMoviGeneration) {
       try {
         player.destroy();
@@ -327,9 +341,12 @@ export function pauseMoviPlayer(): void {
   }
 }
 
-export async function resumeMoviPlayer(): Promise<void> {
+export async function resumeMoviPlayer(options?: { muted?: boolean }): Promise<void> {
   if (!activeMovi) return;
   try {
+    if (options?.muted === false && activeMovi.isAudioBlockedSuspended()) {
+      activeMovi.setMuted(false);
+    }
     await activeMovi.play();
   } catch {
     // ignore autoplay errors
