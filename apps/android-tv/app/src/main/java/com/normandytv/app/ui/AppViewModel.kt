@@ -1202,7 +1202,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     item.type,
                     streamId,
                     title = details?.title ?: item.name,
-                    releaseYear = if (!item.isSeries) (details?.releaseYear ?: item.releaseInfo) else null,
+                    releaseYear = if (!item.isSeries) (details?.releaseDate?.take(4) ?: item.releaseInfo) else null,
                 )
             }.getOrDefault(emptyList())
             _state.update { it.copy(titleStreams = streams) }
@@ -1538,7 +1538,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             item.type,
                             streamId,
                             title = details?.title ?: item.name,
-                            releaseYear = if (!item.isSeries) (details?.releaseYear ?: item.releaseInfo) else null,
+                            releaseYear = if (!item.isSeries) (details?.releaseDate?.take(4) ?: item.releaseInfo) else null,
                         )
                     }.getOrDefault(emptyList())
                 }
@@ -1551,7 +1551,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             item.type,
                             fallbackId,
                             title = details?.title ?: item.name,
-                            releaseYear = if (!item.isSeries) (details?.releaseYear ?: item.releaseInfo) else null,
+                            releaseYear = if (!item.isSeries) (details?.releaseDate?.take(4) ?: item.releaseInfo) else null,
                         )
                     }.getOrDefault(emptyList())
                     if (reqId != activePlayRequestId) return@launch
