@@ -40,6 +40,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
@@ -377,7 +378,10 @@ public class ExoPlayerPlugin extends Plugin {
                     return super.getRetryDelayMsFor(loadErrorInfo);
                 }
             };
-            DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(getContext())
+            DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true);
+            DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(getContext(), extractorsFactory)
                 .setDataSourceFactory(httpFactory)
                 .setLoadErrorHandlingPolicy(retryPolicy);
 

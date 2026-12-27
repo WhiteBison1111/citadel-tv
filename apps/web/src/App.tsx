@@ -54,15 +54,20 @@ const TvQrLoginModalLazy = lazyWithRetry(() =>
 
 class AppErrorBoundary extends Component<
   { children: ReactNode; label?: string },
-  { hasError: boolean; isChunkError: boolean }
+  { hasError: boolean; isChunkError: boolean; errorMessage: string }
 > {
-  state = { hasError: false, isChunkError: false };
+  state = { hasError: false, isChunkError: false, errorMessage: '' };
 
   static getDerivedStateFromError(error: Error) {
-    return { hasError: true, isChunkError: isChunkLoadError(error) };
+    return {
+      hasError: true,
+      isChunkError: isChunkLoadError(error),
+      errorMessage: error?.message ? String(error.message).slice(0, 180) : '',
+    };
   }
 
-  componentDidCatch(error: Error, _info: ErrorInfo) {
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[Citadel ErrorBoundary]', error, info);
     if (isChunkLoadError(error)) {
       recoverFromStaleChunk();
     }
@@ -81,6 +86,11 @@ class AppErrorBoundary extends Component<
               ? 'A newer version of Citadel TV was deployed. Tap Reload to pull in the latest assets.'
               : 'This view hit an unexpected error. Tap Reload to refresh and continue.'}
           </p>
+          {!this.state.isChunkError && this.state.errorMessage && (
+            <p className="break-words rounded-xl border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[10px] text-zinc-400">
+              {this.state.errorMessage}
+            </p>
+          )}
           <button
             type="button"
             data-focusable="true"

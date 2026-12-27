@@ -2672,4 +2672,61 @@ describe('VOD stream title validation & proxy range hardening', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('sniffs extensionless MKV magic bytes in /api/proxy/resolve and verifies OPTIONS Range preflight', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'OPTIONS') {
+        return new Response(null, { status: 403 });
+      }
+      const mkvHead = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0, 0, 0, 0]);
+      return new Response(mkvHead, {
+        status: 206,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Range': 'bytes 0-15/3500000000',
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    }) as typeof fetch;
+
+    try {
+      const res = await app.request(
+        `/api/proxy/resolve?url=${encodeURIComponent('https://r2.example/blob-no-ext')}`,
+        {},
+        {},
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { contentType: string; corsAllowed: boolean; acceptRanges: string };
+      expect(json.contentType).toBe('video/x-matroska');
+      expect(json.corsAllowed).toBe(false);
+      expect(json.acceptRanges).toBe('bytes');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('adds Accept-Ranges: bytes on 200 proxy responses with Content-Length when omitted upstream', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response('hello', {
+        status: 200,
+        headers: {
+          'Content-Type': 'video/matroska',
+          'Content-Length': '5',
+        },
+      })) as typeof fetch;
+
+    try {
+      const res = await app.request(
+        `/api/proxy?url=${encodeURIComponent('https://cdn.example/video-no-ar')}`,
+        {},
+        {},
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('accept-ranges')).toBe('bytes');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

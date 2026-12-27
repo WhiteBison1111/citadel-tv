@@ -1103,6 +1103,13 @@ describe('isMismatchedVodStreamTitle', () => {
         '2026',
       ),
     ).toBe(true);
+    expect(
+      isMismatchedVodStreamTitle(
+        '[TB+] Torrentio 1080p · Avengers.Doomsday.2026.1080p.WEB.h264-GRACE readme/readme.mkv',
+        'Avengers: Doomsday',
+        '2026',
+      ),
+    ).toBe(true);
   });
 
   it('keeps valid alternate-prefix titles, unlabeled streams, and TV series without year check', () => {

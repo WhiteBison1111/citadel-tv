@@ -114,6 +114,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -348,6 +349,9 @@ fun CitadelPlayerScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
+    var pendingSeekTargetMs by remember(currentUrl) { mutableLongStateOf(-1L) }
+    var seekHoldUntilMs by remember(currentUrl) { mutableLongStateOf(0L) }
+    var seekCommitJob by remember { mutableStateOf<Job?>(null) }
     var clockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var liveLowLatency by remember(request.url) { mutableStateOf(false) }
     var liveWindowDurationMs by remember(currentUrl) { mutableLongStateOf(0L) }
@@ -485,7 +489,10 @@ fun CitadelPlayerScreen(
                 return super.getRetryDelayMsFor(loadErrorInfo)
             }
         }
-        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+        val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
             .setDataSourceFactory(httpFactory)
             .setLoadErrorHandlingPolicy(retryPolicy)
         ExoPlayer.Builder(context, renderersFactory)
@@ -551,6 +558,38 @@ fun CitadelPlayerScreen(
             if (subConfigs.isNotEmpty()) builder.setSubtitleConfigurations(subConfigs)
         }
         return builder.build()
+    }
+
+    fun scheduleVodSeek(deltaMs: Long, fromScrubBar: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val basePos = when {
+            pendingSeekTargetMs >= 0L -> pendingSeekTargetMs
+            fromScrubBar && scrubMs >= 0L -> scrubMs
+            now < seekHoldUntilMs -> posMs
+            else -> player.currentPosition.coerceAtLeast(0L)
+        }
+        val maxPos = if (durMs > 0L) durMs else Long.MAX_VALUE
+        val target = (basePos + deltaMs).coerceIn(0L, maxPos)
+        pendingSeekTargetMs = target
+        seekHoldUntilMs = now + 2_500L
+        posMs = target
+        if (fromScrubBar) {
+            scrubMs = target
+        } else {
+            val deltaSec = (deltaMs / 1000L).toInt()
+            quickSeekDeltaSec = if (quickSeekVisible) quickSeekDeltaSec + deltaSec else deltaSec
+            quickSeekVisible = true
+            lastQuickSeekMs = now
+        }
+        lastInteractionMs = now
+        seekCommitJob?.cancel()
+        seekCommitJob = scope.launch {
+            delay(120L)
+            val finalTarget = if (pendingSeekTargetMs >= 0L) pendingSeekTargetMs else target
+            seekHoldUntilMs = System.currentTimeMillis() + 2_500L
+            pendingSeekTargetMs = -1L
+            player.seekTo(finalTarget)
+        }
     }
 
     fun jumpToLiveEdge(forceReconnect: Boolean = false) {
@@ -949,6 +988,8 @@ fun CitadelPlayerScreen(
         }
         player.addListener(listener)
         onDispose {
+            seekCommitJob?.cancel()
+            seekCommitJob = null
             reconnectJob?.cancel()
             reconnectJob = null
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
@@ -974,9 +1015,17 @@ fun CitadelPlayerScreen(
         var tick = 0
         while (true) {
             delay(500L)
-            posMs = player.currentPosition.coerceAtLeast(0L)
+            val curPos = player.currentPosition.coerceAtLeast(0L)
             durMs = player.duration.coerceAtLeast(0L)
-            clockNowMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            val holdingSeek = pendingSeekTargetMs >= 0L || now < seekHoldUntilMs
+            if (!holdingSeek) {
+                posMs = curPos
+            } else if (pendingSeekTargetMs < 0L && kotlin.math.abs(curPos - posMs) <= 3_000L) {
+                seekHoldUntilMs = 0L
+                posMs = curPos
+            }
+            clockNowMs = now
             if (currentRequest.isLive) {
                 val tl = player.currentTimeline
                 if (!tl.isEmpty && player.currentMediaItemIndex in 0 until tl.windowCount) {
@@ -1249,13 +1298,7 @@ fun CitadelPlayerScreen(
                                 if (request.isLive) {
                                     seekLiveBy(-10_000L)
                                 } else {
-                                    val maxPos = if (durMs > 0L) durMs else Long.MAX_VALUE
-                                    val nextPos = (player.currentPosition - 10_000L).coerceIn(0L, maxPos)
-                                    player.seekTo(nextPos)
-                                    posMs = nextPos
-                                    quickSeekDeltaSec = if (quickSeekVisible) quickSeekDeltaSec - 10 else -10
-                                    quickSeekVisible = true
-                                    lastQuickSeekMs = System.currentTimeMillis()
+                                    scheduleVodSeek(-10_000L)
                                 }
                                 return@onPreviewKeyEvent true
                             }
@@ -1263,13 +1306,7 @@ fun CitadelPlayerScreen(
                                 if (request.isLive) {
                                     seekLiveBy(10_000L)
                                 } else {
-                                    val maxPos = if (durMs > 0L) durMs else Long.MAX_VALUE
-                                    val nextPos = (player.currentPosition + 10_000L).coerceIn(0L, maxPos)
-                                    player.seekTo(nextPos)
-                                    posMs = nextPos
-                                    quickSeekDeltaSec = if (quickSeekVisible) quickSeekDeltaSec + 10 else 10
-                                    quickSeekVisible = true
-                                    lastQuickSeekMs = System.currentTimeMillis()
+                                    scheduleVodSeek(10_000L)
                                 }
                                 return@onPreviewKeyEvent true
                             }
@@ -1642,19 +1679,11 @@ fun CitadelPlayerScreen(
                                         val step = if (evt.nativeKeyEvent.repeatCount > 2) 30_000L else 10_000L
                                         when (evt.nativeKeyEvent.keyCode) {
                                             AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                val target = ((if (scrubMs >= 0L) scrubMs else posMs) - step).coerceIn(0L, durMs)
-                                                scrubMs = target
-                                                posMs = target
-                                                player.seekTo(target)
-                                                lastInteractionMs = System.currentTimeMillis()
+                                                scheduleVodSeek(-step, fromScrubBar = true)
                                                 return@onPreviewKeyEvent true
                                             }
                                             AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                val target = ((if (scrubMs >= 0L) scrubMs else posMs) + step).coerceIn(0L, durMs)
-                                                scrubMs = target
-                                                posMs = target
-                                                player.seekTo(target)
-                                                lastInteractionMs = System.currentTimeMillis()
+                                                scheduleVodSeek(step, fromScrubBar = true)
                                                 return@onPreviewKeyEvent true
                                             }
                                             AndroidKeyEvent.KEYCODE_DPAD_CENTER,
@@ -1802,9 +1831,7 @@ fun CitadelPlayerScreen(
                             if (request.isLive) {
                                 seekLiveBy(-10_000L)
                             } else {
-                                val target = (player.currentPosition - 10_000L).coerceIn(0L, if (durMs > 0L) durMs else Long.MAX_VALUE)
-                                player.seekTo(target)
-                                posMs = target
+                                scheduleVodSeek(-10_000L)
                             }
                             wakeControls()
                         }
@@ -1824,9 +1851,7 @@ fun CitadelPlayerScreen(
                             if (request.isLive) {
                                 seekLiveBy(10_000L)
                             } else {
-                                val target = (player.currentPosition + 10_000L).coerceIn(0L, if (durMs > 0L) durMs else Long.MAX_VALUE)
-                                player.seekTo(target)
-                                posMs = target
+                                scheduleVodSeek(10_000L)
                             }
                             wakeControls()
                         }

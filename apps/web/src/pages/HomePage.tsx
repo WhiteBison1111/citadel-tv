@@ -2033,6 +2033,15 @@ export const HomePage: React.FC = () => {
     return base;
   }, [watchlist, wlTypeFilter, wlSort, watchedIds, controlCenter, isKidsProfile]);
 
+  const watchlistIdSet = useMemo(() => new Set(watchlist.map((w) => w.id)), [watchlist]);
+  const handleHeroPlay = useCallback(
+    (item: StremioMeta) => {
+      void handlePlayTitle(item);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [playback.autoPlayBestStream, titleOptimizer, addons, activeProfileId],
+  );
+
   if (selectedTitle) {
     return (
       <TitleDetailView
@@ -2352,15 +2361,6 @@ export const HomePage: React.FC = () => {
       </div>
     );
   };
-
-  const watchlistIdSet = useMemo(() => new Set(watchlist.map((w) => w.id)), [watchlist]);
-  const handleHeroPlay = useCallback(
-    (item: StremioMeta) => {
-      void handlePlayTitle(item);
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [playback.autoPlayBestStream, titleOptimizer, addons, activeProfileId],
-  );
 
   const heroSectionEl =
     showHero && heroItems.length > 0 ? (

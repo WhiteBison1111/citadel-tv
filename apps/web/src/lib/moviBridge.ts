@@ -237,7 +237,7 @@ export async function mountMoviPlayer(
       opts.onError?.(err?.message || 'MoviPlayer failed to decode this stream.');
     });
 
-    const loadTimeoutMs = opts.loadTimeoutMs ?? (opts.isMobile ? 10_000 : 12_000);
+    const loadTimeoutMs = opts.loadTimeoutMs ?? (opts.isMobile ? 15_000 : 15_000);
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
       await Promise.race([
@@ -344,7 +344,7 @@ export function pauseMoviPlayer(): void {
 export async function resumeMoviPlayer(options?: { muted?: boolean }): Promise<void> {
   if (!activeMovi) return;
   try {
-    if (options?.muted === false && activeMovi.isAudioBlockedSuspended()) {
+    if (options?.muted === false) {
       activeMovi.setMuted(false);
     }
     await activeMovi.play();

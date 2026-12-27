@@ -202,6 +202,8 @@ const VOD_TECH_TOKENS = new Set([
 const VOD_BONUS_OR_FEATURETTE_RE =
   /\b(?:special\s+look|world\s+premiere|behind\s+the\s+scenes|making\s+of|featurette|official\s+trailer|teaser\s+trailer|sneak\s+peek)\b/i;
 
+const FAKE_TORRENT_TRAP_RE = /\breadme\.(?:mkv|mp4|avi|mov|txt)\b/i;
+
 const ROMAN_NUMERAL_MAP: Record<string, string> = {
   ii: '2',
   iii: '3',
@@ -297,6 +299,9 @@ export function isMismatchedVodStreamTitle(
 ): boolean {
   const expectedClean = (expectedTitle || '').trim();
   if (!expectedClean || !streamText) return false;
+
+  // Reject known fake torrent trap payloads (e.g. `readme/readme.mkv`)
+  if (FAKE_TORRENT_TRAP_RE.test(streamText)) return true;
 
   const expectedWordsAll = tokenizeVodWords(expectedClean);
   const expectedSig = expectedWordsAll.filter(

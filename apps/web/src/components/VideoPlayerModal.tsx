@@ -32,7 +32,6 @@ import {
   episodeWatchedKeys,
   formatPlaybackEndTime,
   getStreamLanguages,
-  parseFileSizeGB,
   resolvePreferredLanguage,
   resolveSubtitleBgCss,
   resolveSubtitleBgOpacityPct,
@@ -309,6 +308,7 @@ export const VideoPlayerModal: React.FC = () => {
   const [mpvBuffering, setMpvBuffering] = useState(false);
   const [moviActive, setMoviActive] = useState(false);
   const [moviBuffering, setMoviBuffering] = useState(false);
+  const [moviAudioBlocked, setMoviAudioBlocked] = useState(false);
   const [moviSubtitleCue, setMoviSubtitleCue] = useState('');
   const [moviExtSubCues, setMoviExtSubCues] = useState<VttCue[]>([]);
   const [moviSoftwareDecode, setMoviSoftwareDecode] = useState<{
@@ -1090,6 +1090,7 @@ export const VideoPlayerModal: React.FC = () => {
     destroyMoviPlayer();
     setMoviActive(false);
     setMoviBuffering(false);
+    setMoviAudioBlocked(false);
     setMoviSubtitleCue('');
     setMoviSoftwareDecode(null);
     setSwDecodeBannerDismissed(false);
@@ -1341,18 +1342,28 @@ export const VideoPlayerModal: React.FC = () => {
       );
 
       // Mode 3 (Nuvio Web architecture): WebCodecs + FFmpeg WASM in-app canvas engine
-      // On iOS Safari/PWA, probe extensionless/non-HLS VOD URLs ONCE so real MP4/MOV/HLS URLs
-      // skip WASM completely and confirmed huge MKVs (>6GB) never OOM WebKit.
-      let iosConfirmedNativeSafari = false;
-      let iosConfirmedMkv = false;
-      if (isIos && !activePlayback.isLive && !/\.m3u8(\?|$)/i.test(playableUrl)) {
+      // Probe extensionless / non-HLS VOD URLs ONCE on Web & iOS so real MP4/MOV/HLS URLs skip WASM
+      // and extensionless MKVs (PlavioHD R2 `application/octet-stream`, PenguPlay `video/matroska`)
+      // always route through MoviPlayer using the CORS+Range-verified proxy URL.
+      let confirmedNativeSafari = false;
+      let confirmedMkv = false;
+      let probedStream: Awaited<ReturnType<typeof resolveStreamUrlForWeb>> | null = null;
+      const shouldProbeContainer =
+        !nativeAndroid &&
+        !embeddedMpv &&
+        !activePlayback.isLive &&
+        !transmuxOpt &&
+        !/\.m3u8(\?|$)/i.test(playableUrl);
+
+      if (shouldProbeContainer) {
         const hasExplicitMkvExt = /\.(mkv|avi)(\?|$)/i.test(playableUrl);
         const hasExplicitMp4Ext = /\.(mp4|m4v|mov)(\?|$)/i.test(playableUrl);
         if (hasExplicitMkvExt) {
-          iosConfirmedMkv = true;
-        } else {
+          confirmedMkv = true;
+        } else if (isIos || !hasExplicitMp4Ext) {
           const probe = await resolveStreamUrlForWeb(playableUrl);
           if (cancelled) return;
+          probedStream = probe;
           const ct = (probe.contentType ?? '').toLowerCase();
           if (
             ct.includes('mpegurl') ||
@@ -1360,7 +1371,7 @@ export const VideoPlayerModal: React.FC = () => {
             ct.includes('video/quicktime') ||
             /\.(m3u8|mp4|m4v|mov)(\?|$)/i.test(probe.resolvedUrl)
           ) {
-            iosConfirmedNativeSafari = true;
+            confirmedNativeSafari = true;
             if (/^http:\/\//i.test(probe.resolvedUrl) && window.location.protocol === 'https:') {
               playableUrl = probe.playableUrl;
             } else {
@@ -1368,42 +1379,25 @@ export const VideoPlayerModal: React.FC = () => {
             }
             activePlayableUrlRef.current = playableUrl;
             setPlayableStreamUrl(playableUrl);
-          } else if (ct.includes('matroska') || ct.includes('webm') || ct.includes('x-msvideo') || /\.(mkv|avi)(\?|$)/i.test(probe.resolvedUrl)) {
-            iosConfirmedMkv = true;
+          } else if (
+            ct.includes('matroska') ||
+            ct.includes('webm') ||
+            ct.includes('x-msvideo') ||
+            /\.(mkv|avi)(\?|$)/i.test(probe.resolvedUrl)
+          ) {
+            confirmedMkv = true;
             playableUrl = probe.playableUrl;
             activePlayableUrlRef.current = playableUrl;
             setPlayableStreamUrl(playableUrl);
           } else if (hasExplicitMp4Ext) {
-            iosConfirmedNativeSafari = true;
+            confirmedNativeSafari = true;
           }
-        }
-
-        const sizeGB = parseFileSizeGB(
-          activePlayback.currentStream.sizeText ?? activePlayback.currentStream.rawTitle,
-        );
-        if (iosConfirmedMkv && sizeGB > 6) {
-          // Huge MKVs/Remuxes crash iOS WebKit WASM memory limits — try compatible MP4/HLS first or show external player card.
-          const fallbackIos = findNextUntriedIosStream();
-          if (fallbackIos && iosFallbackCountRef.current < 3) {
-            iosFallbackCountRef.current += 1;
-            triedStreamIdsRef.current.add(fallbackIos.id);
-            setStatusMessage('Large MKV skipped on iOS — switching to compatible MP4/HLS...');
-            setTimeout(() => setStatusMessage(null), 4000);
-            await handleSelectVersion(fallbackIos);
-            return;
-          }
-          setPlaybackError({
-            isIosMkv: true,
-            message:
-              'This large MKV/Remux file exceeds iOS Safari/PWA memory limits. Tap Outplayer, Infuse, VidHub, or VLC below to play immediately, or switch to a smaller MP4/HLS version.',
-          });
-          return;
         }
       }
 
       const streamNeedsWebCodecs =
-        !iosConfirmedNativeSafari &&
-        (iosConfirmedMkv ||
+        !confirmedNativeSafari &&
+        (confirmedMkv ||
           /\.mkv(\?|$)/i.test(playableUrl) ||
           /\bmkv\b/i.test(activePlayback.currentStream.rawTitle) ||
           isLikelyBrowserSilentCodec(activePlayback.currentStream) ||
@@ -1428,12 +1422,13 @@ export const VideoPlayerModal: React.FC = () => {
       let moviStarted = false;
       if (canTryMovi && moviCanvasRef.current) {
         setStatusMessage('Preparing WebCodecs stream...');
-        const resolved = await resolveStreamUrlForWeb(playableUrl);
+        const resolved = probedStream ?? (await resolveStreamUrlForWeb(playableUrl));
         if (cancelled) return;
         setStatusMessage(null);
         void stopActivePlayer();
         setMoviActive(true);
         setMoviBuffering(true);
+        setMoviAudioBlocked(false);
         // Wait one animation frame so <canvas> is visible and non-zero before Movi measures it
         await new Promise<void>((resolveRaf) => requestAnimationFrame(() => resolveRaf()));
         if (cancelled || !moviCanvasRef.current) return;
@@ -1447,7 +1442,7 @@ export const VideoPlayerModal: React.FC = () => {
           fitMode: aspectMode,
           preferredAudioLang: preferredIsoLang,
           isMobile: isIos,
-          loadTimeoutMs: isIos ? 10_000 : 12_000,
+          loadTimeoutMs: 15_000,
           onDecodeMode: (info) => {
             if (!cancelled) setMoviSoftwareDecode(info);
           },
@@ -1489,6 +1484,7 @@ export const VideoPlayerModal: React.FC = () => {
           },
           onAutoplayBlocked: () => {
             if (!cancelled) {
+              setMoviAudioBlocked(true);
               setIsPaused(true);
               setControlsVisible(true);
             }
@@ -1498,11 +1494,12 @@ export const VideoPlayerModal: React.FC = () => {
             destroyMoviPlayer();
             setMoviActive(false);
             setMoviBuffering(false);
+            setMoviAudioBlocked(false);
             // During initial load, let the `if (!moviStarted)` fallback below mount <video> ONCE
             // instead of double-mounting or immediately blocking iOS native MP4/HLS fallback.
             if (!moviLoaded) return;
             if (isIos) {
-              if (/\.mkv(\?|$)/i.test(playableUrl) || /\bmkv\b/i.test(activePlayback.currentStream.rawTitle)) {
+              if (confirmedMkv || /\.mkv(\?|$)/i.test(playableUrl) || /\bmkv\b/i.test(activePlayback.currentStream.rawTitle)) {
                 setPlaybackError({
                   isIosMkv: true,
                   message: `In-app WebCodecs could not decode this MKV stream (${errMsg}). Tap Outplayer, VLC, Infuse, or VidHub below to open it natively.`,
@@ -1544,7 +1541,7 @@ export const VideoPlayerModal: React.FC = () => {
       if (!moviStarted) {
         setMoviActive(false);
         setMoviBuffering(false);
-        if (isIos && iosConfirmedMkv) {
+        if (isIos && confirmedMkv) {
           const fallbackIos = findNextUntriedIosStream();
           if (fallbackIos && iosFallbackCountRef.current < 3) {
             iosFallbackCountRef.current += 1;
@@ -3031,6 +3028,63 @@ export const VideoPlayerModal: React.FC = () => {
     return () => window.clearInterval(id);
   }, [activePlayback, duration, endTimeVisible]);
 
+  const activeExternalTrack = externalSubs.find((s) => s.id === activeExternalSubId) ?? null;
+
+  // Auto-load the selected external subtitle (e.g. SubSense) into Embedded MPV via Worker proxy
+  // so gzipped/redirected SRT URLs load reliably without requiring a manual click.
+  useEffect(() => {
+    if (!activePlayback || !embeddedMpv || !nativeMpvActive || !activeExternalTrack || activeEmbeddedSubId) {
+      return;
+    }
+    const loadKey = `${activePlayback.mediaId ?? ''}:${activeExternalTrack.id}:${activeExternalTrack.url}`;
+    if (mpvLoadedSubKeyRef.current === loadKey) return;
+    mpvLoadedSubKeyRef.current = loadKey;
+    const mpv = getDesktopBridgeInfo()?.mpv;
+    const proxiedUrl = buildVttSubtitleProxyUrl(activeExternalTrack.url, 0);
+    void mpv?.addExternalSubtitle?.(proxiedUrl);
+    if (subtitleOffsetSec !== 0) {
+      void mpv?.setSubtitleDelay?.(subtitleOffsetSec);
+    }
+  }, [
+    embeddedMpv,
+    nativeMpvActive,
+    activeExternalTrack,
+    activeEmbeddedSubId,
+    activePlayback?.mediaId,
+    subtitleOffsetSec,
+  ]);
+
+  // Fetch & parse external subtitle cues for Movi WebCodecs (iOS Safari PWA & Web MKV playback)
+  useEffect(() => {
+    if (!activePlayback || !moviActive || !activeExternalTrack || activeEmbeddedSubId) {
+      setMoviExtSubCues([]);
+      return;
+    }
+    let cancelled = false;
+    void fetch(buildVttSubtitleProxyUrl(activeExternalTrack.url, subtitleOffsetSec), {
+      signal: AbortSignal.timeout(10_000),
+    })
+      .then((res) => (res.ok ? res.text() : ''))
+      .then((vtt) => {
+        if (cancelled) return;
+        setMoviExtSubCues(vtt ? parseVttCues(vtt) : []);
+      })
+      .catch(() => {
+        if (!cancelled) setMoviExtSubCues([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePlayback, moviActive, activeExternalTrack, activeEmbeddedSubId, subtitleOffsetSec]);
+
+  const activeMoviExtCue = useMemo(() => {
+    if (!moviActive || activeEmbeddedSubId || moviExtSubCues.length === 0) return '';
+    const cue = moviExtSubCues.find(
+      (c) => c.startSec <= currentTime && c.endSec >= currentTime,
+    );
+    return cue?.text ?? '';
+  }, [moviActive, activeEmbeddedSubId, moviExtSubCues, currentTime]);
+
   if (!activePlayback) return null;
 
   const handleSelectVersion = async (
@@ -3351,69 +3405,14 @@ export const VideoPlayerModal: React.FC = () => {
     }
   };
 
-  const activeExternalTrack = externalSubs.find((s) => s.id === activeExternalSubId) ?? null;
-
-  // Auto-load the selected external subtitle (e.g. SubSense) into Embedded MPV via Worker proxy
-  // so gzipped/redirected SRT URLs load reliably without requiring a manual click.
-  useEffect(() => {
-    if (!embeddedMpv || !nativeMpvActive || !activeExternalTrack || activeEmbeddedSubId) {
-      return;
-    }
-    const loadKey = `${activePlayback?.mediaId ?? ''}:${activeExternalTrack.id}:${activeExternalTrack.url}`;
-    if (mpvLoadedSubKeyRef.current === loadKey) return;
-    mpvLoadedSubKeyRef.current = loadKey;
-    const mpv = getDesktopBridgeInfo()?.mpv;
-    const proxiedUrl = buildVttSubtitleProxyUrl(activeExternalTrack.url, 0);
-    void mpv?.addExternalSubtitle?.(proxiedUrl);
-    if (subtitleOffsetSec !== 0) {
-      void mpv?.setSubtitleDelay?.(subtitleOffsetSec);
-    }
-  }, [
-    embeddedMpv,
-    nativeMpvActive,
-    activeExternalTrack,
-    activeEmbeddedSubId,
-    activePlayback?.mediaId,
-    subtitleOffsetSec,
-  ]);
-
-  // Fetch & parse external subtitle cues for Movi WebCodecs (iOS Safari PWA & Web MKV playback)
-  useEffect(() => {
-    if (!moviActive || !activeExternalTrack || activeEmbeddedSubId) {
-      setMoviExtSubCues([]);
-      return;
-    }
-    let cancelled = false;
-    void fetch(buildVttSubtitleProxyUrl(activeExternalTrack.url, subtitleOffsetSec), {
-      signal: AbortSignal.timeout(10_000),
-    })
-      .then((res) => (res.ok ? res.text() : ''))
-      .then((vtt) => {
-        if (cancelled) return;
-        setMoviExtSubCues(vtt ? parseVttCues(vtt) : []);
-      })
-      .catch(() => {
-        if (!cancelled) setMoviExtSubCues([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [moviActive, activeExternalTrack, activeEmbeddedSubId, subtitleOffsetSec]);
-
-  const activeMoviExtCue = useMemo(() => {
-    if (!moviActive || activeEmbeddedSubId || moviExtSubCues.length === 0) return '';
-    const cue = moviExtSubCues.find(
-      (c) => c.startSec <= currentTime && c.endSec >= currentTime,
-    );
-    return cue?.text ?? '';
-  }, [moviActive, activeEmbeddedSubId, moviExtSubCues, currentTime]);
-
   const activeMoviOverlayCue = activeEmbeddedSubId ? moviSubtitleCue : activeMoviExtCue;
   const showBrowserAudioWarning =
     !nativeAndroid &&
     !embeddedMpv &&
     !nativeMpvActive &&
     !moviActive &&
+    !moviBuffering &&
+    !playbackError &&
     !iosExternalLaunched &&
     !transmuxBridgeActive &&
     !codecWarningDismissed &&
@@ -3688,9 +3687,9 @@ export const VideoPlayerModal: React.FC = () => {
         </div>
       )}
 
-      {/* Center Tap-to-Play Overlay (unlocks iOS Safari playback gestures or resumes when paused) */}
-      {isPaused && !showXRay && !playbackError && !iosExternalLaunched && (!nativeMpvActive || embeddedMpv) && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+      {/* Center Tap-to-Play / Unmute Overlay (unlocks iOS Safari playback gestures or resumes when paused) */}
+      {(isPaused || (moviActive && moviAudioBlocked)) && !showXRay && !playbackError && !iosExternalLaunched && (!nativeMpvActive || embeddedMpv) && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3">
           <button
             type="button"
             data-focusable="true"
@@ -3698,6 +3697,7 @@ export const VideoPlayerModal: React.FC = () => {
               e.stopPropagation();
               revealControls();
               if (moviActive) {
+                setMoviAudioBlocked(false);
                 void resumeMoviPlayer({ muted: playerMuted });
               } else if (embeddedMpv && nativeMpvActive) {
                 void getDesktopBridgeInfo()?.mpv?.resume?.();
@@ -3708,11 +3708,16 @@ export const VideoPlayerModal: React.FC = () => {
               }
               setIsPaused(false);
             }}
-            aria-label="Play video"
+            aria-label={moviActive && moviAudioBlocked ? 'Tap to play with audio' : 'Play video'}
             className="pointer-events-auto flex h-20 w-20 items-center justify-center rounded-full border border-white/30 bg-black/75 text-white shadow-glass backdrop-blur-md transition hover:scale-105 hover:bg-white hover:text-black"
           >
             <Play className="ml-1 h-9 w-9 fill-current" />
           </button>
+          {moviActive && moviAudioBlocked && (
+            <span className="rounded-full border border-white/20 bg-black/80 px-3.5 py-1 text-xs font-semibold text-white shadow-glass">
+              Tap to unmute &amp; play
+            </span>
+          )}
         </div>
       )}
 

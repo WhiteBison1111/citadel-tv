@@ -199,6 +199,47 @@ proxyRoutes.options('/resolve', (c) => {
   });
 });
 
+function sniffContainerContentType(bytes: Uint8Array, rawContentType: string, targetUrl: string): string {
+  const lowerCt = (rawContentType || '').trim().toLowerCase();
+  const isGeneric = !lowerCt || lowerCt === 'application/octet-stream' || lowerCt === 'binary/octet-stream';
+
+  if (bytes.length >= 4) {
+    // EBML magic (MKV / WebM)
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+      if (!lowerCt.includes('webm')) return 'video/x-matroska';
+    }
+    // ISO BMFF `ftyp` at offset 4..7 (MP4 / M4V / MOV)
+    if (
+      bytes.length >= 8 &&
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70
+    ) {
+      return 'video/mp4';
+    }
+    // HLS playlist magic `#EXTM3U`
+    if (
+      bytes.length >= 7 &&
+      bytes[0] === 0x23 &&
+      bytes[1] === 0x45 &&
+      bytes[2] === 0x58 &&
+      bytes[3] === 0x54 &&
+      bytes[4] === 0x4d &&
+      bytes[5] === 0x33 &&
+      bytes[6] === 0x55
+    ) {
+      return 'application/vnd.apple.mpegurl';
+    }
+  }
+
+  if (isGeneric) {
+    if (/\.(mp4|m4v|mov)(\?|$)/i.test(targetUrl)) return 'video/mp4';
+    if (/\.mkv(\?|$)/i.test(targetUrl)) return 'video/x-matroska';
+  }
+  return rawContentType || 'application/octet-stream';
+}
+
 proxyRoutes.get('/resolve', async (c) => {
   const targetUrl = c.req.query('url');
   if (!targetUrl || !isSafeExternalUrl(targetUrl)) {
@@ -210,23 +251,75 @@ proxyRoutes.get('/resolve', async (c) => {
       method: 'GET',
       headers: {
         'User-Agent': BROWSER_UA,
-        Range: 'bytes=0-0',
+        Range: 'bytes=0-15',
       },
       signal: AbortSignal.timeout(10000),
     });
     const upstream = upstreamResult.response;
-
-    try {
-      await upstream.body?.cancel();
-    } catch {
-      // ignore body cancel error
-    }
-
     const resolvedUrl = upstreamResult.finalUrl;
 
+    let headBytes = new Uint8Array(0);
+    try {
+      const reader = upstream.body?.getReader();
+      if (reader) {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (total < 16) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          const take = Math.min(value.byteLength, 16 - total);
+          chunks.push(value.subarray(0, take));
+          total += take;
+        }
+        await reader.cancel().catch(() => {});
+        headBytes = new Uint8Array(total);
+        let offset = 0;
+        for (const ch of chunks) {
+          headBytes.set(ch, offset);
+          offset += ch.byteLength;
+        }
+      }
+    } catch {
+      // ignore sniff read errors
+    }
+
     const acao = (upstream.headers.get('access-control-allow-origin') || '').trim();
-    const corsAllowed = acao === '*' || acao.length > 0;
-    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    const hasGetCors = acao === '*' || acao.length > 0;
+    let corsAllowed = false;
+    if (hasGetCors && isSafeExternalUrl(resolvedUrl)) {
+      try {
+        const optRes = await fetch(resolvedUrl, {
+          method: 'OPTIONS',
+          headers: {
+            Origin: 'https://citadel.invalid',
+            'Access-Control-Request-Method': 'GET',
+            'Access-Control-Request-Headers': 'range',
+            'User-Agent': BROWSER_UA,
+          },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(3000),
+        });
+        const optAcao = (optRes.headers.get('access-control-allow-origin') || '').trim();
+        const optAllowHeaders = (optRes.headers.get('access-control-allow-headers') || '').toLowerCase();
+        const allowsRange =
+          optAllowHeaders === '*' ||
+          optAllowHeaders.split(',').some((h) => {
+            const name = h.trim();
+            return name === '*' || name === 'range';
+          });
+        corsAllowed = optRes.ok && Boolean(optAcao) && allowsRange;
+        try {
+          await optRes.body?.cancel();
+        } catch {
+          // ignore
+        }
+      } catch {
+        corsAllowed = false;
+      }
+    }
+
+    const rawContentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    const contentType = sniffContainerContentType(headBytes, rawContentType, resolvedUrl);
     const acceptRanges =
       upstream.headers.get('accept-ranges') || (upstream.status === 206 ? 'bytes' : '');
 
@@ -287,9 +380,14 @@ proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
       rawContentType.toLowerCase().includes('x-mpegurl');
 
     const looksLikeMp4 = /\.(mp4|m4v|mov)(\?|$)/i.test(upstreamUrl) || /\.(mp4|m4v|mov)(\?|$)/i.test(targetUrl);
+    const looksLikeMkv = /\.mkv(\?|$)/i.test(upstreamUrl) || /\.mkv(\?|$)/i.test(targetUrl);
     const contentType =
-      !isHls && (!rawContentType || /application\/octet-stream/i.test(rawContentType)) && looksLikeMp4
-        ? 'video/mp4'
+      !isHls && (!rawContentType || /^(?:application|binary)\/octet-stream$/i.test(rawContentType))
+        ? looksLikeMp4
+          ? 'video/mp4'
+          : looksLikeMkv
+            ? 'video/x-matroska'
+            : rawContentType || 'application/octet-stream'
         : rawContentType || 'application/octet-stream';
 
     const responseHeaders = new Headers();
@@ -315,7 +413,10 @@ proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
       const val = upstream.headers.get(h);
       if (val) responseHeaders.set(h, val);
     }
-    if (upstream.status === 206 && !responseHeaders.has('accept-ranges')) {
+    if (
+      !responseHeaders.has('accept-ranges') &&
+      (upstream.status === 206 || (upstream.status === 200 && responseHeaders.has('content-length')))
+    ) {
       responseHeaders.set('accept-ranges', 'bytes');
     }
 
