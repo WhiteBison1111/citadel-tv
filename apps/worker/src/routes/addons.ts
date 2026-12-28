@@ -376,6 +376,7 @@ addonRoutes.post('/addons/streams', async (c) => {
               rawTitle: raw,
               cleanTitle: optimized.cleanTitle,
               subtitle: stream.description || stream.behaviorHints?.filename || addon.name,
+              filename: stream.behaviorHints?.filename,
               url: stream.url,
               infoHash: stream.infoHash,
               fileIdx: stream.fileIdx,

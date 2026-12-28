@@ -16,6 +16,7 @@ import android.view.KeyEvent as AndroidKeyEvent
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -46,6 +47,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,6 +110,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -123,9 +126,11 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
 import com.normandytv.app.data.ActorProfile
 import com.normandytv.app.data.AppearancePrefs
+import com.normandytv.app.data.ExternalSubtitleTrack
 import com.normandytv.app.data.MediaSegment
 import com.normandytv.app.data.PlaybackRequest
 import com.normandytv.app.data.ResilientDns
@@ -342,13 +347,24 @@ fun CitadelPlayerScreen(
     val currentOnPlayNext by rememberUpdatedState(onPlayNextEpisode)
     val currentOnMarkWatched by rememberUpdatedState(onMarkWatched)
     var currentUrl by remember(request.url) { mutableStateOf(request.url) }
-    var includeExternalSubs by remember(request.url) { mutableStateOf(true) }
-    var externalSubsDisabled by remember(request.url) { mutableStateOf(false) }
     var triedUrls by remember(request.url) { mutableStateOf(setOf(request.url)) }
     var connectingNote by remember(request.url) { mutableStateOf("Connecting to stream...") }
     var hasRenderedFirstFrame by remember(currentUrl) { mutableStateOf(false) }
     var forceHevcFallback by remember(currentUrl) { mutableStateOf(false) }
     var limitAudioTo51 by remember(currentUrl) { mutableStateOf(false) }
+
+    // Buffer-preserving sidecar external subtitle & auto-sync state
+    var activeExternalSub by remember(currentUrl) { mutableStateOf<ExternalSubtitleTrack?>(null) }
+    var sidecarCues by remember(currentUrl) { mutableStateOf<List<SidecarCue>>(emptyList()) }
+    var sidecarLoading by remember(currentUrl) { mutableStateOf(false) }
+    var sidecarOffsetMs by remember(currentUrl) { mutableLongStateOf(0L) }
+    var sidecarSpeedScale by remember(currentUrl) { mutableStateOf(1.0) }
+    var sidecarAutoSynced by remember(currentUrl) { mutableStateOf(false) }
+    var userManuallyPickedSub by remember(currentUrl) { mutableStateOf(false) }
+    var autoExternalAttempted by remember(currentUrl) { mutableStateOf(false) }
+    var sidecarSubtitleViewRef by remember { mutableStateOf<SubtitleView?>(null) }
+    val sidecarAutoSync = remember(currentUrl) { SidecarAutoSync() }
+    var sidecarLoadJob by remember { mutableStateOf<Job?>(null) }
     val preferHevcOverDvRef = remember { AtomicBoolean(false) }
     val isRemuxOrDvP7Ref = remember { AtomicBoolean(false) }
     val activeStreamMeta = remember(currentUrl, request.streams) {
@@ -587,7 +603,7 @@ fun CitadelPlayerScreen(
         }
     }
 
-    fun buildMediaItem(url: String, withExternalSubs: Boolean, lowLatency: Boolean = liveLowLatency): MediaItem {
+    fun buildMediaItem(url: String, lowLatency: Boolean = liveLowLatency): MediaItem {
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
         if (request.isLive) {
             val liveCfg = if (lowLatency) {
@@ -608,19 +624,6 @@ fun CitadelPlayerScreen(
                     .build()
             }
             builder.setLiveConfiguration(liveCfg)
-        }
-        if (withExternalSubs) {
-            val subConfigs = request.externalSubtitles.take(2).mapIndexedNotNull { idx, sub ->
-                if (!sub.url.startsWith("http://", true) && !sub.url.startsWith("https://", true)) return@mapIndexedNotNull null
-                val mime = if (sub.url.contains(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
-                MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                    .setId("ext-sub-$idx")
-                    .setMimeType(mime)
-                    .setLanguage(sub.lang)
-                    .setLabel(sub.label)
-                    .build()
-            }
-            if (subConfigs.isNotEmpty()) builder.setSubtitleConfigurations(subConfigs)
         }
         return builder.build()
     }
@@ -661,7 +664,6 @@ fun CitadelPlayerScreen(
         connectingNote = "$reasonPrefix ($nextAttempt/6)..."
         errorMsg = null
         isBuffering = true
-        includeExternalSubs = !externalSubsDisabled
         hasRenderedFirstFrame = false
         forceHevcFallback = false
         limitAudioTo51 = false
@@ -733,7 +735,7 @@ fun CitadelPlayerScreen(
                 }
             }
         } else {
-            player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
+            player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
             player.prepare()
             player.play()
             skipToast = "Reconnected to live edge"
@@ -795,20 +797,18 @@ fun CitadelPlayerScreen(
                 if (group.type == C.TRACK_TYPE_AUDIO) {
                     aList.add(TrackChoice("a-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx)))
                 } else if (group.type == C.TRACK_TYPE_TEXT) {
-                    val isExt = fmt.id?.startsWith("ext-sub-") == true
                     val isForced = forcedRe.containsMatchIn(label)
-                    sList.add(TrackChoice("s-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx), isExternal = isExt, isForced = isForced))
+                    sList.add(TrackChoice("s-$gIdx-$tIdx", label, lang, gIdx, tIdx, group.isTrackSelected(tIdx), isExternal = false, isForced = isForced))
                 }
             }
         }
         audioChoices = aList
         subChoices = sList
 
-        // Auto-enable preferred subtitles: strongly prefer 100% frame-synced embedded tracks over external addons.
-        if (!autoSubApplied && appearance.subtitlesEnabledByDefault && appearance.preferredSubLang != "off") {
+        // Auto-enable preferred embedded subtitles (100% frame-synced). External addon subtitles run as a sidecar overlay.
+        if (!autoSubApplied && !userManuallyPickedSub && activeExternalSub == null && appearance.subtitlesEnabledByDefault && appearance.preferredSubLang != "off") {
             val matching = sList.filter { !it.isOff && matchesLang(it.lang, it.label, appearance.preferredSubLang) }
-            val preferredSub = matching.firstOrNull { !it.isExternal && !it.isForced }
-                ?: matching.firstOrNull { !it.isForced }
+            val preferredSub = matching.firstOrNull { !it.isForced }
                 ?: matching.firstOrNull()
             if (preferredSub != null) {
                 autoSubApplied = true
@@ -819,6 +819,47 @@ fun CitadelPlayerScreen(
                         .setOverrideForType(TrackSelectionOverride(grp, preferredSub.trackIndex))
                         .build()
                 }
+            }
+        }
+    }
+
+    fun selectExternalSubtitle(sub: ExternalSubtitleTrack, manual: Boolean) {
+        sidecarLoadJob?.cancel()
+        if (manual) {
+            userManuallyPickedSub = true
+        }
+        sidecarLoading = true
+        sidecarLoadJob = scope.launch {
+            val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(sub.url)
+            sidecarLoading = false
+            if (cues.isEmpty()) {
+                if (manual) {
+                    skipToast = "Subtitle unavailable — try another track"
+                }
+                return@launch
+            }
+            activeExternalSub = sub
+            sidecarCues = cues
+            sidecarOffsetMs = 0L
+            sidecarAutoSynced = false
+            sidecarAutoSync.reset()
+            sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
+            // Keep a matching embedded text track silently active in ExoPlayer (View.GONE on PlayerView)
+            // so onCues() can cross-correlate and auto-sync external subtitle timing automatically.
+            val refSub = subChoices.firstOrNull {
+                !it.isOff && !it.isForced && matchesLang(it.lang, it.label, sub.lang)
+            } ?: subChoices.firstOrNull { !it.isOff && !it.isForced }
+            if (refSub != null) {
+                val grp = player.currentTracks.groups.getOrNull(refSub.groupIndex)?.mediaTrackGroup
+                if (grp != null) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(grp, refSub.trackIndex))
+                        .build()
+                }
+            }
+            if (manual) {
+                skipToast = "Subtitles: ${sub.label} (${cues.size} lines)"
             }
         }
     }
@@ -855,7 +896,7 @@ fun CitadelPlayerScreen(
         if (attachedSessionId > 0) applyLoudnessBoost(attachedSessionId, appearance.audioBoostDb)
     }
 
-    LaunchedEffect(currentUrl, includeExternalSubs, liveLowLatency, forceHevcFallback, limitAudioTo51) {
+    LaunchedEffect(currentUrl, liveLowLatency, forceHevcFallback, limitAudioTo51) {
         reconnectJob?.cancel()
         reconnectJob = null
         errorMsg = null
@@ -881,7 +922,7 @@ fun CitadelPlayerScreen(
             }
         }.build()
         player.trackSelectionParameters = params
-        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
+        player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
         if (!currentRequest.isLive && resumeOverrideMs > 5_000L) {
             player.seekTo(resumeOverrideMs)
         }
@@ -889,9 +930,69 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
+    // Auto-select an external addon subtitle via sidecar overlay when the stream has no matching
+    // embedded subtitle track (e.g. MP4/HLS streams or foreign rips) and async addon subs arrive.
+    LaunchedEffect(
+        currentUrl,
+        request.externalSubtitles,
+        subChoices,
+        hasRenderedFirstFrame,
+        userManuallyPickedSub,
+        activeExternalSub,
+        autoExternalAttempted,
+    ) {
+        if (request.isLive || !hasRenderedFirstFrame || userManuallyPickedSub || activeExternalSub != null || autoExternalAttempted) {
+            return@LaunchedEffect
+        }
+        if (!appearance.subtitlesEnabledByDefault || appearance.preferredSubLang == "off") {
+            return@LaunchedEffect
+        }
+        if (request.externalSubtitles.isEmpty()) return@LaunchedEffect
+        delay(650L)
+        val hasEmbeddedMatch = subChoices.any {
+            !it.isOff && !it.isForced && matchesLang(it.lang, it.label, appearance.preferredSubLang)
+        }
+        if (hasEmbeddedMatch) return@LaunchedEffect
+
+        autoExternalAttempted = true
+        val preferredExt = request.externalSubtitles.filter {
+            matchesLang(it.lang, it.label, appearance.preferredSubLang)
+        }.ifEmpty { request.externalSubtitles }
+
+        for (candidate in preferredExt.take(4)) {
+            val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(candidate.url)
+            if (cues.isNotEmpty()) {
+                if (!userManuallyPickedSub && activeExternalSub == null) {
+                    activeExternalSub = candidate
+                    sidecarCues = cues
+                    sidecarOffsetMs = 0L
+                    sidecarAutoSynced = false
+                    sidecarAutoSync.reset()
+                    sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
+                    skipToast = "Subtitles: ${candidate.label}"
+                }
+                break
+            }
+        }
+    }
+
+    // Push active sidecar cues into the sibling SubtitleView every 100ms (zero buffer reload).
+    LaunchedEffect(activeExternalSub, sidecarCues, sidecarOffsetMs, sidecarSpeedScale, player) {
+        if (activeExternalSub == null || sidecarCues.isEmpty()) {
+            sidecarSubtitleViewRef?.setCues(emptyList())
+            return@LaunchedEffect
+        }
+        while (true) {
+            val cur = player.currentPosition.coerceAtLeast(0L)
+            val cues = SidecarSubtitleEngine.activeCuesAt(sidecarCues, cur, sidecarOffsetMs, sidecarSpeedScale)
+            sidecarSubtitleViewRef?.setCues(cues)
+            delay(100L)
+        }
+    }
+
     // Startup stall watchdog: gives 4K REMUXes time to start, never fires on a loaded/playing stream,
     // and only escalates when the stream is genuinely stuck in buffering with zero playback progress.
-    LaunchedEffect(currentUrl, includeExternalSubs, forceHevcFallback, limitAudioTo51, hasRenderedFirstFrame, errorMsg) {
+    LaunchedEffect(currentUrl, forceHevcFallback, limitAudioTo51, hasRenderedFirstFrame, errorMsg) {
         if (hasRenderedFirstFrame || errorMsg != null) return@LaunchedEffect
         val startPos = player.currentPosition.coerceAtLeast(0L)
         fun isAlreadyPlayingOrLoaded(): Boolean {
@@ -912,11 +1013,6 @@ fun CitadelPlayerScreen(
         }
         if (isAlreadyPlayingOrLoaded()) return@LaunchedEffect
         when {
-            includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() -> {
-                connectingNote = "Retrying stream without external subtitles..."
-                externalSubsDisabled = true
-                includeExternalSubs = false
-            }
             !forceHevcFallback && !currentRequest.isLive -> {
                 connectingNote = "Switching video decoder to HDR10/HEVC..."
                 forceHevcFallback = true
@@ -1077,6 +1173,29 @@ fun CitadelPlayerScreen(
                 refreshTrackLists(tracks)
             }
 
+            override fun onCues(cueGroup: CueGroup) {
+                if (activeExternalSub != null && !sidecarAutoSynced && sidecarCues.isNotEmpty()) {
+                    val refText = cueGroup.cues
+                        .mapNotNull { it.text?.toString()?.trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" ")
+                    if (refText.isNotEmpty()) {
+                        val locked = sidecarAutoSync.observeEmbeddedReference(
+                            positionMs = player.currentPosition.coerceAtLeast(0L),
+                            rawEmbeddedText = refText,
+                            externalCues = sidecarCues,
+                        )
+                        if (locked != null) {
+                            sidecarAutoSynced = true
+                            if (kotlin.math.abs(locked) >= 250L) {
+                                sidecarOffsetMs = locked
+                                skipToast = "Auto-synced subtitles (${formatSubtitleOffset(locked)})"
+                            }
+                        }
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 fun hasCause(predicate: (Throwable) -> Boolean): Boolean {
                     var t: Throwable? = error
@@ -1129,7 +1248,7 @@ fun CitadelPlayerScreen(
                     reconnectJob?.cancel()
                     reconnectJob = scope.launch {
                         delay(if (isBehindLive) 400L else attempt * 1_500L)
-                        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
+                        player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
                         player.playWhenReady = true
                         player.prepare()
                     }
@@ -1148,22 +1267,13 @@ fun CitadelPlayerScreen(
                     reconnectJob?.cancel()
                     reconnectJob = scope.launch {
                         delay(800L)
-                        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
+                        player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
                         if (resumeOverrideMs > 3_000L) {
                             player.seekTo(resumeOverrideMs)
                         }
                         player.playWhenReady = true
                         player.prepare()
                     }
-                    return
-                }
-                // 1) Retry without external subtitle merging if a broken subtitle URL poisoned the source.
-                if (includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() && !hasRenderedFirstFrame) {
-                    connectingNote = "Retrying stream without external subtitles..."
-                    errorMsg = null
-                    isBuffering = true
-                    externalSubsDisabled = true
-                    includeExternalSubs = false
                     return
                 }
                 // 1b) Video decoder failure (e.g. Dolby Vision Profile 7 on DV P5/P8-only TV hardware) -> HEVC fallback.
@@ -1190,8 +1300,10 @@ fun CitadelPlayerScreen(
                 val detail = if (isDnsFailure) {
                     "Connection lost (DNS lookup failed). Check your Wi-Fi or switch to another stream."
                 } else {
+                    val causeName = error.cause?.javaClass?.simpleName?.takeIf { it.isNotBlank() }
                     val msg = error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: error.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: causeName
                     if (msg != null) "$msg (${error.errorCodeName})" else error.errorCodeName
                 }
                 errorMsg = detail
@@ -1204,6 +1316,8 @@ fun CitadelPlayerScreen(
             seekCommitJob = null
             reconnectJob?.cancel()
             reconnectJob = null
+            sidecarLoadJob?.cancel()
+            sidecarLoadJob = null
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
             val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
             if (!currentRequest.isLive && !transitioningToNext && hasRenderedFirstFrame && posSec > 3) {
@@ -1448,7 +1562,19 @@ fun CitadelPlayerScreen(
             ch.isOff || ch.selected || matchesLang(ch.lang, ch.label, appearance.preferredSubLang)
         }.ifEmpty { subChoices }
     }
-    val hiddenSubCount = (subChoices.size - filteredSubs.size).coerceAtLeast(0)
+    val filteredExternalSubs = remember(request.externalSubtitles, activeExternalSub, appearance.onlyShowPreferredSubs, appearance.preferredSubLang, showAllSubs) {
+        if (!appearance.onlyShowPreferredSubs || showAllSubs || appearance.preferredSubLang == "off") {
+            request.externalSubtitles
+        } else {
+            request.externalSubtitles.filter { ext ->
+                ext.id == activeExternalSub?.id || matchesLang(ext.lang, ext.label, appearance.preferredSubLang)
+            }.ifEmpty { request.externalSubtitles }
+        }
+    }
+    val hiddenSubCount = (
+        (subChoices.size - filteredSubs.size).coerceAtLeast(0) +
+            (request.externalSubtitles.size - filteredExternalSubs.size).coerceAtLeast(0)
+        )
 
     val overlayActive = controlsVisible || anyDrawerOpen || errorMsg != null || floatingActionActive
 
@@ -1588,6 +1714,7 @@ fun CitadelPlayerScreen(
                         setStyle(buildCaptionStyle(appearance))
                         setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
                         setBottomPaddingFraction(0.06f)
+                        visibility = if (activeExternalSub != null) View.GONE else View.VISIBLE
                     }
                 }.also { playerViewRef = it }
             },
@@ -1597,7 +1724,30 @@ fun CitadelPlayerScreen(
                     setStyle(buildCaptionStyle(appearance))
                     setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
                     setBottomPaddingFraction(0.06f)
+                    visibility = if (activeExternalSub != null) View.GONE else View.VISIBLE
                 }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Buffer-preserving sidecar SubtitleView for external addon subtitles (SubSense, OpenSubtitles, AIOStreams, etc.)
+        AndroidView(
+            factory = { ctx ->
+                SubtitleView(ctx).apply {
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    setStyle(buildCaptionStyle(appearance))
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
+                    setBottomPaddingFraction(0.06f)
+                    visibility = if (activeExternalSub != null) View.VISIBLE else View.GONE
+                }.also { sidecarSubtitleViewRef = it }
+            },
+            update = { view ->
+                view.setStyle(buildCaptionStyle(appearance))
+                view.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
+                view.setBottomPaddingFraction(0.06f)
+                view.visibility = if (activeExternalSub != null) View.VISIBLE else View.GONE
+                if (activeExternalSub == null) view.setCues(emptyList())
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -2372,7 +2522,14 @@ fun CitadelPlayerScreen(
                             }
                         }
                         items(filteredSubs, key = { it.id }) { ch ->
-                            TvPillButton(ch.label, accentColor, selected = ch.selected, modifier = Modifier.fillMaxWidth()) {
+                            val isSelected = activeExternalSub == null && ch.selected
+                            TvPillButton(ch.label, accentColor, selected = isSelected, modifier = Modifier.fillMaxWidth()) {
+                                sidecarLoadJob?.cancel()
+                                activeExternalSub = null
+                                sidecarCues = emptyList()
+                                sidecarOffsetMs = 0L
+                                sidecarAutoSynced = false
+                                userManuallyPickedSub = true
                                 val builder = player.trackSelectionParameters.buildUpon()
                                 if (ch.isOff) {
                                     builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -2383,6 +2540,64 @@ fun CitadelPlayerScreen(
                                 }
                                 player.trackSelectionParameters = builder.build()
                                 showTracksDrawer = false
+                            }
+                        }
+                        if (filteredExternalSubs.isNotEmpty() || sidecarLoading) {
+                            item {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    if (sidecarLoading) {
+                                        "EXTERNAL SUBTITLES · Loading..."
+                                    } else {
+                                        "EXTERNAL SUBTITLES (${filteredExternalSubs.size})"
+                                    },
+                                    color = CitadelColors.TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            itemsIndexed(filteredExternalSubs.take(40), key = { idx, ext -> "ext-sidecar-$idx-${ext.id}" }) { _, ext ->
+                                val isSelected = activeExternalSub?.id == ext.id
+                                TvPillButton(
+                                    label = ext.label.ifBlank { ext.lang.uppercase() },
+                                    accentColor = accentColor,
+                                    selected = isSelected,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    selectExternalSubtitle(ext, manual = true)
+                                    showTracksDrawer = false
+                                }
+                            }
+                        }
+                        if (activeExternalSub != null) {
+                            item {
+                                val syncSummary = buildString {
+                                    append(formatSubtitleOffset(sidecarOffsetMs))
+                                    if (sidecarAutoSynced) append(" · Auto-Synced")
+                                    if (sidecarSpeedScale != 1.0) append(" · FPS Corrected")
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Text("SUBTITLE SYNC", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Offset: $syncSummary",
+                                    color = if (sidecarAutoSynced) Color(0xFF6EE7B7) else Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                LazyRow(
+                                    contentPadding = PaddingValues(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    item { TvPillButton("-5s", accentColor, compact = true) { sidecarOffsetMs -= 5_000L; sidecarAutoSynced = false } }
+                                    item { TvPillButton("-1s", accentColor, compact = true) { sidecarOffsetMs -= 1_000L; sidecarAutoSynced = false } }
+                                    item { TvPillButton("-0.25s", accentColor, compact = true) { sidecarOffsetMs -= 250L; sidecarAutoSynced = false } }
+                                    item { TvPillButton("Reset", accentColor, selected = sidecarOffsetMs == 0L, compact = true) { sidecarOffsetMs = 0L; sidecarAutoSynced = false } }
+                                    item { TvPillButton("+0.25s", accentColor, compact = true) { sidecarOffsetMs += 250L; sidecarAutoSynced = false } }
+                                    item { TvPillButton("+1s", accentColor, compact = true) { sidecarOffsetMs += 1_000L; sidecarAutoSynced = false } }
+                                    item { TvPillButton("+5s", accentColor, compact = true) { sidecarOffsetMs += 5_000L; sidecarAutoSynced = false } }
+                                }
                             }
                         }
                         item {

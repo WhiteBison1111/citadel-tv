@@ -138,6 +138,7 @@ export interface ResolvedStream {
   rawTitle: string;
   cleanTitle: string;
   subtitle?: string;
+  filename?: string;
   url?: string;
   infoHash?: string;
   fileIdx?: number;

@@ -189,6 +189,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             rawTitle = o["rawTitle"].str() ?: o["channelName"].str() ?: clean,
             cleanTitle = clean,
             subtitle = o["subtitle"].str() ?: o["description"].str(),
+            filename = o["filename"].str(),
             url = url,
             infoHash = infoHash,
             fileIdx = o["fileIdx"].intVal(),

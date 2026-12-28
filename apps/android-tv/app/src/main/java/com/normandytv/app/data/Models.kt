@@ -331,6 +331,7 @@ data class ResolvedStream(
     val rawTitle: String = "",
     val cleanTitle: String = "",
     val subtitle: String? = null,
+    val filename: String? = null,
     val url: String? = null,
     val infoHash: String? = null,
     val fileIdx: Int? = null,
