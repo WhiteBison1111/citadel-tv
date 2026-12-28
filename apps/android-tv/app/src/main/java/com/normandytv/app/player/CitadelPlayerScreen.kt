@@ -3,6 +3,7 @@ package com.normandytv.app.player
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
+import android.media.MediaCodecInfo as AndroidMediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
@@ -114,8 +115,10 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -151,6 +154,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 private data class TrackChoice(
@@ -339,6 +343,14 @@ fun CitadelPlayerScreen(
     var includeExternalSubs by remember(request.url) { mutableStateOf(true) }
     var triedUrls by remember(request.url) { mutableStateOf(setOf(request.url)) }
     var connectingNote by remember(request.url) { mutableStateOf("Connecting to stream...") }
+    var hasRenderedFirstFrame by remember(currentUrl) { mutableStateOf(false) }
+    var forceHevcFallback by remember(currentUrl) { mutableStateOf(false) }
+    var limitAudioTo51 by remember(currentUrl) { mutableStateOf(false) }
+    val preferHevcOverDvRef = remember { AtomicBoolean(false) }
+    val isRemuxOrDvP7Ref = remember { AtomicBoolean(false) }
+    val activeStreamMeta = remember(currentUrl, request.streams) {
+        request.streams.firstOrNull { it.url == currentUrl }
+    }
     var liveReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
     var reconnectJob by remember { mutableStateOf<Job?>(null) }
     var resumeOverrideMs by remember(request.url) {
@@ -435,8 +447,37 @@ fun CitadelPlayerScreen(
     val supportsXRay = !request.isLive && request.mediaType != "sports" && request.mediaType != "channel" && request.mediaType != "wetube"
 
     val player = remember {
+        val codecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val defaultDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder,
+            )
+            if (mimeType == MimeTypes.VIDEO_DOLBY_VISION) {
+                val hevcDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    MimeTypes.VIDEO_H265,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder,
+                )
+                val hasDvProfile7Hw = defaultDecoders.any { info ->
+                    info.profileLevels.any { pl ->
+                        pl.profile == AndroidMediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheDtb ||
+                            pl.profile == AndroidMediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheStn
+                    }
+                }
+                if (preferHevcOverDvRef.get() || (isRemuxOrDvP7Ref.get() && !hasDvProfile7Hw)) {
+                    (hevcDecoders + defaultDecoders).distinctBy { it.name }
+                } else {
+                    (defaultDecoders + hevcDecoders).distinctBy { it.name }
+                }
+            } else {
+                defaultDecoders
+            }
+        }
         val renderersFactory = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(codecSelector)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -447,13 +488,16 @@ fun CitadelPlayerScreen(
                 .build()
         } else {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 60_000, 2_000, 4_000)
+                .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
+                .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
+                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
         }
         val okHttpClient = OkHttpClient.Builder()
             .dns(ResilientDns)
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -462,7 +506,7 @@ fun CitadelPlayerScreen(
             .setUserAgent("Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         val retryPolicy = object : DefaultLoadErrorHandlingPolicy() {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int =
-                if (request.isLive) 8 else 1
+                if (request.isLive) 8 else 2
 
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 if (request.isLive && loadErrorInfo.errorCount <= 8) {
@@ -562,17 +606,30 @@ fun CitadelPlayerScreen(
 
     fun tryFailoverToNextStream(reasonPrefix: String, isDnsFailure: Boolean = false): Boolean {
         if (triedUrls.size >= 6) return false
+        val remuxRe = Regex("\\bremux\\b", RegexOption.IGNORE_CASE)
+        fun isLargeRemux(s: ResolvedStream): Boolean =
+            remuxRe.containsMatchIn("${s.rawTitle} ${s.subtitle.orEmpty()}") || (s.badges.sizeGb ?: 0.0) >= 25.0
+
+        val streamByUrl = currentRequest.streams.mapNotNull { s ->
+            s.url?.let { it to s }
+        }.toMap()
         val candidates = currentRequest.streams
             .mapNotNull { it.url?.takeIf { u -> u.startsWith("http://", true) || u.startsWith("https://", true) } }
             .filter { it !in triedUrls }
+        val failedRemuxCount = triedUrls.count { u -> streamByUrl[u]?.let(::isLargeRemux) == true }
+        val preferredPool = if (!isDnsFailure && failedRemuxCount >= 2) {
+            candidates.filter { u -> streamByUrl[u]?.let(::isLargeRemux) != true }.ifEmpty { candidates }
+        } else {
+            candidates
+        }
         val curHost = runCatching { URI(currentUrl).host?.lowercase() }.getOrNull()
         val nextUrl = if (isDnsFailure && !curHost.isNullOrBlank()) {
-            candidates.firstOrNull { u ->
+            preferredPool.firstOrNull { u ->
                 val h = runCatching { URI(u).host?.lowercase() }.getOrNull()
                 !h.isNullOrBlank() && h != curHost
-            } ?: candidates.firstOrNull()
+            } ?: preferredPool.firstOrNull()
         } else {
-            candidates.firstOrNull()
+            preferredPool.firstOrNull()
         } ?: return false
 
         if (posMs > 5_000L) resumeOverrideMs = posMs
@@ -583,6 +640,9 @@ fun CitadelPlayerScreen(
         errorMsg = null
         isBuffering = true
         includeExternalSubs = true
+        hasRenderedFirstFrame = false
+        forceHevcFallback = false
+        limitAudioTo51 = false
         player.stop()
         currentUrl = nextUrl
         return true
@@ -773,12 +833,21 @@ fun CitadelPlayerScreen(
         if (attachedSessionId > 0) applyLoudnessBoost(attachedSessionId, appearance.audioBoostDb)
     }
 
-    LaunchedEffect(currentUrl, includeExternalSubs, liveLowLatency) {
+    LaunchedEffect(currentUrl, includeExternalSubs, liveLowLatency, forceHevcFallback, limitAudioTo51) {
         reconnectJob?.cancel()
         reconnectJob = null
         errorMsg = null
         isBuffering = true
+        hasRenderedFirstFrame = false
+        val streamMetaText = "${activeStreamMeta?.rawTitle.orEmpty()} ${activeStreamMeta?.subtitle.orEmpty()} $currentUrl"
+        isRemuxOrDvP7Ref.set(
+            Regex("dv[.\\s_-]?p7|profile[.\\s_-]?7|\\bremux\\b", RegexOption.IGNORE_CASE).containsMatchIn(streamMetaText),
+        )
+        preferHevcOverDvRef.set(forceHevcFallback)
         val params = player.trackSelectionParameters.buildUpon().apply {
+            if (limitAudioTo51) {
+                setMaxAudioChannelCount(6)
+            }
             if (appearance.preferredAudioLang.isNotBlank() && appearance.preferredAudioLang != "und") {
                 setPreferredAudioLanguage(appearance.preferredAudioLang)
             }
@@ -798,39 +867,45 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
-    // Startup stall watchdog: never sit perpetually at "Connecting to stream..." when a server hangs.
-    LaunchedEffect(currentUrl, includeExternalSubs, isBuffering, errorMsg) {
-        if (!isBuffering || errorMsg != null || posMs > 0L) return@LaunchedEffect
-        delay(7_000L)
-        if (isBuffering && errorMsg == null && player.currentPosition <= 0L &&
-            includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty()
-        ) {
-            connectingNote = "Retrying stream without external subtitles..."
-            includeExternalSubs = false
-            return@LaunchedEffect
+    // Startup stall watchdog: gives 4K REMUXes time to start, steps down subtitle/DV/audio compatibility,
+    // and fails over only when the first video frame genuinely fails to render.
+    LaunchedEffect(currentUrl, includeExternalSubs, forceHevcFallback, limitAudioTo51, hasRenderedFirstFrame, errorMsg) {
+        if (hasRenderedFirstFrame || errorMsg != null) return@LaunchedEffect
+        delay(16_000L)
+        if (hasRenderedFirstFrame || errorMsg != null) return@LaunchedEffect
+        if (player.bufferedPosition > player.currentPosition + 500L && player.playbackState == Player.STATE_BUFFERING) {
+            delay(6_000L)
         }
-        delay(if (currentRequest.isLive) 7_000L else 5_000L)
-        if (isBuffering && errorMsg == null && player.currentPosition <= 0L &&
-            player.playbackState != Player.STATE_READY
-        ) {
-            player.stop()
-            if (!tryFailoverToNextStream("Stream timed out — trying backup stream")) {
-                isBuffering = false
-                errorMsg = "Stream timed out while connecting. Switch to another source or retry."
-                controlsVisible = true
+        if (hasRenderedFirstFrame || errorMsg != null) return@LaunchedEffect
+        when {
+            includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() -> {
+                connectingNote = "Retrying stream without external subtitles..."
+                includeExternalSubs = false
+            }
+            !forceHevcFallback && !currentRequest.isLive -> {
+                connectingNote = "Switching video decoder to HDR10/HEVC..."
+                forceHevcFallback = true
+            }
+            else -> {
+                player.stop()
+                if (!tryFailoverToNextStream("Stream timed out — trying backup stream")) {
+                    isBuffering = false
+                    errorMsg = "Stream timed out while connecting. Switch to another source or retry."
+                    controlsVisible = true
+                }
             }
         }
     }
 
     // Initialize a single persistent MediaMetadataRetriever per stream (Tier 1 thumbnail engine).
-    // Delay until playback is flowing so it never opens a competing HTTP connection during stream startup.
-    LaunchedEffect(currentUrl, isBuffering) {
+    // Delay until first frame is rendered and playback is flowing so it never competes with startup.
+    LaunchedEffect(currentUrl, isBuffering, hasRenderedFirstFrame) {
         if (request.isLive || !currentUrl.startsWith("http") || currentUrl.contains(".m3u8", true)) {
             retrieverReady = false
             retrieverFailed = true
             return@LaunchedEffect
         }
-        if (retrieverReady || retrieverFailed || isBuffering) return@LaunchedEffect
+        if (retrieverReady || retrieverFailed || !hasRenderedFirstFrame || isBuffering) return@LaunchedEffect
         delay(2_500L)
         if (player.currentPosition <= 1_000L) return@LaunchedEffect
         retrieverReady = false
@@ -922,9 +997,15 @@ fun CitadelPlayerScreen(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                isBuffering = false
+                applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
+                if (playbackState == Player.STATE_READY && hasRenderedFirstFrame) {
                     applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
                 }
                 if (playbackState == Player.STATE_ENDED && !currentRequest.isLive) {
@@ -996,11 +1077,27 @@ fun CitadelPlayerScreen(
                     return
                 }
                 // 1) Retry without external subtitle merging if a broken subtitle URL poisoned the source.
-                if (includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() && posMs < 5_000L) {
+                if (includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() && !hasRenderedFirstFrame) {
                     connectingNote = "Retrying stream without external subtitles..."
                     errorMsg = null
                     isBuffering = true
                     includeExternalSubs = false
+                    return
+                }
+                // 1b) Video decoder failure (e.g. Dolby Vision Profile 7 on DV P5/P8-only TV hardware) -> HEVC fallback.
+                if (!currentRequest.isLive && !forceHevcFallback && error.errorCode in 4001..4005) {
+                    connectingNote = "Switching to HEVC fallback decoder..."
+                    errorMsg = null
+                    isBuffering = true
+                    forceHevcFallback = true
+                    return
+                }
+                // 1c) AudioTrack init/write failure (e.g. 8ch TrueHD 7.1 rejected by TV AudioTrack) -> 5.1 cap.
+                if (!currentRequest.isLive && !limitAudioTo51 && error.errorCode in 5001..5003) {
+                    connectingNote = "Switching audio to 5.1 compatible track..."
+                    errorMsg = null
+                    isBuffering = true
+                    limitAudioTo51 = true
                     return
                 }
                 // 2) Auto-failover to the next direct HTTP stream (up to 6 attempts total).
@@ -1436,14 +1533,21 @@ fun CitadelPlayerScreen(
                     modifier = Modifier.size(34.dp),
                 )
                 Text(
-                    if (posMs <= 0L) connectingNote else "Buffering...",
+                    if (!hasRenderedFirstFrame) connectingNote else "Buffering...",
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (posMs <= 0L) {
+                if (!hasRenderedFirstFrame) {
+                    val activeSourceSummary = activeStreamMeta?.let {
+                        listOfNotNull(
+                            it.addonName.takeIf { s -> s.isNotBlank() },
+                            it.badges.resolution,
+                            it.badges.sizeGb?.let { g -> "%.1f GB".format(g) },
+                        ).joinToString(" · ")
+                    }?.takeIf { it.isNotBlank() }
                     Text(
-                        request.subtitle?.takeIf { it.isNotBlank() } ?: request.title,
+                        activeSourceSummary ?: request.subtitle?.takeIf { it.isNotBlank() } ?: request.title,
                         color = CitadelColors.TextSecondary,
                         fontSize = 11.5.sp,
                         maxLines = 1,

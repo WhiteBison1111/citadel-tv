@@ -351,7 +351,7 @@ addonRoutes.post('/addons/streams', async (c) => {
     Promise.allSettled(
       enabledAddons.map(async (addon) => {
         const url = addonResourceUrl(addon.manifestUrl, 'stream', body.type, resolvedStreamId);
-        const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+        const res = await fetch(url, { signal: AbortSignal.timeout(18000) });
         if (!res.ok) return [] as ResolvedStream[];
         const payload = (await res.json()) as { streams?: StremioStream[] };
 

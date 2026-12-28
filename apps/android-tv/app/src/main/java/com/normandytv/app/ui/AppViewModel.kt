@@ -1594,7 +1594,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     prefetchedTitleStreams.isNotEmpty() -> prefetchedTitleStreams
                     else -> {
                         runCatching {
-                            withTimeoutOrNull(14_000L) {
+                            withTimeoutOrNull(20_000L) {
                                 workerApi.fetchStreamsForTitle(
                                     _state.value.addons,
                                     item.type,
@@ -1610,7 +1610,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (explicitStream == null && streams.isEmpty() && baseImdb != item.id) {
                     val fallbackId = if (resolvedSeason != null && resolvedEpisode != null) "${item.id}:$resolvedSeason:$resolvedEpisode" else item.id
                     streams = runCatching {
-                        withTimeoutOrNull(10_000L) {
+                        withTimeoutOrNull(14_000L) {
                             workerApi.fetchStreamsForTitle(
                                 _state.value.addons,
                                 item.type,
