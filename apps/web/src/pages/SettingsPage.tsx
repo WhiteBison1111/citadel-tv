@@ -282,7 +282,41 @@ export const SettingsPage: React.FC = () => {
   const [showCopyAddonsModal, setShowCopyAddonsModal] = useState(false);
   const [addonDragIdx, setAddonDragIdx] = useState<number | null>(null);
   const [addonDragOverIdx, setAddonDragOverIdx] = useState<number | null>(null);
+  const [copiedAddonUrlId, setCopiedAddonUrlId] = useState<string | null>(null);
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
+
+  const copyAddonManifestUrl = (id: string, url: string) => {
+    const finish = () => {
+      setCopiedAddonUrlId(id);
+      window.setTimeout(() => {
+        setCopiedAddonUrlId((cur) => (cur === id ? null : cur));
+      }, 2000);
+    };
+    const fallbackCopy = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, url.length);
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        finish();
+      } catch {
+        // ignore copy errors
+      }
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard.writeText(url).then(finish).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
+  };
 
   const moveAddon = (fromIdx: number, toIdx: number) => {
     if (
@@ -3138,17 +3172,9 @@ export const SettingsPage: React.FC = () => {
                   {transferCandidates.map((cand) => {
                     const checked = selectedCandidateUrls.has(cand.manifestUrl);
                     return (
-                      <button
+                      <div
                         key={cand.manifestUrl}
-                        type="button"
-                        data-focusable="true"
-                        onClick={() => {
-                          const next = new Set(selectedCandidateUrls);
-                          if (next.has(cand.manifestUrl)) next.delete(cand.manifestUrl);
-                          else next.add(cand.manifestUrl);
-                          setSelectedCandidateUrls(next);
-                        }}
-                        className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-xs ${
+                        className={`flex w-full items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-xs ${
                           checked
                             ? 'border-white/50 bg-white/10'
                             : 'border-white/10 bg-zinc-900/50 opacity-60'
@@ -3156,11 +3182,28 @@ export const SettingsPage: React.FC = () => {
                       >
                         <div className="min-w-0 flex-1">
                           <div className="font-semibold text-white">{cand.name}</div>
-                          <div className="truncate text-[11px] text-zinc-400">
+                          <div
+                            className="mt-1 break-all select-text cursor-text font-mono text-[11px] leading-relaxed text-zinc-300"
+                            style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onTouchStart={(e) => e.stopPropagation()}
+                          >
                             {cand.manifestUrl}
                           </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          aria-pressed={checked}
+                          aria-label={`${checked ? 'Deselect' : 'Select'} ${cand.name}`}
+                          onClick={() => {
+                            const next = new Set(selectedCandidateUrls);
+                            if (next.has(cand.manifestUrl)) next.delete(cand.manifestUrl);
+                            else next.add(cand.manifestUrl);
+                            setSelectedCandidateUrls(next);
+                          }}
+                          className="flex shrink-0 items-center gap-2 pt-0.5"
+                        >
                           <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] uppercase text-zinc-300">
                             {cand.kind}
                           </span>
@@ -3171,8 +3214,8 @@ export const SettingsPage: React.FC = () => {
                           >
                             {checked && <Check className="h-3.5 w-3.5" />}
                           </span>
-                        </div>
-                      </button>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -3657,7 +3700,12 @@ export const SettingsPage: React.FC = () => {
                           <div className="mt-1 text-[11px] text-zinc-400">
                             {preset.description}
                           </div>
-                          <div className="mt-0.5 truncate text-[10px] text-zinc-500">
+                          <div
+                            className="mt-1 break-all select-text cursor-text font-mono text-[10px] leading-relaxed text-zinc-400"
+                            style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onTouchStart={(e) => e.stopPropagation()}
+                          >
                             {preset.manifestUrl}
                           </div>
                         </div>
@@ -3693,15 +3741,10 @@ export const SettingsPage: React.FC = () => {
                 {addons.map((a, idx) => {
                   const configureUrl = getAddonConfigureUrl(a);
                   const isDropTarget = addonDragOverIdx === idx && addonDragIdx !== idx;
+                  const isCopied = copiedAddonUrlId === a.id;
                   return (
                     <div
                       key={a.id}
-                      draggable={addons.length > 1}
-                      onDragStart={(e) => {
-                        setAddonDragIdx(idx);
-                        e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', String(idx));
-                      }}
                       onDragOver={(e) => {
                         if (addons.length <= 1) return;
                         e.preventDefault();
@@ -3716,20 +3759,26 @@ export const SettingsPage: React.FC = () => {
                         setAddonDragIdx(null);
                         setAddonDragOverIdx(null);
                       }}
-                      onDragEnd={() => {
-                        setAddonDragIdx(null);
-                        setAddonDragOverIdx(null);
-                      }}
-                      className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-zinc-950/60 px-3.5 py-2.5 text-xs transition ${
+                      className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border bg-zinc-950/60 px-3.5 py-2.5 text-xs transition ${
                         isDropTarget
                           ? 'border-white/50 bg-white/10 ring-2 ring-white/40'
                           : 'border-white/10'
                       } ${addonDragIdx === idx ? 'opacity-60' : ''}`}
                     >
-                      <div className="flex min-w-0 flex-1 basis-[220px] items-center gap-2.5">
+                      <div className="flex min-w-0 flex-1 basis-[240px] items-start gap-2.5">
                         {addons.length > 1 && (
                           <div
-                            className="shrink-0 cursor-grab text-zinc-500 hover:text-zinc-300 active:cursor-grabbing"
+                            draggable
+                            onDragStart={(e) => {
+                              setAddonDragIdx(idx);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', String(idx));
+                            }}
+                            onDragEnd={() => {
+                              setAddonDragIdx(null);
+                              setAddonDragOverIdx(null);
+                            }}
+                            className="mt-0.5 shrink-0 cursor-grab text-zinc-500 hover:text-zinc-300 active:cursor-grabbing"
                             title="Drag to reorder"
                           >
                             <GripVertical className="h-4 w-4" />
@@ -3737,12 +3786,49 @@ export const SettingsPage: React.FC = () => {
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-semibold text-white">{a.name}</div>
-                          <div className="truncate text-[11px] text-zinc-500" title={a.manifestUrl}>
+                          <div
+                            className="mt-1 break-all select-text cursor-text rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-zinc-300"
+                            style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onTouchStart={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => {
+                              try {
+                                const sel = window.getSelection();
+                                if (!sel) return;
+                                const range = document.createRange();
+                                range.selectNodeContents(e.currentTarget);
+                                sel.removeAllRanges();
+                                sel.addRange(range);
+                              } catch {
+                                // ignore selection errors
+                              }
+                            }}
+                            title={a.manifestUrl}
+                          >
                             {a.manifestUrl}
                           </div>
                         </div>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => copyAddonManifestUrl(a.id, a.manifestUrl)}
+                          title={`Copy ${a.name} manifest URL`}
+                          aria-label={`Copy ${a.name} manifest URL`}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                            isCopied
+                              ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200'
+                              : 'border-white/15 bg-white/10 text-zinc-200 hover:bg-white/20 hover:text-white'
+                          }`}
+                        >
+                          {isCopied ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{isCopied ? 'Copied' : 'Copy URL'}</span>
+                        </button>
                         {addons.length > 1 && (
                           <div className="flex items-center gap-0.5 pr-1">
                             <button
