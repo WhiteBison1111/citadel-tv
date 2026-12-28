@@ -146,7 +146,7 @@ fun TvQrSetupDialog(
         } else if (appBase.isNotBlank()) {
             subtitle = "Scan with your phone on the same Wi-Fi, then tap Approve to send your account & settings."
         } else {
-            subtitle = "Scan using Approve a TV in your phone's Citadel TV app (or phone camera) on the same Wi-Fi."
+            subtitle = "Open Citadel TV on your phone → Profiles → Approve a TV and scan this QR (same Wi-Fi)."
         }
 
         if (relayStart != null) {

@@ -70,7 +70,7 @@ function formatCode(code: string): string {
 
 function parseTvLoginQrUrl(
   raw: string,
-): { code: string | null; key: string; lanTarget: TvLanTarget | null } | null {
+): { code: string | null; key: string | null; lanTarget: TvLanTarget | null } | null {
   const text = (raw || '').trim();
   if (!text) return null;
   try {
@@ -83,9 +83,8 @@ function parseTvLoginQrUrl(
     const hash = parsed.hash || '';
     const keyMatch = hash.match(/(?:^|[#&])k=([^&]+)/i);
     const keyVal = keyMatch?.[1] ? decodeURIComponent(keyMatch[1]) : keyParam;
-    if (!keyVal) return null;
 
-    if (codeRaw && codeRaw.length >= 6) {
+    if (codeRaw && codeRaw.length >= 6 && keyVal) {
       return {
         code: codeRaw,
         key: keyVal,
@@ -93,7 +92,7 @@ function parseTvLoginQrUrl(
       };
     }
 
-    if (tvHostParam && tvTokenParam) {
+    if (tvHostParam && tvTokenParam && keyVal) {
       return {
         code: null,
         key: keyVal,
@@ -101,7 +100,7 @@ function parseTvLoginQrUrl(
       };
     }
 
-    // Direct TV LAN QR: http://<lan-ip>:<port>/?t=<token>#k=<key>
+    // Direct TV LAN QR: http://<lan-ip>:<port>/?t=<token>[#k=<key>] (supports older TV APKs without #k=)
     if (
       parsed.protocol === 'http:' &&
       tvTokenParam &&
@@ -109,7 +108,7 @@ function parseTvLoginQrUrl(
     ) {
       return {
         code: null,
-        key: keyVal,
+        key: keyVal || null,
         lanTarget: { host: parsed.host, token: tvTokenParam },
       };
     }
@@ -209,7 +208,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
   // Validate code (if relay) & check current phone session + optional passwordless TV session minting
   useEffect(() => {
     const hasRelay = Boolean(activeCode && activeKey);
-    const hasLan = Boolean(activeLan && activeKey);
+    const hasLan = Boolean(activeLan);
     if (!open || (!hasRelay && !hasLan)) return;
     stopCamera();
     let cancelled = false;
@@ -351,7 +350,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
 
   // Auto-start camera when opened directly as "Approve a TV" scanner (no prefilled code or LAN target)
   useEffect(() => {
-    if (!open || activeKey || activeCode || activeLan) return;
+    if (!open || activeCode || activeLan) return;
     if (typeof navigator.mediaDevices?.getUserMedia === 'function') {
       void startScanner();
     }
@@ -412,7 +411,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
   };
 
   const handleApprove = async () => {
-    if (!activeKey || (!activeCode && !activeLan)) return;
+    if (!activeCode && !activeLan) return;
     setApproving(true);
     setErrorMsg(null);
     try {
@@ -421,6 +420,35 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
         byok.customWorkerUrl?.trim() && /^https?:\/\//i.test(byok.customWorkerUrl.trim())
           ? byok.customWorkerUrl.trim().replace(/\/+$/, '')
           : DEFAULT_WORKER_BASE;
+
+      // Legacy TV APKs without #k= only accept unencrypted endpoints over local Wi-Fi
+      if (!activeKey && activeLan) {
+        const endpointsBody = {
+          workerUrl: activeWorker,
+          appUrl: window.location.origin,
+          supabaseUrl: supaCfg.url || undefined,
+          supabaseAnonKey: supaCfg.anonKey || undefined,
+        };
+        try {
+          await pushDirectToLocalTv(activeLan.host, activeLan.token, endpointsBody);
+        } catch (lanErr) {
+          if (lanErr instanceof LocalTvPushError && lanErr.kind === 'mixed_content') {
+            const encoded = encodeBase64UrlJson(endpointsBody);
+            window.location.href = `http://${activeLan.host}/?t=${encodeURIComponent(activeLan.token)}#apply=${encoded}`;
+            return;
+          }
+          if (lanErr instanceof LocalTvPushError && lanErr.kind === 'unreachable') {
+            throw new Error(
+              'Could not reach your TV on local Wi-Fi — make sure your phone and TV are on the same Wi-Fi network, or regenerate the QR code.',
+            );
+          }
+          throw lanErr;
+        }
+        setApproved(true);
+        return;
+      }
+
+      if (!activeKey) return;
 
       let tvAccessToken: string;
       let tvRefreshToken: string;
@@ -513,7 +541,8 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
     }
   };
 
-  const isScanningMode = !activeKey || (!activeCode && !activeLan);
+  const isScanningMode = !activeCode && !activeLan;
+  const isLegacyEndpointsOnly = Boolean(activeLan && !activeCode && !activeKey);
   const deepLinkHref = (() => {
     if (!activeKey) return null;
     const p = new URLSearchParams();
@@ -740,7 +769,11 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
                 )}
               </div>
 
-              {mintedTvSession ? (
+              {isLegacyEndpointsOnly ? (
+                <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-3 text-[11px] text-emerald-100">
+                  Sends your Worker URL &amp; Cloud Sync endpoint directly to this TV over Wi-Fi — no setup code needed. Then scan the TV&apos;s refreshed QR to finish signing in.
+                </div>
+              ) : mintedTvSession ? (
                 <div className="flex items-start gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-3 text-emerald-100">
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
                   <p className="text-[11px] leading-relaxed">
@@ -801,7 +834,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
 
               <button
                 type="button"
-                disabled={approving || (!mintedTvSession && !tvSessionPassword.trim())}
+                disabled={approving || (!isLegacyEndpointsOnly && !mintedTvSession && !tvSessionPassword.trim())}
                 onClick={() => void handleApprove()}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl accent-bg py-3 text-xs font-bold disabled:opacity-60"
               >

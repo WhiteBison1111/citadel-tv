@@ -277,7 +277,7 @@ export const SettingsPage: React.FC = () => {
   const [runtimeSupaUrl, setRuntimeSupaUrl] = useState(() => getActiveSupabaseConfig().url);
   const [runtimeSupaKey, setRuntimeSupaKey] = useState(() => getActiveSupabaseConfig().anonKey);
   const [supaConfigMsg, setSupaConfigMsg] = useState<string | null>(null);
-  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | 'paste' | null>(null);
+  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | null>(null);
   const [approveTvOpen, setApproveTvOpen] = useState(false);
   const [showCopyAddonsModal, setShowCopyAddonsModal] = useState(false);
   const [addonDragIdx, setAddonDragIdx] = useState<number | null>(null);
@@ -5345,7 +5345,7 @@ export const SettingsPage: React.FC = () => {
                     <span>Add New Device</span>
                   </span>
                   <span className="text-[10px] leading-snug text-zinc-300">
-                    Show a Setup QR (for a new phone) or copy a Setup Code (for a new TV).
+                    Show a Setup QR for a new phone or tablet.
                   </span>
                 </button>
                 <button
@@ -5359,7 +5359,7 @@ export const SettingsPage: React.FC = () => {
                     <span>Connect This Device</span>
                   </span>
                   <span className="text-[10px] leading-snug text-zinc-400">
-                    Scan a Setup QR or paste a Setup Code from your PC/phone.
+                    Scan a Setup QR from your connected PC or phone.
                   </span>
                 </button>
               </div>

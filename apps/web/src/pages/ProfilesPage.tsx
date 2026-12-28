@@ -92,7 +92,7 @@ export const ProfilesPage: React.FC = () => {
   } = useAppStore();
 
   const [supabaseReady, setSupabaseReady] = useState<boolean>(() => isSupabaseReady());
-  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | 'paste' | null>(null);
+  const [pairModalMode, setPairModalMode] = useState<'show' | 'scan' | null>(null);
   const [showTvQrModal, setShowTvQrModal] = useState(false);
   const [approveTvOpen, setApproveTvOpen] = useState(false);
   const [showCopyAddonsModal, setShowCopyAddonsModal] = useState(false);
@@ -448,7 +448,7 @@ export const ProfilesPage: React.FC = () => {
                     <span>Add New Device</span>
                   </span>
                   <span className="text-[10px] text-zinc-400">
-                    Show Setup QR or Setup Code for a new phone/TV
+                    Show Setup QR for a new phone or tablet
                   </span>
                 </button>
               </div>
@@ -471,26 +471,15 @@ export const ProfilesPage: React.FC = () => {
                   <Smartphone className="h-4 w-4" />
                   <span>Link This TV with Phone (Show QR)</span>
                 </button>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    onClick={() => setPairModalMode('scan')}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl accent-bg px-3 py-2 text-[11px] font-bold"
-                  >
-                    <QrCode className="h-3.5 w-3.5" />
-                    <span>Scan Setup QR (Phone)</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    onClick={() => setPairModalMode('paste')}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-[11px] font-semibold text-white hover:bg-white/20"
-                  >
-                    <Tv className="h-3.5 w-3.5" />
-                    <span>Paste Setup Code (TV)</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setPairModalMode('scan')}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl accent-bg px-3 py-2 text-[11px] font-bold"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>Scan Setup QR (Phone / Tablet)</span>
+                </button>
               </div>
               {authStatus && <div className="text-[11px] text-emerald-300">{authStatus}</div>}
             </div>
@@ -1120,10 +1109,6 @@ export const ProfilesPage: React.FC = () => {
       <TvQrLoginModal
         open={showTvQrModal}
         onClose={() => setShowTvQrModal(false)}
-        onSwitchToPaste={() => {
-          setShowTvQrModal(false);
-          setPairModalMode('paste');
-        }}
         onSignedIn={(summary) => {
           setSupabaseReady(isSupabaseReady());
           const extra =

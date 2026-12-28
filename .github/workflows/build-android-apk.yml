@@ -62,11 +62,11 @@ jobs:
             fi
             export ANDROID_KEY_ALIAS="$KEY_ALIAS"
             echo "Building signed Native Android TV Release APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            gradle assembleRelease -PversionCode="${VERSION_CODE}" -PversionName="${VERSION_NAME}" --no-daemon
+            gradle assembleRelease -PversionCode="${VERSION_CODE}" -PversionName="${VERSION_NAME}" -PdefaultAppUrl="${{ vars.CITADEL_APP_WEB_URL }}" -PdefaultWorkerUrl="${{ vars.CITADEL_WORKER_URL }}" --no-daemon
             cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
           else
             echo "Building Native Android TV Debug APK v${VERSION_NAME} (code ${VERSION_CODE})..."
-            gradle assembleDebug -PversionCode="${VERSION_CODE}" -PversionName="${VERSION_NAME}" --no-daemon
+            gradle assembleDebug -PversionCode="${VERSION_CODE}" -PversionName="${VERSION_NAME}" -PdefaultAppUrl="${{ vars.CITADEL_APP_WEB_URL }}" -PdefaultWorkerUrl="${{ vars.CITADEL_WORKER_URL }}" --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CitadelTV-android-tv.apk"
           fi
 

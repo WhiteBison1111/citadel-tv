@@ -3,8 +3,6 @@ import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import {
   Camera,
-  Check,
-  Copy,
   ImageUp,
   KeyRound,
   Loader2,
@@ -35,7 +33,7 @@ import { useAppStore } from '../store/useAppStore';
 
 interface DevicePairModalProps {
   open: boolean;
-  initialMode?: 'show' | 'scan' | 'paste';
+  initialMode?: 'show' | 'scan';
   onClose: () => void;
   onPaired?: (payload: DevicePairingPayload) => void;
 }
@@ -58,13 +56,10 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
   const { byok, setByok, cloudUserId, cloudUserEmail } = useAppStore();
   const [mode, setMode] = useState<'show' | 'scan'>(initialMode === 'show' ? 'show' : 'scan');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [pairCode, setPairCode] = useState<string>('');
   const [qrBusy, setQrBusy] = useState(false);
   const [includeAuthAndKeys, setIncludeAuthAndKeys] = useState<boolean>(() => Boolean(cloudUserId));
   const [qrNonce, setQrNonce] = useState(0);
-  const [copied, setCopied] = useState(false);
 
-  const [manualCode, setManualCode] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
@@ -75,7 +70,6 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const pasteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const supaCfg = useMemo(() => (open ? getActiveSupabaseConfig() : { url: '', anonKey: '', source: 'none' as const }), [open]);
 
@@ -129,29 +123,22 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
       stopCamera();
       setStatusMsg(null);
       setStatusError(null);
-      setManualCode('');
-      setCopied(false);
       return;
     }
     const nextMode = initialMode === 'show' ? 'show' : 'scan';
     setMode(nextMode);
     setIncludeAuthAndKeys(Boolean(cloudUserId));
     window.setTimeout(() => {
-      if (initialMode === 'paste') {
-        pasteInputRef.current?.focus();
-      } else {
-        const targetBtn = document.querySelector<HTMLElement>(
-          `[data-pair-tab="${nextMode}"]`,
-        );
-        targetBtn?.focus();
-      }
+      const targetBtn = document.querySelector<HTMLElement>(
+        `[data-pair-tab="${nextMode}"]`,
+      );
+      targetBtn?.focus();
     }, 60);
   }, [open, initialMode, cloudUserId]);
 
   useEffect(() => {
     if (!open || mode !== 'show' || !canBuildBasePair) {
       setQrDataUrl('');
-      setPairCode('');
       return;
     }
     let cancelled = false;
@@ -221,7 +208,6 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
           color: { dark: '#09090b', light: '#ffffff' },
         });
         if (!cancelled) {
-          setPairCode(encoded);
           setQrDataUrl(url);
         }
       } catch (err) {
@@ -231,7 +217,6 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
               ? `Could not create secure QR handoff (${err.message}). Toggle off 1-Time Sign-In to pair endpoints only.`
               : 'Could not generate pairing QR code.',
           );
-          setPairCode('');
           setQrDataUrl('');
         }
       } finally {
@@ -512,8 +497,8 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
               <div className="space-y-4 text-center">
                 <p className="text-zinc-300">
                   Use this on your <strong>PC or already-connected phone</strong> to set up a{' '}
-                  <strong>new</strong> phone/tablet (scan this QR) or a new Android TV (copy the
-                  Setup Code below).
+                  <strong>new</strong> phone or tablet (scan this QR). Setting up a TV? Close this
+                  and tap <strong>Approve a TV</strong> instead.
                 </p>
 
                 {canIncludeAuth && (
@@ -569,21 +554,6 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    disabled={!pairCode || qrBusy}
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(pairCode).then(() => {
-                        setCopied(true);
-                        window.setTimeout(() => setCopied(false), 1800);
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 font-semibold text-white hover:bg-white/20 disabled:opacity-50"
-                  >
-                    {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copied ? 'Copied Setup Code' : 'Copy Setup Code (for Android TV)'}</span>
-                  </button>
                   {includeAuthAndKeys && canIncludeAuth && (
                     <button
                       type="button"
@@ -593,7 +563,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 font-semibold text-zinc-200 hover:bg-white/15 disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      <span>Regenerate</span>
+                      <span>Regenerate QR</span>
                     </button>
                   )}
                 </div>
@@ -606,8 +576,8 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
           ) : (
             <div className="space-y-4">
               <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-[11px] text-zinc-300">
-                Use this on a <strong>new</strong> device. On your already-connected PC or phone,
-                open <strong>Profiles → Add New Device</strong> to show the Setup QR or Setup Code.
+                Use this on a <strong>new</strong> phone or tablet. On your already-connected PC or
+                phone, open <strong>Profiles → Add New Device</strong> to show the Setup QR.
               </p>
 
               {/* Camera Scanner */}
@@ -674,30 +644,10 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
                 </button>
               </div>
 
-              {/* Manual Paste Fallback (Android TV / Remote App) */}
-              <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <label className="block font-semibold text-zinc-200">
-                  Android TV / No Camera — Paste Setup Code
-                </label>
-                <textarea
-                  ref={pasteInputRef}
-                  data-focusable="true"
-                  rows={3}
-                  value={manualCode}
-                  onChange={(e) => setManualCode(e.target.value)}
-                  placeholder="citadel-pair:eyJ2IjoxLC..."
-                  className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-white placeholder:text-zinc-600 focus:border-white/30 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  data-focusable="true"
-                  disabled={!manualCode.trim()}
-                  onClick={() => applyPairingRaw(manualCode)}
-                  className="w-full rounded-xl bg-white py-2 font-bold text-black hover:bg-zinc-200 disabled:opacity-40"
-                >
-                  Connect This Device
-                </button>
-              </div>
+              <p className="text-center text-[10px] text-zinc-400">
+                Connecting an Android TV? Open the TV app to show its QR code, then tap{' '}
+                <strong className="text-zinc-200">Profiles → Approve a TV</strong> on this phone.
+              </p>
             </div>
           )}
 

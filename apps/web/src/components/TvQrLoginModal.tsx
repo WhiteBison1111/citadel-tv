@@ -30,7 +30,6 @@ interface TvQrLoginModalProps {
   open: boolean;
   onClose: () => void;
   onSignedIn?: (summary: { signedInEmail?: string; syncedKeysCount: number }) => void;
-  onSwitchToPaste?: () => void;
 }
 
 function formatCode(code: string): string {
@@ -53,7 +52,6 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
   open,
   onClose,
   onSignedIn,
-  onSwitchToPaste,
 }) => {
   const byok = useAppStore((s) => s.byok);
   const setByok = useAppStore((s) => s.setByok);
@@ -435,15 +433,11 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
 
               <ol className="mx-auto max-w-xs space-y-1 text-left text-[11px] leading-snug text-zinc-300 list-decimal pl-4">
                 <li>
-                  Scan this QR with your phone&apos;s <strong>camera</strong>{' '}
-                  <span className="text-zinc-400">(on the same Wi-Fi network)</span>.
+                  Open Citadel TV on your phone &rarr; <strong>Profiles &rarr; Approve a TV</strong>{' '}
+                  <span className="text-zinc-400">(same Wi-Fi network)</span>.
                 </li>
                 <li>
-                  Paste your <strong>Setup Code</strong>{' '}
-                  <span className="text-zinc-400">(or enter your Worker URL)</span>.
-                </li>
-                <li>
-                  Tap <strong>Send to TV</strong> — no TV remote typing needed.
+                  Scan this QR code and tap <strong>Approve TV</strong> — no typing needed.
                 </li>
               </ol>
 
@@ -483,36 +477,20 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Regenerate QR</span>
                 </button>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    onClick={() => {
-                      stopTimers();
-                      cleanupLocalServer();
-                      setWorkerDraft(useAppStore.getState().byok.customWorkerUrl ?? '');
-                      setWorkerDraftErr(null);
-                      setPhase('needs_worker');
-                    }}
-                    className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-zinc-300 hover:bg-white/10"
-                  >
-                    Type Worker URL on TV
-                  </button>
-                  {onSwitchToPaste && (
-                    <button
-                      type="button"
-                      data-focusable="true"
-                      onClick={() => {
-                        stopTimers();
-                        cleanupLocalServer();
-                        onSwitchToPaste();
-                      }}
-                      className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-zinc-300 hover:bg-white/10"
-                    >
-                      Paste Setup Code on TV
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    stopTimers();
+                    cleanupLocalServer();
+                    setWorkerDraft(useAppStore.getState().byok.customWorkerUrl ?? '');
+                    setWorkerDraftErr(null);
+                    setPhase('needs_worker');
+                  }}
+                  className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-zinc-300 hover:bg-white/10"
+                >
+                  Type Worker URL on TV
+                </button>
               </div>
             </>
           )}
@@ -571,19 +549,6 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
                   Back to Phone Wi-Fi QR (No Typing)
                 </button>
               )}
-              {onSwitchToPaste && (
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={onSwitchToPaste}
-                  className="w-full rounded-xl border border-white/15 bg-white/5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15"
-                >
-                  Or Paste Setup Code from Phone / PC
-                </button>
-              )}
-              <p className="text-[10px] text-zinc-500">
-                Tip: Copy the Setup Code from your already-connected PC/Phone (Profiles &rarr; Add New Device) to fill Worker URL, Cloud Sync &amp; sign in all at once.
-              </p>
             </div>
           )}
 

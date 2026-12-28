@@ -137,7 +137,7 @@ export const App: React.FC = () => {
     byok,
   } = useAppStore();
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
-  const [pairModalOpen, setPairModalOpen] = useState<'scan' | 'paste' | null>(null);
+  const [pairModalOpen, setPairModalOpen] = useState<'scan' | null>(null);
   const [showBannerTvQr, setShowBannerTvQr] = useState(false);
   const [tvApproveReq, setTvApproveReq] = useState<{
     code: string | null;
@@ -568,14 +568,6 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   data-focusable="true"
-                  onClick={() => setPairModalOpen('paste')}
-                  className="rounded-full border border-white/25 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20"
-                >
-                  Paste Setup Code (TV)
-                </button>
-                <button
-                  type="button"
-                  data-focusable="true"
                   onClick={() => {
                     try {
                       window.sessionStorage.setItem('citadel:settings-tab', 'byok');
@@ -861,10 +853,6 @@ export const App: React.FC = () => {
           <TvQrLoginModalLazy
             open={showBannerTvQr}
             onClose={() => setShowBannerTvQr(false)}
-            onSwitchToPaste={() => {
-              setShowBannerTvQr(false);
-              setPairModalOpen('paste');
-            }}
           />
         </Suspense>
       )}
