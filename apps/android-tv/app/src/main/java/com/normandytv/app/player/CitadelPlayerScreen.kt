@@ -3,7 +3,6 @@ package com.normandytv.app.player
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
-import android.media.MediaCodecInfo as AndroidMediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
@@ -351,6 +350,7 @@ fun CitadelPlayerScreen(
     val activeStreamMeta = remember(currentUrl, request.streams) {
         request.streams.firstOrNull { it.url == currentUrl }
     }
+    val nativeDv7Supported = remember(context) { supportsNativeDvProfile7(context) }
     var liveReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
     var reconnectJob by remember { mutableStateOf<Job?>(null) }
     var resumeOverrideMs by remember(request.url) {
@@ -447,32 +447,33 @@ fun CitadelPlayerScreen(
     val supportsXRay = !request.isLive && request.mediaType != "sports" && request.mediaType != "channel" && request.mediaType != "wetube"
 
     val player = remember {
+        val videoMimes = setOf(
+            MimeTypes.VIDEO_H264,
+            MimeTypes.VIDEO_H265,
+            MimeTypes.VIDEO_VP9,
+            MimeTypes.VIDEO_AV1,
+            MimeTypes.VIDEO_DOLBY_VISION,
+        )
+        val softwarePrefixes = listOf("omx.google.", "c2.android.", "c2.google.", "omx.ffmpeg.")
         val codecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            if (mimeType == MimeTypes.VIDEO_DOLBY_VISION && preferHevcOverDvRef.get()) {
+                return@MediaCodecSelector emptyList()
+            }
             val defaultDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
                 mimeType,
                 requiresSecureDecoder,
                 requiresTunnelingDecoder,
             )
-            if (mimeType == MimeTypes.VIDEO_DOLBY_VISION) {
-                val hevcDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    MimeTypes.VIDEO_H265,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder,
-                )
-                val hasDvProfile7Hw = defaultDecoders.any { info ->
-                    info.profileLevels.any { pl ->
-                        pl.profile == AndroidMediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheDtb ||
-                            pl.profile == AndroidMediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheStn
-                    }
+            if (mimeType in videoMimes && defaultDecoders.size > 1) {
+                val hardware = defaultDecoders.filterNot { info ->
+                    val n = info.name.lowercase(Locale.US)
+                    softwarePrefixes.any { n.startsWith(it) }
                 }
-                if (preferHevcOverDvRef.get() || (isRemuxOrDvP7Ref.get() && !hasDvProfile7Hw)) {
-                    (hevcDecoders + defaultDecoders).distinctBy { it.name }
-                } else {
-                    (defaultDecoders + hevcDecoders).distinctBy { it.name }
+                if (hardware.isNotEmpty()) {
+                    return@MediaCodecSelector (hardware + defaultDecoders).distinctBy { it.name }
                 }
-            } else {
-                defaultDecoders
             }
+            defaultDecoders
         }
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -533,11 +534,16 @@ fun CitadelPlayerScreen(
                 return super.getRetryDelayMsFor(loadErrorInfo)
             }
         }
-        val extractorsFactory = DefaultExtractorsFactory()
+        val baseExtractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
-            .setConstantBitrateSeekingAlwaysEnabled(true)
+        val extractorsFactory = Dv7HevcExtractorsFactory(
+            delegate = baseExtractorsFactory,
+            stripDv7ToHevc = { !nativeDv7Supported || preferHevcOverDvRef.get() },
+            forceStripAllDv = { preferHevcOverDvRef.get() },
+        )
+        val pinnedHttpFactory = RedirectPinningDataSourceFactory(httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
-            .setDataSourceFactory(httpFactory)
+            .setDataSourceFactory(pinnedHttpFactory)
             .setLoadErrorHandlingPolicy(retryPolicy)
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -1025,7 +1031,7 @@ fun CitadelPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (!playing && !currentRequest.isLive && !transitioningToNext) {
+                if (!playing && !currentRequest.isLive && !transitioningToNext && hasRenderedFirstFrame) {
                     val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
                     val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
                     if (posSec > 3) {
@@ -1108,9 +1114,9 @@ fun CitadelPlayerScreen(
                 val detail = if (isDnsFailure) {
                     "Connection lost (DNS lookup failed). Check your Wi-Fi or switch to another stream."
                 } else {
-                    error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
+                    val msg = error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: error.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: error.errorCodeName
+                    if (msg != null) "$msg (${error.errorCodeName})" else error.errorCodeName
                 }
                 errorMsg = detail
                 controlsVisible = true
@@ -1124,7 +1130,7 @@ fun CitadelPlayerScreen(
             reconnectJob = null
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
             val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
-            if (!currentRequest.isLive && !transitioningToNext && posSec > 3) {
+            if (!currentRequest.isLive && !transitioningToNext && hasRenderedFirstFrame && posSec > 3) {
                 onProgressSave(posSec, durSec)
             }
             runCatching { enhancerRef?.release() }
@@ -1193,7 +1199,7 @@ fun CitadelPlayerScreen(
                 }
             }
             tick++
-            if (tick % 20 == 0 && !currentRequest.isLive && posMs > 3_000L && durMs > 0L) {
+            if (tick % 20 == 0 && !currentRequest.isLive && hasRenderedFirstFrame && posMs > 3_000L && durMs > 0L) {
                 onProgressSave((posMs / 1000L).toInt(), (durMs / 1000L).toInt())
             }
             if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.85f) {
