@@ -194,6 +194,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             fileIdx = o["fileIdx"].intVal(),
             badges = parseBadges(o["badges"]),
             webCompatible = o["webCompatible"].boolVal() ?: true,
+            isDebridCached = o["isDebridCached"].boolVal() ?: false,
         )
     }
 

@@ -336,6 +336,7 @@ data class ResolvedStream(
     val fileIdx: Int? = null,
     val badges: StreamBadges = StreamBadges(),
     val webCompatible: Boolean = false,
+    val isDebridCached: Boolean = false,
 )
 
 @Serializable
