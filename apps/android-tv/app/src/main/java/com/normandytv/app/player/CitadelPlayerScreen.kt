@@ -143,8 +143,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.URI
@@ -340,6 +343,7 @@ fun CitadelPlayerScreen(
     val currentOnMarkWatched by rememberUpdatedState(onMarkWatched)
     var currentUrl by remember(request.url) { mutableStateOf(request.url) }
     var includeExternalSubs by remember(request.url) { mutableStateOf(true) }
+    var externalSubsDisabled by remember(request.url) { mutableStateOf(false) }
     var triedUrls by remember(request.url) { mutableStateOf(setOf(request.url)) }
     var connectingNote by remember(request.url) { mutableStateOf("Connecting to stream...") }
     var hasRenderedFirstFrame by remember(currentUrl) { mutableStateOf(false) }
@@ -352,6 +356,7 @@ fun CitadelPlayerScreen(
     }
     val nativeDv7Supported = remember(context) { supportsNativeDvProfile7(context) }
     var liveReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
+    var vodReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
     var reconnectJob by remember { mutableStateOf<Job?>(null) }
     var resumeOverrideMs by remember(request.url) {
         mutableLongStateOf(if (!request.isLive && request.startPositionSec > 5) request.startPositionSec * 1000L else 0L)
@@ -446,7 +451,7 @@ fun CitadelPlayerScreen(
 
     val supportsXRay = !request.isLive && request.mediaType != "sports" && request.mediaType != "channel" && request.mediaType != "wetube"
 
-    val player = remember {
+    val (player, pinnedHttpFactory) = remember {
         val videoMimes = setOf(
             MimeTypes.VIDEO_H264,
             MimeTypes.VIDEO_H265,
@@ -490,15 +495,22 @@ fun CitadelPlayerScreen(
         } else {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-                .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
-                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setBufferDurationsMs(10_000, 25_000, 1_500, 3_000)
+                .setTargetBufferBytes(96 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
         }
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 32
+        }
         val okHttpClient = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
             .dns(ResilientDns)
-            .connectTimeout(12, TimeUnit.SECONDS)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -507,15 +519,16 @@ fun CitadelPlayerScreen(
             .setUserAgent("Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         val retryPolicy = object : DefaultLoadErrorHandlingPolicy() {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int =
-                if (request.isLive) 8 else 2
+                if (request.isLive) 8 else 4
 
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                if (request.isLive && loadErrorInfo.errorCount <= 8) {
+                val maxRetries = if (request.isLive) 8 else 4
+                if (loadErrorInfo.errorCount <= maxRetries) {
                     val ex = loadErrorInfo.exception
                     if (ex is HttpDataSource.InvalidResponseCodeException &&
-                        (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410)
+                        ex.responseCode in setOf(403, 404, 410, 451)
                     ) {
-                        return super.getRetryDelayMsFor(loadErrorInfo)
+                        return C.TIME_UNSET
                     }
                     var cause: Throwable? = ex
                     var depth = 0
@@ -523,9 +536,10 @@ fun CitadelPlayerScreen(
                         if (cause is UnknownHostException ||
                             cause is SocketTimeoutException ||
                             cause is ConnectException ||
+                            cause is EOFException ||
                             cause is HttpDataSource.HttpDataSourceException
                         ) {
-                            return (loadErrorInfo.errorCount * 1000L).coerceAtMost(5_000L)
+                            return (loadErrorInfo.errorCount * 1000L).coerceAtMost(4_000L)
                         }
                         cause = cause.cause
                         depth++
@@ -541,16 +555,17 @@ fun CitadelPlayerScreen(
             stripDv7ToHevc = { !nativeDv7Supported || preferHevcOverDvRef.get() },
             forceStripAllDv = { preferHevcOverDvRef.get() },
         )
-        val pinnedHttpFactory = RedirectPinningDataSourceFactory(httpFactory)
+        val pinnedFactory = RedirectPinningDataSourceFactory(httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
-            .setDataSourceFactory(pinnedHttpFactory)
+            .setDataSourceFactory(pinnedFactory)
             .setLoadErrorHandlingPolicy(retryPolicy)
-        ExoPlayer.Builder(context, renderersFactory)
+        val exo = ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setLoadControl(loadControl)
             .build()
+        exo to pinnedFactory
     }
 
     fun applyLoudnessBoost(sessionId: Int, db: Int) {
@@ -595,7 +610,7 @@ fun CitadelPlayerScreen(
             builder.setLiveConfiguration(liveCfg)
         }
         if (withExternalSubs) {
-            val subConfigs = request.externalSubtitles.take(6).mapIndexedNotNull { idx, sub ->
+            val subConfigs = request.externalSubtitles.take(2).mapIndexedNotNull { idx, sub ->
                 if (!sub.url.startsWith("http://", true) && !sub.url.startsWith("https://", true)) return@mapIndexedNotNull null
                 val mime = if (sub.url.contains(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
                 MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
@@ -642,10 +657,11 @@ fun CitadelPlayerScreen(
         val nextAttempt = triedUrls.size + 1
         triedUrls = triedUrls + nextUrl
         liveReconnectAttempts = 0
+        vodReconnectAttempts = 0
         connectingNote = "$reasonPrefix ($nextAttempt/6)..."
         errorMsg = null
         isBuffering = true
-        includeExternalSubs = true
+        includeExternalSubs = !externalSubsDisabled
         hasRenderedFirstFrame = false
         forceHevcFallback = false
         limitAudioTo51 = false
@@ -873,19 +889,32 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
-    // Startup stall watchdog: gives 4K REMUXes time to start, steps down subtitle/DV/audio compatibility,
-    // and fails over only when the first video frame genuinely fails to render.
+    // Startup stall watchdog: gives 4K REMUXes time to start, never fires on a loaded/playing stream,
+    // and only escalates when the stream is genuinely stuck in buffering with zero playback progress.
     LaunchedEffect(currentUrl, includeExternalSubs, forceHevcFallback, limitAudioTo51, hasRenderedFirstFrame, errorMsg) {
         if (hasRenderedFirstFrame || errorMsg != null) return@LaunchedEffect
+        val startPos = player.currentPosition.coerceAtLeast(0L)
+        fun isAlreadyPlayingOrLoaded(): Boolean {
+            if (hasRenderedFirstFrame || errorMsg != null) return true
+            val st = player.playbackState
+            val posNow = player.currentPosition.coerceAtLeast(0L)
+            if (player.isPlaying || st == Player.STATE_READY || posNow > startPos + 1_000L || (player.videoSize.width > 0 && !isBuffering)) {
+                hasRenderedFirstFrame = true
+                isBuffering = false
+                return true
+            }
+            return false
+        }
         delay(16_000L)
-        if (hasRenderedFirstFrame || errorMsg != null) return@LaunchedEffect
+        if (isAlreadyPlayingOrLoaded()) return@LaunchedEffect
         if (player.bufferedPosition > player.currentPosition + 500L && player.playbackState == Player.STATE_BUFFERING) {
             delay(6_000L)
         }
-        if (hasRenderedFirstFrame || errorMsg != null) return@LaunchedEffect
+        if (isAlreadyPlayingOrLoaded()) return@LaunchedEffect
         when {
             includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() -> {
                 connectingNote = "Retrying stream without external subtitles..."
+                externalSubsDisabled = true
                 includeExternalSubs = false
             }
             !forceHevcFallback && !currentRequest.isLive -> {
@@ -903,17 +932,16 @@ fun CitadelPlayerScreen(
         }
     }
 
-    // Initialize a single persistent MediaMetadataRetriever per stream (Tier 1 thumbnail engine).
-    // Delay until first frame is rendered and playback is flowing so it never competes with startup.
-    LaunchedEffect(currentUrl, isBuffering, hasRenderedFirstFrame) {
-        if (request.isLive || !currentUrl.startsWith("http") || currentUrl.contains(".m3u8", true)) {
+    // On-demand MediaMetadataRetriever (Tier 1 thumbnail engine).
+    // Skip for live/HLS/large (>= 10 GB) REMUX files and never open a competing connection unless user scrubs.
+    LaunchedEffect(currentUrl, isScrubFocused, hasRenderedFirstFrame) {
+        val isLargeOrRemux = isRemuxOrDvP7Ref.get() || (activeStreamMeta?.badges?.sizeGb ?: 0.0) >= 10.0
+        if (request.isLive || !currentUrl.startsWith("http") || currentUrl.contains(".m3u8", true) || isLargeOrRemux) {
             retrieverReady = false
             retrieverFailed = true
             return@LaunchedEffect
         }
-        if (retrieverReady || retrieverFailed || !hasRenderedFirstFrame || isBuffering) return@LaunchedEffect
-        delay(2_500L)
-        if (player.currentPosition <= 1_000L) return@LaunchedEffect
+        if (retrieverReady || retrieverFailed || !hasRenderedFirstFrame || !isScrubFocused) return@LaunchedEffect
         retrieverReady = false
         retrieverFailed = false
         val created = withContext(Dispatchers.IO) {
@@ -1011,8 +1039,13 @@ fun CitadelPlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY && hasRenderedFirstFrame) {
-                    applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
+                if (playbackState == Player.STATE_READY) {
+                    if (player.videoSize.width > 0 || player.isPlaying) {
+                        hasRenderedFirstFrame = true
+                    }
+                    if (hasRenderedFirstFrame) {
+                        applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
+                    }
                 }
                 if (playbackState == Player.STATE_ENDED && !currentRequest.isLive) {
                     if (!autoMarkedWatched) {
@@ -1057,13 +1090,33 @@ fun CitadelPlayerScreen(
                 }
                 val isDnsFailure = hasCause { it is UnknownHostException }
                 val isBehindLive = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+                val httpStatus = run {
+                    var t: Throwable? = error
+                    var depth = 0
+                    var code: Int? = null
+                    while (t != null && depth < 8) {
+                        if (t is HttpDataSource.InvalidResponseCodeException) {
+                            code = t.responseCode
+                            break
+                        }
+                        t = t.cause
+                        depth++
+                    }
+                    code
+                }
+                val isPermanentHttp = httpStatus in setOf(403, 404, 410, 451)
                 val isTransient = isBehindLive ||
                     error.errorCode in 2000..2008 ||
                     isDnsFailure ||
-                    hasCause { it is SocketTimeoutException || it is ConnectException }
+                    hasCause {
+                        it is SocketTimeoutException ||
+                            it is ConnectException ||
+                            it is EOFException ||
+                            it is HttpDataSource.HttpDataSourceException
+                    }
 
                 // 0) Reconnect live stream with backoff before giving up or burning backup streams.
-                if (currentRequest.isLive && isTransient && liveReconnectAttempts < 3) {
+                if (currentRequest.isLive && isTransient && !isPermanentHttp && liveReconnectAttempts < 3) {
                     val attempt = liveReconnectAttempts + 1
                     liveReconnectAttempts = attempt
                     connectingNote = if (isBehindLive) {
@@ -1082,11 +1135,34 @@ fun CitadelPlayerScreen(
                     }
                     return
                 }
+                // 0b) VOD mid-playback transient IO error -> reconnect same stream at exact timestamp with fresh CDN edge.
+                if (!currentRequest.isLive && hasRenderedFirstFrame && isTransient && !isPermanentHttp && vodReconnectAttempts < 2) {
+                    val attempt = vodReconnectAttempts + 1
+                    vodReconnectAttempts = attempt
+                    val resumeAt = player.currentPosition.coerceAtLeast(posMs)
+                    if (resumeAt > 3_000L) resumeOverrideMs = resumeAt
+                    pinnedHttpFactory.unpin(currentUrl)
+                    connectingNote = "Reconnecting stream ($attempt/2) · ${error.errorCodeName}..."
+                    errorMsg = null
+                    isBuffering = true
+                    reconnectJob?.cancel()
+                    reconnectJob = scope.launch {
+                        delay(800L)
+                        player.setMediaItem(buildMediaItem(currentUrl, includeExternalSubs, liveLowLatency))
+                        if (resumeOverrideMs > 3_000L) {
+                            player.seekTo(resumeOverrideMs)
+                        }
+                        player.playWhenReady = true
+                        player.prepare()
+                    }
+                    return
+                }
                 // 1) Retry without external subtitle merging if a broken subtitle URL poisoned the source.
                 if (includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty() && !hasRenderedFirstFrame) {
                     connectingNote = "Retrying stream without external subtitles..."
                     errorMsg = null
                     isBuffering = true
+                    externalSubsDisabled = true
                     includeExternalSubs = false
                     return
                 }
@@ -1108,7 +1184,7 @@ fun CitadelPlayerScreen(
                 }
                 // 2) Auto-failover to the next direct HTTP stream (up to 6 attempts total).
                 // On DNS failure, prefer a backup stream on a DIFFERENT host first.
-                if (tryFailoverToNextStream("Source unavailable — trying backup stream", isDnsFailure)) {
+                if (tryFailoverToNextStream("Source unavailable (${error.errorCodeName}) — trying backup stream", isDnsFailure)) {
                     return
                 }
                 val detail = if (isDnsFailure) {
@@ -1140,10 +1216,11 @@ fun CitadelPlayerScreen(
         }
     }
 
-    LaunchedEffect(currentUrl, isPlaying, isBuffering, errorMsg, liveReconnectAttempts) {
-        if (currentRequest.isLive && isPlaying && !isBuffering && errorMsg == null && liveReconnectAttempts > 0) {
+    LaunchedEffect(currentUrl, isPlaying, isBuffering, errorMsg, liveReconnectAttempts, vodReconnectAttempts) {
+        if (isPlaying && !isBuffering && errorMsg == null && (liveReconnectAttempts > 0 || vodReconnectAttempts > 0)) {
             delay(15_000L)
             liveReconnectAttempts = 0
+            vodReconnectAttempts = 0
         }
     }
 
@@ -1155,6 +1232,9 @@ fun CitadelPlayerScreen(
                 val st = player.playbackState
                 if (st == Player.STATE_READY || player.isPlaying) {
                     isBuffering = false
+                    if (player.isPlaying || player.videoSize.width > 0) {
+                        hasRenderedFirstFrame = true
+                    }
                 }
             }
             val curPos = player.currentPosition.coerceAtLeast(0L)

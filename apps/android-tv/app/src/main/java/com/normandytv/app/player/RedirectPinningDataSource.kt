@@ -21,6 +21,10 @@ class RedirectPinningDataSourceFactory(
 ) : DataSource.Factory {
     private val pinnedUris = ConcurrentHashMap<String, Uri>()
 
+    fun unpin(url: String) {
+        pinnedUris.remove(url)
+    }
+
     override fun createDataSource(): DataSource =
         RedirectPinningDataSource(upstreamFactory.createDataSource(), pinnedUris)
 }
@@ -59,7 +63,7 @@ private class RedirectPinningDataSource(
                 val len = upstream.open(dataSpec.buildUpon().setUri(pinned).build())
                 activeUri = upstream.uri ?: pinned
                 return len
-            } catch (_: HttpDataSource.InvalidResponseCodeException) {
+            } catch (_: HttpDataSource.HttpDataSourceException) {
                 pinnedUris.remove(origKey)
                 runCatching { upstream.close() }
             }
