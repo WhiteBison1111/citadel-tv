@@ -183,6 +183,7 @@ fun SportsScreen(
     restoreFocusKey: String? = null,
     onFocusRestored: () -> Unit = {},
     onSelectSport: (String) -> Unit,
+    onRefreshSports: (String) -> Unit = onSelectSport,
     onSelectLeagueFilter: (String) -> Unit,
     onToggleFavoriteSport: (String) -> Unit,
     onOpenMatch: (SportsEvent) -> Unit,
@@ -255,7 +256,7 @@ fun SportsScreen(
                         onClick = { onToggleFavoriteSport(state.sportsSport) },
                     )
                 }
-                TvPillButton("Refresh", accentColor, icon = Icons.Rounded.Refresh, onClick = { onSelectSport(state.sportsSport) })
+                TvPillButton("Refresh", accentColor, icon = Icons.Rounded.Refresh, onClick = { onRefreshSports(state.sportsSport) })
             }
         }
 
@@ -370,7 +371,7 @@ fun SportsScreen(
                 Spacer(Modifier.height(12.dp))
             }
 
-            if (state.sportsLoading && baseList.isEmpty()) {
+            if (state.sportsAddonsLoading && baseList.isEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = accentColor)
                 }

@@ -206,7 +206,7 @@ fun TvPillButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) (if (compact) 1.03f else 1.04f) else 1f,
+        targetValue = if (focused) (if (selected) 1.06f else if (compact) 1.03f else 1.04f) else 1f,
         animationSpec = tween(durationMillis = 110),
         label = "pillScale",
     )
@@ -219,6 +219,11 @@ fun TvPillButton(
     val fg = when {
         selected -> if (accentColor == Color(0xFFEF4444) || accentColor == Color(0xFF818CF8)) Color.White else Color(0xFF09090B)
         else -> Color.White
+    }
+    val focusBorderColor = if (selected) {
+        if (accentColor == Color.White) CitadelColors.Sky else Color.White
+    } else {
+        accentColor
     }
     val shape = RoundedCornerShape(50)
 
@@ -233,8 +238,8 @@ fun TvPillButton(
             .clip(shape)
             .background(bg)
             .border(
-                width = if (focused) (if (compact) 2.dp else 2.5.dp) else 1.dp,
-                color = if (focused) accentColor else if (selected) Color.Transparent else CitadelColors.Border,
+                width = if (focused) (if (selected) 2.5.dp else if (compact) 2.dp else 2.5.dp) else 1.dp,
+                color = if (focused) focusBorderColor else if (selected) Color.Transparent else CitadelColors.Border,
                 shape = shape,
             )
             .onFocusChanged { focused = it.isFocused }

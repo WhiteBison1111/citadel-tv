@@ -4,9 +4,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -23,10 +26,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -72,28 +79,43 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         return builder
     }
 
-    private suspend fun getJson(path: String): JsonObject = withContext(Dispatchers.IO) {
+    private suspend fun executeJson(req: Request): JsonObject = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(req)
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    response.use { res ->
+                        val body = res.body?.string().orEmpty()
+                        if (!res.isSuccessful) error("HTTP ${res.code}: ${body.take(180)}")
+                        val decoded = AppJson.decodeFromString<JsonObject>(body)
+                        if (cont.isActive) cont.resume(decoded)
+                    }
+                } catch (t: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(t)
+                }
+            }
+        })
+    }
+
+    private suspend fun getJson(path: String): JsonObject {
         val base = baseUrl()
         require(base.startsWith("http://") || base.startsWith("https://")) { "Worker URL not configured" }
         val req = applyHeaders(Request.Builder().url("$base$path").get()).build()
-        client.newCall(req).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if (!res.isSuccessful) error("HTTP ${res.code}: ${body.take(180)}")
-            AppJson.decodeFromString<JsonObject>(body)
-        }
+        return executeJson(req)
     }
 
-    private suspend fun postJson(path: String, payload: String): JsonObject = withContext(Dispatchers.IO) {
+    private suspend fun postJson(path: String, payload: String): JsonObject {
         val base = baseUrl()
         require(base.startsWith("http://") || base.startsWith("https://")) { "Worker URL not configured" }
         val req = applyHeaders(
             Request.Builder().url("$base$path").post(payload.toRequestBody(jsonMedia)),
         ).build()
-        client.newCall(req).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if (!res.isSuccessful) error("HTTP ${res.code}: ${body.take(180)}")
-            AppJson.decodeFromString<JsonObject>(body)
-        }
+        return executeJson(req)
     }
 
     /** Resiliently parses TMDB / Stremio meta items even when numeric fields (tmdbId, imdbRating, releaseInfo) arrive as numbers or strings. */

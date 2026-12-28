@@ -129,6 +129,7 @@ data class AppUiState(
     val favoriteSports: List<String> = listOf("football", "basketball", "baseball", "hockey"),
     val favoriteLeagues: List<String> = listOf("nfl", "nba", "mlb", "nhl"),
     val sportsLoading: Boolean = false,
+    val sportsAddonsLoading: Boolean = false,
     val selectedMatch: SportsEvent? = null,
     val selectedMatchSummary: SportsMatchSummary? = null,
     val selectedMatchStreams: List<ResolvedStream> = emptyList(),
@@ -1374,6 +1375,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var prefetchingKey: String? = null
     private var playMediaJob: Job? = null
     private var activePlayRequestId: Long = 0L
+    private var sportsScoreboardJob: Job? = null
+    private var sportsAddonsJob: Job? = null
+    private var sportsMatchJob: Job? = null
+    private val sportsScoreboardCache = mutableMapOf<String, Pair<Long, Pair<List<SportLeagueSummary>, List<SportsEvent>>>>()
+    private var sportsAddonsLoadedAtMs: Long = 0L
 
     fun cancelStreamConnecting() {
         activePlayRequestId++
@@ -1571,34 +1577,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     creditsCache["${item.type}:${item.id}"] = initialCast
                 }
                 val streamId = if (resolvedSeason != null && resolvedEpisode != null) "$baseImdb:$resolvedSeason:$resolvedEpisode" else baseImdb
-                var streams = if (explicitStream != null) {
-                    (listOf(explicitStream) + _state.value.titleStreams).distinctBy { it.url ?: it.infoHash ?: it.id }
+                val prefetchedTitleStreams = if (
+                    explicitStream == null &&
+                    !item.isSeries &&
+                    _state.value.selectedTitle?.id == item.id &&
+                    _state.value.titleStreams.isNotEmpty()
+                ) {
+                    _state.value.titleStreams
                 } else {
-                    runCatching {
-                        workerApi.fetchStreamsForTitle(
-                            _state.value.addons,
-                            item.type,
-                            streamId,
-                            title = details?.title ?: item.name,
-                            releaseYear = if (!item.isSeries) (details?.releaseDate?.take(4) ?: item.releaseInfo) else null,
-                        )
-                    }.getOrDefault(emptyList())
+                    emptyList()
+                }
+                var streams = when {
+                    explicitStream != null -> {
+                        (listOf(explicitStream) + _state.value.titleStreams).distinctBy { it.url ?: it.infoHash ?: it.id }
+                    }
+                    prefetchedTitleStreams.isNotEmpty() -> prefetchedTitleStreams
+                    else -> {
+                        runCatching {
+                            withTimeoutOrNull(14_000L) {
+                                workerApi.fetchStreamsForTitle(
+                                    _state.value.addons,
+                                    item.type,
+                                    streamId,
+                                    title = details?.title ?: item.name,
+                                    releaseYear = if (!item.isSeries) (details?.releaseDate?.take(4) ?: item.releaseInfo) else null,
+                                )
+                            }
+                        }.getOrNull().orEmpty()
+                    }
                 }
                 if (reqId != activePlayRequestId) return@launch
                 if (explicitStream == null && streams.isEmpty() && baseImdb != item.id) {
                     val fallbackId = if (resolvedSeason != null && resolvedEpisode != null) "${item.id}:$resolvedSeason:$resolvedEpisode" else item.id
                     streams = runCatching {
-                        workerApi.fetchStreamsForTitle(
-                            _state.value.addons,
-                            item.type,
-                            fallbackId,
-                            title = details?.title ?: item.name,
-                            releaseYear = if (!item.isSeries) (details?.releaseDate?.take(4) ?: item.releaseInfo) else null,
-                        )
-                    }.getOrDefault(emptyList())
+                        withTimeoutOrNull(10_000L) {
+                            workerApi.fetchStreamsForTitle(
+                                _state.value.addons,
+                                item.type,
+                                fallbackId,
+                                title = details?.title ?: item.name,
+                                releaseYear = if (!item.isSeries) (details?.releaseDate?.take(4) ?: item.releaseInfo) else null,
+                            )
+                        }
+                    }.getOrNull().orEmpty()
                     if (reqId != activePlayRequestId) return@launch
                 }
                 val externalOnlyRe = Regex("clearkey|nebula player|plays only in", RegexOption.IGNORE_CASE)
+                val uncachedRe = Regex("⏳|\\buncached\\b|\\bdownload(?:ing)?\\b", RegexOption.IGNORE_CASE)
                 val rankedCandidates = if (explicitStream != null) {
                     listOf(explicitStream) + streams.filter { it.id != explicitStream.id }
                 } else {
@@ -1607,12 +1632,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         (u.startsWith("http://", true) || u.startsWith("https://", true)) &&
                             !externalOnlyRe.containsMatchIn("${it.rawTitle} ${it.cleanTitle} ${it.subtitle.orEmpty()}")
                     }
+                    val cachedHttp = httpPlayable.filter { it.isDebridCached }
+                    val regularHttp = httpPlayable.filter {
+                        !it.isDebridCached &&
+                            !uncachedRe.containsMatchIn("${it.rawTitle} ${it.cleanTitle} ${it.subtitle.orEmpty()}")
+                    }
+                    val uncachedHttp = httpPlayable.filter {
+                        !it.isDebridCached &&
+                            uncachedRe.containsMatchIn("${it.rawTitle} ${it.cleanTitle} ${it.subtitle.orEmpty()}")
+                    }
                     val otherHttp = streams.filter {
                         val u = it.url.orEmpty()
                         (u.startsWith("http://", true) || u.startsWith("https://", true)) && it !in httpPlayable
                     }
                     val hashOnly = streams.filter { it.url.isNullOrBlank() && !it.infoHash.isNullOrBlank() }
-                    httpPlayable + otherHttp + hashOnly
+                    cachedHttp + regularHttp + uncachedHttp + otherHttp + hashOnly
                 }
                 if (rankedCandidates.isEmpty()) {
                     _state.update { it.copy(streamConnecting = null, statusBanner = "No playable streams found for ${item.name}") }
@@ -1643,35 +1677,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(streamConnecting = null, statusBanner = "Stream requires Debrid token (configure on Web/PC)") }
                     return@launch
                 }
-                val (subs, segs) = coroutineScope {
-                    val subsDef = async {
-                        runCatching {
-                            withTimeoutOrNull(3_500L) {
-                                workerApi.fetchSubtitles(
-                                    addons = _state.value.addons,
-                                    type = item.type,
-                                    id = streamId,
-                                    filename = chosen.rawTitle,
-                                    title = item.name,
-                                    releaseYear = (details?.releaseDate ?: item.releaseInfo)?.take(4),
-                                    season = resolvedSeason,
-                                    episode = resolvedEpisode,
-                                    preferredLanguages = listOf(_state.value.appearance.preferredSubLang),
-                                )
-                            }
-                        }.getOrNull().orEmpty()
+                val subs = runCatching {
+                    withTimeoutOrNull(2_500L) {
+                        workerApi.fetchSubtitles(
+                            addons = _state.value.addons,
+                            type = item.type,
+                            id = streamId,
+                            filename = chosen.rawTitle,
+                            title = item.name,
+                            releaseYear = (details?.releaseDate ?: item.releaseInfo)?.take(4),
+                            season = resolvedSeason,
+                            episode = resolvedEpisode,
+                            preferredLanguages = listOf(_state.value.appearance.preferredSubLang),
+                        )
                     }
-                    val segsDef = async {
-                        if (baseImdb.isNotBlank()) {
-                            runCatching {
-                                withTimeoutOrNull(3_000L) {
-                                    workerApi.fetchSegments(baseImdb, item.type, resolvedSeason, resolvedEpisode)
-                                }
-                            }.getOrNull()
-                        } else null
-                    }
-                    subsDef.await() to segsDef.await()
-                }
+                }.getOrNull().orEmpty()
                 if (reqId != activePlayRequestId) return@launch
                 val orderedStreams = (listOf(chosen) + rankedCandidates.filter { it.id != chosen.id }).ifEmpty { streams }
                 _state.update {
@@ -1692,12 +1712,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             startPositionSec = resolvedResumeSec,
                             externalSubtitles = subs,
                             streams = orderedStreams,
-                            segments = segs,
+                            segments = null,
                             imdbId = baseImdb,
                             originalLanguage = details?.originalLanguage,
                             cast = initialCast,
                         ),
                     )
+                }
+                if (baseImdb.isNotBlank()) {
+                    launch {
+                        val segs = runCatching {
+                            withTimeoutOrNull(4_000L) {
+                                workerApi.fetchSegments(baseImdb, item.type, resolvedSeason, resolvedEpisode)
+                            }
+                        }.getOrNull()
+                        if (segs != null) {
+                            _state.update {
+                                val ap = it.activePlayback
+                                if (ap != null && ap.mediaId == item.id && ap.url == directUrl) {
+                                    it.copy(activePlayback = ap.copy(segments = segs))
+                                } else {
+                                    it
+                                }
+                            }
+                        }
+                    }
                 }
                 if (item.isSeries && resolvedSeason != null && resolvedEpisode != null) {
                     attachNextEpisodeAsync(item.id, resolvedSeason, resolvedEpisode)
@@ -1930,30 +1969,73 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshSports(sport: String = _state.value.sportsSport, league: String = "all") {
+    fun refreshSports(sport: String = _state.value.sportsSport, league: String = "all", force: Boolean = false) {
         if (!_state.value.workerConfigured) return
         store.saveLastSport(sport)
-        _state.update { it.copy(sportsSport = sport, sportsLeagueFilter = league, sportsLoading = true) }
-        viewModelScope.launch {
-            coroutineScope {
-                val sbDef = async {
-                    runCatching { workerApi.fetchScoreboard(sport, "all") }
-                        .getOrDefault(emptyList<SportLeagueSummary>() to emptyList())
+        sportsScoreboardJob?.cancel()
+        val now = System.currentTimeMillis()
+        val cached = sportsScoreboardCache[sport]
+        if (!force && cached != null && (now - cached.first) < 60_000L) {
+            _state.update {
+                it.copy(
+                    sportsSport = sport,
+                    sportsLeagueFilter = league,
+                    sportsLeagues = cached.second.first,
+                    sportsEvents = cached.second.second,
+                    sportsLoading = false,
+                )
+            }
+        } else {
+            _state.update { it.copy(sportsSport = sport, sportsLeagueFilter = league, sportsLoading = true) }
+            sportsScoreboardJob = viewModelScope.launch {
+                val res = runCatching {
+                    withTimeoutOrNull(10_000L) { workerApi.fetchScoreboard(sport, "all") }
+                }.getOrNull()
+                if (res != null) {
+                    sportsScoreboardCache[sport] = System.currentTimeMillis() to res
                 }
-                val addonDef = async {
-                    runCatching { workerApi.fetchSportsAddonCatalogs(_state.value.addons) }
-                        .getOrDefault(emptyList())
+                if (_state.value.sportsSport == sport) {
+                    _state.update {
+                        it.copy(
+                            sportsLeagues = res?.first ?: it.sportsLeagues,
+                            sportsEvents = res?.second ?: it.sportsEvents,
+                            sportsLoading = false,
+                        )
+                    }
                 }
-                val (leagues, matches) = sbDef.await()
-                val addonItems = addonDef.await()
-                _state.update {
-                    it.copy(
-                        sportsLeagues = leagues,
-                        sportsEvents = matches,
-                        sportsAddonItems = addonItems,
-                        sportsLoading = false,
-                    )
+            }
+        }
+        refreshSportsAddons(force = force)
+    }
+
+    private fun refreshSportsAddons(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && _state.value.sportsAddonItems.isNotEmpty() && (now - sportsAddonsLoadedAtMs) < 300_000L) {
+            return
+        }
+        if (!force && sportsAddonsJob?.isActive == true) {
+            return
+        }
+        if (force) sportsAddonsJob?.cancel()
+        _state.update { it.copy(sportsAddonsLoading = true) }
+        val addonsSnapshot = _state.value.addons
+        sportsAddonsJob = viewModelScope.launch {
+            val addonItems = runCatching {
+                withTimeoutOrNull(12_000L) { workerApi.fetchSportsAddonCatalogs(addonsSnapshot) }
+            }.getOrNull()
+            if (addonItems != null) {
+                sportsAddonsLoadedAtMs = System.currentTimeMillis()
+            }
+            _state.update {
+                val nextItems = when {
+                    addonItems == null -> it.sportsAddonItems
+                    addonItems.isEmpty() && force && addonsSnapshot.isNotEmpty() -> it.sportsAddonItems
+                    else -> addonItems
                 }
+                it.copy(
+                    sportsAddonItems = nextItems,
+                    sportsAddonsLoading = false,
+                )
             }
         }
     }
@@ -1976,6 +2058,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openSportsMatch(event: SportsEvent) {
+        sportsMatchJob?.cancel()
         _state.update {
             it.copy(
                 selectedMatch = event,
@@ -1985,19 +2068,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 selectedMatchLoading = true,
             )
         }
-        viewModelScope.launch {
-            val (summary, streams) = coroutineScope {
-                val sumDef = async {
-                    runCatching { workerApi.fetchSportsMatchSummary(event.sport, event.leagueId, event.id) }.getOrNull()
+        sportsMatchJob = viewModelScope.launch {
+            launch {
+                val summary = runCatching { workerApi.fetchSportsMatchSummary(event.sport, event.leagueId, event.id) }.getOrNull()
+                if (_state.value.selectedMatch?.id == event.id && summary != null) {
+                    _state.update { it.copy(selectedMatchSummary = summary) }
                 }
-                val strDef = async {
-                    runCatching { workerApi.fetchSportsStreams(event, _state.value.addons) }.getOrDefault(emptyList())
-                }
-                sumDef.await() to strDef.await()
             }
+            val streams = runCatching { workerApi.fetchSportsStreams(event, _state.value.addons) }.getOrDefault(emptyList())
+            if (_state.value.selectedMatch?.id != event.id) return@launch
             _state.update {
                 it.copy(
-                    selectedMatchSummary = summary,
                     selectedMatchStreams = streams,
                     selectedMatchLoading = false,
                 )

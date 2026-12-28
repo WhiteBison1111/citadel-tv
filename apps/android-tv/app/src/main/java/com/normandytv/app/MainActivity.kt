@@ -34,9 +34,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -311,6 +314,7 @@ class MainActivity : ComponentActivity() {
                                             restoreFocusKey = lastOpenedMatchKey,
                                             onFocusRestored = { lastOpenedMatchKey = null },
                                             onSelectSport = { vm.refreshSports(it) },
+                                            onRefreshSports = { vm.refreshSports(it, force = true) },
                                             onSelectLeagueFilter = { vm.selectSportsLeagueFilter(it) },
                                             onToggleFavoriteSport = { vm.toggleFavoriteSport(it) },
                                             onOpenMatch = { ev ->
@@ -402,6 +406,13 @@ class MainActivity : ComponentActivity() {
 
                     state.streamConnecting?.let { conn ->
                         if (activePlayback == null) {
+                            val cancelFocusRequester = remember { FocusRequester() }
+                            LaunchedEffect(conn.title) {
+                                repeat(4) {
+                                    withFrameNanos { }
+                                    if (runCatching { cancelFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                                }
+                            }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -451,6 +462,7 @@ class MainActivity : ComponentActivity() {
                                         label = "Cancel",
                                         accentColor = accent,
                                         compact = true,
+                                        modifier = Modifier.focusRequester(cancelFocusRequester),
                                         onClick = { vm.cancelStreamConnecting() },
                                     )
                                 }

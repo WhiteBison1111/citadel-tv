@@ -68,8 +68,11 @@ async function resolveAddonManifest(
     return addon.manifest;
   }
   const cacheKey = `addon:manifest:${addon.manifestUrl}`;
+  const failKey = `sports:manifest:fail:${addon.manifestUrl}`;
   const cached = await getCachedJson<StremioManifest>(env, cacheKey);
   if (cached) return cached;
+  const cachedFail = await getCachedJson<{ failed: true }>(env, failKey);
+  if (cachedFail) return null;
 
   try {
     const res = await fetch(addon.manifestUrl, {
@@ -78,16 +81,19 @@ async function resolveAddonManifest(
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       },
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(4000),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await setCachedJson(env, failKey, { failed: true }, 60);
+      return null;
+    }
     const manifest = (await res.json()) as StremioManifest;
     if (manifest && manifest.id) {
       await setCachedJson(env, cacheKey, manifest, 600);
       return manifest;
     }
   } catch {
-    // Non-fatal
+    await setCachedJson(env, failKey, { failed: true }, 60);
   }
   return null;
 }
@@ -229,8 +235,11 @@ async function fetchAddonCatalogWithStatus(
     extra && Object.keys(extra).length > 0 ? extra : undefined,
   );
   const cacheKey = `sports:cat:${url}`;
+  const failKey = `sports:cat:fail:${url}`;
   const cached = await getCachedJson<StremioMetaPreview[]>(env, cacheKey);
   if (cached) return { metas: cached, failed: false };
+  const cachedFail = await getCachedJson<{ failed: true }>(env, failKey);
+  if (cachedFail) return { metas: [], failed: true };
 
   try {
     const res = await fetch(url, {
@@ -239,9 +248,12 @@ async function fetchAddonCatalogWithStatus(
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       },
-      signal: AbortSignal.timeout(5500),
+      signal: AbortSignal.timeout(3800),
     });
-    if (!res.ok) return { metas: [], failed: true };
+    if (!res.ok) {
+      await setCachedJson(env, failKey, { failed: true }, 90);
+      return { metas: [], failed: true };
+    }
     const data = (await res.json()) as { metas?: StremioMetaPreview[] };
     const metas = Array.isArray(data.metas) ? data.metas : [];
     if (metas.length > 0) {
@@ -258,6 +270,7 @@ async function fetchAddonCatalogWithStatus(
     }
     return { metas, failed: false };
   } catch {
+    await setCachedJson(env, failKey, { failed: true }, 90);
     return { metas: [], failed: true };
   }
 }

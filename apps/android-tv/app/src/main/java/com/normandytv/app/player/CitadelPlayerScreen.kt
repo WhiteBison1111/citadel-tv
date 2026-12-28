@@ -452,8 +452,8 @@ fun CitadelPlayerScreen(
         }
         val okHttpClient = OkHttpClient.Builder()
             .dns(ResilientDns)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -462,7 +462,7 @@ fun CitadelPlayerScreen(
             .setUserAgent("Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         val retryPolicy = object : DefaultLoadErrorHandlingPolicy() {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int =
-                if (request.isLive) 8 else super.getMinimumLoadableRetryCount(dataType)
+                if (request.isLive) 8 else 1
 
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 if (request.isLive && loadErrorInfo.errorCount <= 8) {
@@ -545,7 +545,7 @@ fun CitadelPlayerScreen(
             builder.setLiveConfiguration(liveCfg)
         }
         if (withExternalSubs) {
-            val subConfigs = request.externalSubtitles.take(16).mapIndexedNotNull { idx, sub ->
+            val subConfigs = request.externalSubtitles.take(6).mapIndexedNotNull { idx, sub ->
                 if (!sub.url.startsWith("http://", true) && !sub.url.startsWith("https://", true)) return@mapIndexedNotNull null
                 val mime = if (sub.url.contains(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
                 MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
@@ -558,6 +558,34 @@ fun CitadelPlayerScreen(
             if (subConfigs.isNotEmpty()) builder.setSubtitleConfigurations(subConfigs)
         }
         return builder.build()
+    }
+
+    fun tryFailoverToNextStream(reasonPrefix: String, isDnsFailure: Boolean = false): Boolean {
+        if (triedUrls.size >= 6) return false
+        val candidates = currentRequest.streams
+            .mapNotNull { it.url?.takeIf { u -> u.startsWith("http://", true) || u.startsWith("https://", true) } }
+            .filter { it !in triedUrls }
+        val curHost = runCatching { URI(currentUrl).host?.lowercase() }.getOrNull()
+        val nextUrl = if (isDnsFailure && !curHost.isNullOrBlank()) {
+            candidates.firstOrNull { u ->
+                val h = runCatching { URI(u).host?.lowercase() }.getOrNull()
+                !h.isNullOrBlank() && h != curHost
+            } ?: candidates.firstOrNull()
+        } else {
+            candidates.firstOrNull()
+        } ?: return false
+
+        if (posMs > 5_000L) resumeOverrideMs = posMs
+        val nextAttempt = triedUrls.size + 1
+        triedUrls = triedUrls + nextUrl
+        liveReconnectAttempts = 0
+        connectingNote = "$reasonPrefix ($nextAttempt/6)..."
+        errorMsg = null
+        isBuffering = true
+        includeExternalSubs = true
+        player.stop()
+        currentUrl = nextUrl
+        return true
     }
 
     fun scheduleVodSeek(deltaMs: Long, fromScrubBar: Boolean = false) {
@@ -770,13 +798,41 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
+    // Startup stall watchdog: never sit perpetually at "Connecting to stream..." when a server hangs.
+    LaunchedEffect(currentUrl, includeExternalSubs, isBuffering, errorMsg) {
+        if (!isBuffering || errorMsg != null || posMs > 0L) return@LaunchedEffect
+        delay(7_000L)
+        if (isBuffering && errorMsg == null && player.currentPosition <= 0L &&
+            includeExternalSubs && currentRequest.externalSubtitles.isNotEmpty()
+        ) {
+            connectingNote = "Retrying stream without external subtitles..."
+            includeExternalSubs = false
+            return@LaunchedEffect
+        }
+        delay(if (currentRequest.isLive) 7_000L else 5_000L)
+        if (isBuffering && errorMsg == null && player.currentPosition <= 0L &&
+            player.playbackState != Player.STATE_READY
+        ) {
+            player.stop()
+            if (!tryFailoverToNextStream("Stream timed out — trying backup stream")) {
+                isBuffering = false
+                errorMsg = "Stream timed out while connecting. Switch to another source or retry."
+                controlsVisible = true
+            }
+        }
+    }
+
     // Initialize a single persistent MediaMetadataRetriever per stream (Tier 1 thumbnail engine).
-    LaunchedEffect(currentUrl) {
+    // Delay until playback is flowing so it never opens a competing HTTP connection during stream startup.
+    LaunchedEffect(currentUrl, isBuffering) {
         if (request.isLive || !currentUrl.startsWith("http") || currentUrl.contains(".m3u8", true)) {
             retrieverReady = false
             retrieverFailed = true
             return@LaunchedEffect
         }
+        if (retrieverReady || retrieverFailed || isBuffering) return@LaunchedEffect
+        delay(2_500L)
+        if (player.currentPosition <= 1_000L) return@LaunchedEffect
         retrieverReady = false
         retrieverFailed = false
         val created = withContext(Dispatchers.IO) {
@@ -949,31 +1005,8 @@ fun CitadelPlayerScreen(
                 }
                 // 2) Auto-failover to the next direct HTTP stream (up to 6 attempts total).
                 // On DNS failure, prefer a backup stream on a DIFFERENT host first.
-                if (triedUrls.size < 6) {
-                    val candidates = currentRequest.streams
-                        .mapNotNull { it.url?.takeIf { u -> u.startsWith("http://", true) || u.startsWith("https://", true) } }
-                        .filter { it !in triedUrls }
-                    val curHost = runCatching { URI(currentUrl).host?.lowercase() }.getOrNull()
-                    val nextUrl = if (isDnsFailure && !curHost.isNullOrBlank()) {
-                        candidates.firstOrNull { u ->
-                            val h = runCatching { URI(u).host?.lowercase() }.getOrNull()
-                            !h.isNullOrBlank() && h != curHost
-                        } ?: candidates.firstOrNull()
-                    } else {
-                        candidates.firstOrNull()
-                    }
-                    if (nextUrl != null) {
-                        if (posMs > 5_000L) resumeOverrideMs = posMs
-                        val nextAttempt = triedUrls.size + 1
-                        triedUrls = triedUrls + nextUrl
-                        liveReconnectAttempts = 0
-                        connectingNote = "Source unavailable — trying backup stream ($nextAttempt/6)..."
-                        errorMsg = null
-                        isBuffering = true
-                        includeExternalSubs = true
-                        currentUrl = nextUrl
-                        return
-                    }
+                if (tryFailoverToNextStream("Source unavailable — trying backup stream", isDnsFailure)) {
+                    return
                 }
                 val detail = if (isDnsFailure) {
                     "Connection lost (DNS lookup failed). Check your Wi-Fi or switch to another stream."
@@ -1015,6 +1048,12 @@ fun CitadelPlayerScreen(
         var tick = 0
         while (true) {
             delay(500L)
+            if (reconnectJob?.isActive != true && errorMsg == null) {
+                val st = player.playbackState
+                if (st == Player.STATE_READY || player.isPlaying) {
+                    isBuffering = false
+                }
+            }
             val curPos = player.currentPosition.coerceAtLeast(0L)
             durMs = player.duration.coerceAtLeast(0L)
             val now = System.currentTimeMillis()
@@ -1177,7 +1216,15 @@ fun CitadelPlayerScreen(
     val skipSegmentVisible = upNextCountdown == null && activeSkipSegment != null && errorMsg == null && !anyDrawerOpen
     val floatingActionActive = upNextVisible || skipSegmentVisible
 
-    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive, skipSegmentVisible, upNextVisible) {
+    LaunchedEffect(activeSkipSegment?.first, skipSegmentVisible, isOverlayActive) {
+        if (!skipSegmentVisible || isOverlayActive) return@LaunchedEffect
+        repeat(8) {
+            withFrameNanos { }
+            if (runCatching { skipSegmentFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+
+    LaunchedEffect(controlsVisible, showTracksDrawer, showSourcesDrawer, showXRayDrawer, errorMsg, isOverlayActive, upNextVisible) {
         if (isOverlayActive) return@LaunchedEffect
         val target = when {
             showTracksDrawer -> tracksDrawerFocusRequester
@@ -1401,6 +1448,11 @@ fun CitadelPlayerScreen(
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Back to cancel · Menu/Down for Sources",
+                        color = CitadelColors.TextMuted,
+                        fontSize = 10.sp,
                     )
                 }
             }
@@ -1962,7 +2014,7 @@ fun CitadelPlayerScreen(
                         icon = Icons.Rounded.SkipNext,
                         selected = true,
                         accentColor = accentColor,
-                        compact = true,
+                        compact = false,
                         modifier = Modifier.focusRequester(skipSegmentFocusRequester),
                         onClick = {
                             player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
