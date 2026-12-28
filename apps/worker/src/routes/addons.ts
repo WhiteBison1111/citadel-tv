@@ -248,6 +248,62 @@ async function resolveCinemetaTitleMeta(
   }
 }
 
+async function resolveImdbIdByCinemetaSearch(
+  env: WorkerEnv,
+  mediaType: string,
+  title: string,
+  releaseYear?: string | number,
+): Promise<string | null> {
+  if (mediaType !== 'movie' && mediaType !== 'series') return null;
+  const cleanTitle = title.trim();
+  if (!cleanTitle) return null;
+  const norm = (s: string) =>
+    s
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  const targetNorm = norm(cleanTitle);
+  if (!targetNorm) return null;
+  const yearStr =
+    mediaType === 'movie' && releaseYear !== undefined && releaseYear !== null
+      ? String(releaseYear).match(/(19[2-9]\d|20[0-3]\d)/)?.[1]
+      : undefined;
+
+  const cacheKey = `cinemeta:title-imdb:${mediaType}:${targetNorm}${yearStr ? `:${yearStr}` : ''}`;
+  const cached = await getCachedJson<{ imdbId?: string }>(env, cacheKey);
+  if (cached?.imdbId && /^tt\d+$/i.test(cached.imdbId)) return cached.imdbId;
+
+  try {
+    const res = await fetch(
+      `https://v3-cinemeta.strem.io/catalog/${encodeURIComponent(mediaType)}/top/search=${encodeURIComponent(cleanTitle)}.json`,
+      { signal: AbortSignal.timeout(2500) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      metas?: Array<{ id?: string; name?: string; releaseInfo?: string | number; year?: string | number }>;
+    };
+    const metas = data.metas ?? [];
+    const hit = metas.find((m) => {
+      if (!m.id || !/^tt\d+$/i.test(m.id) || !m.name) return false;
+      if (norm(m.name) !== targetNorm) return false;
+      if (yearStr) {
+        const metaYear = String(m.releaseInfo ?? m.year ?? '').match(/(19[2-9]\d|20[0-3]\d)/)?.[1];
+        if (metaYear && Math.abs(Number(metaYear) - Number(yearStr)) > 1) return false;
+      }
+      return true;
+    });
+    if (hit?.id) {
+      await setCachedJson(env, cacheKey, { imdbId: hit.id }, 86400);
+      return hit.id;
+    }
+  } catch {
+    // Non-fatal; caller keeps original ID
+  }
+  return null;
+}
+
 addonRoutes.post('/addons/streams', async (c) => {
   const body = await c.req.json<{
     addons: InstalledAddon[];
@@ -259,20 +315,42 @@ addonRoutes.post('/addons/streams', async (c) => {
   }>();
 
   const optConfig = body.optimizerConfig ?? DEFAULT_TITLE_OPTIMIZER_CONFIG;
+  const isVod = body.type === 'movie' || body.type === 'series';
+  const tmdbKey = c.req.header('X-TMDB-Key')?.trim() || c.env.TMDB_API_KEY;
+
+  // Resolve `tmdb:` IDs (e.g. `tmdb:57532:1:1`) to IMDb IDs (`tt3121722:1:1`) before querying addons
+  // because Torrentio, Comet, Meteor, and most Stremio scrapers inside AIOStreams require `tt...` IDs.
+  let resolvedStreamId = body.id;
+  if (isVod && body.id.startsWith('tmdb:')) {
+    resolvedStreamId = await resolveImdbIdForSubtitles(c.env, tmdbKey, body.type, body.id);
+    if (resolvedStreamId.startsWith('tmdb:') && body.title?.trim()) {
+      const parts = body.id.split(':');
+      const suffix = parts.length > 2 ? `:${parts.slice(2).join(':')}` : '';
+      const imdbFromCinemeta = await resolveImdbIdByCinemetaSearch(
+        c.env,
+        body.type,
+        body.title,
+        body.releaseYear,
+      );
+      if (imdbFromCinemeta) {
+        resolvedStreamId = `${imdbFromCinemeta}${suffix}`;
+      }
+    }
+  }
+
   const enabledAddons = (body.addons ?? []).filter((a) =>
-    shouldQueryAddonForStreams(a, body.type, body.id),
+    shouldQueryAddonForStreams(a, body.type, resolvedStreamId),
   );
 
-  const isVod = body.type === 'movie' || body.type === 'series';
   const expectedMetaPromise =
-    !body.title?.trim() && isVod && /^tt\d+/i.test(body.id)
-      ? resolveCinemetaTitleMeta(c.env, body.type, body.id)
+    !body.title?.trim() && isVod && /^tt\d+/i.test(resolvedStreamId)
+      ? resolveCinemetaTitleMeta(c.env, body.type, resolvedStreamId)
       : Promise.resolve(null);
 
   const [results, fetchedMeta] = await Promise.all([
     Promise.allSettled(
       enabledAddons.map(async (addon) => {
-        const url = addonResourceUrl(addon.manifestUrl, 'stream', body.type, body.id);
+        const url = addonResourceUrl(addon.manifestUrl, 'stream', body.type, resolvedStreamId);
         const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
         if (!res.ok) return [] as ResolvedStream[];
         const payload = (await res.json()) as { streams?: StremioStream[] };

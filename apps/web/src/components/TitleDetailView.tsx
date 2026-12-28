@@ -457,8 +457,15 @@ export const TitleDetailView: React.FC<TitleDetailViewProps> = ({
     setLoadingStreams(true);
     sourcesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     try {
+      const epNum = ep.episode ?? 1;
+      const seasonNum = ep.season ?? selectedSeason;
+      const imdbBase = tmdbDetails?.imdbId || selectedTitle.imdbId;
       const targetId =
-        ep.id || `${tmdbDetails?.imdbId || selectedTitle.id}:${ep.season ?? selectedSeason}:${ep.episode ?? 1}`;
+        ep.id && !ep.id.startsWith('tmdb:')
+          ? ep.id
+          : imdbBase
+            ? `${imdbBase}:${seasonNum}:${epNum}`
+            : ep.id || `${selectedTitle.id}:${seasonNum}:${epNum}`;
       const streams = await fetchStreamsForTitle(
         addons,
         selectedTitle.type,

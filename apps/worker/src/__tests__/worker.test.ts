@@ -2729,4 +2729,93 @@ describe('VOD stream title validation & proxy range hardening', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('resolves tmdb: series episode IDs to IMDb IDs via TMDB external_ids and Cinemeta fallback before querying streams', async () => {
+    const origFetch = globalThis.fetch;
+    const requestedStreamUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes('api.themoviedb.org/3/tv/57532/external_ids')) {
+        return new Response(JSON.stringify({ imdb_id: 'tt3121722' }), { status: 200 });
+      }
+      if (u.includes('v3-cinemeta.strem.io/catalog/series/top/search=')) {
+        return new Response(
+          JSON.stringify({ metas: [{ id: 'tt3121722', name: 'PAW Patrol', releaseInfo: '2013' }] }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('aio.example/stream/')) {
+        requestedStreamUrls.push(u);
+        return new Response(
+          JSON.stringify({
+            streams: [
+              {
+                name: '[1080p] Torrentio ⚡',
+                title: '🎬 PAW Patrol S01E01 1080p WEB-DL',
+                url: 'https://cdn.example/paw.mp4',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return origFetch(input);
+    }) as typeof fetch;
+
+    try {
+      // 1) With TMDB key -> uses /external_ids
+      const r1 = await app.request(
+        '/api/addons/streams',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-TMDB-Key': 'fake-key' },
+          body: JSON.stringify({
+            type: 'series',
+            id: 'tmdb:57532:1:1',
+            title: 'PAW Patrol',
+            addons: [
+              {
+                id: 'aio',
+                name: 'AIOStreams',
+                kind: 'nuvio',
+                enabled: true,
+                manifestUrl: 'https://aio.example/manifest.json',
+              },
+            ],
+          }),
+        },
+        {},
+      );
+      expect(r1.status).toBe(200);
+      expect(requestedStreamUrls[0]).toContain('/stream/series/tt3121722%3A1%3A1.json');
+
+      // 2) Without TMDB key -> falls back to Cinemeta search
+      const r2 = await app.request(
+        '/api/addons/streams',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'series',
+            id: 'tmdb:57532:1:2',
+            title: 'PAW Patrol',
+            addons: [
+              {
+                id: 'aio',
+                name: 'AIOStreams',
+                kind: 'nuvio',
+                enabled: true,
+                manifestUrl: 'https://aio.example/manifest.json',
+              },
+            ],
+          }),
+        },
+        {},
+      );
+      expect(r2.status).toBe(200);
+      expect(requestedStreamUrls[1]).toContain('/stream/series/tt3121722%3A1%3A2.json');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
