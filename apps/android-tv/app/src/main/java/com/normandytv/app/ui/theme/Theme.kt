@@ -306,11 +306,14 @@ fun TvPosterCard(
     width: Dp,
     accentColor: Color,
     modifier: Modifier = Modifier,
+    compact: Boolean = width != Dp.Unspecified && width <= 104.dp,
     onClick: () -> Unit,
 ) {
+    val sizeModifier = if (width != Dp.Unspecified) modifier.width(width) else modifier.fillMaxWidth()
     TvFocusableCard(
         accentColor = accentColor,
-        modifier = modifier.width(width),
+        modifier = sizeModifier,
+        cornerRadius = if (compact) 10.dp else 14.dp,
         onClick = onClick,
     ) {
         Column {
@@ -335,13 +338,13 @@ fun TvPosterCard(
                         tint = CitadelColors.TextMuted,
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(32.dp),
+                            .size(if (compact) 24.dp else 32.dp),
                     )
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(if (compact) 32.dp else 44.dp)
                         .align(Alignment.BottomCenter)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xBB000000)))),
                 )
@@ -349,25 +352,33 @@ fun TvPosterCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .padding(if (compact) 4.dp else 6.dp)
+                            .clip(RoundedCornerShape(if (compact) 5.dp else 6.dp))
                             .background(Color(0xCC09090B))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(
+                                horizontal = if (compact) 4.dp else 6.dp,
+                                vertical = if (compact) 1.dp else 2.dp,
+                            ),
                     ) {
                         Text(
                             "★ ${item.imdbRating}",
                             color = accentColor,
-                            fontSize = 10.sp,
+                            fontSize = if (compact) 8.5.sp else 10.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 }
             }
-            Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
+            Column(
+                Modifier.padding(
+                    horizontal = if (compact) 6.dp else 8.dp,
+                    vertical = if (compact) 5.dp else 7.dp,
+                ),
+            ) {
                 Text(
                     item.name,
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = if (compact) 10.5.sp else 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -378,8 +389,9 @@ fun TvPosterCard(
                         if (item.isSeries) "TV Series" else "Movie",
                     ).joinToString(" · "),
                     color = CitadelColors.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = if (compact) 8.5.sp else 10.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

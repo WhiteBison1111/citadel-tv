@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -203,13 +204,39 @@ fun WatchlistScreen(
             else -> state.watchlist
         }
     }
-    val posterWidth = remember(state.appearance.cardScale) {
-        when (state.appearance.cardScale) {
-            "xs" -> 112.dp
-            "sm" -> 126.dp
-            "lg" -> 164.dp
-            "xl" -> 186.dp
-            else -> 142.dp
+    val normalizedScale = remember(state.appearance.cardScale) {
+        when (state.appearance.cardScale.trim().lowercase()) {
+            "xs" -> "xs"
+            "sm", "s" -> "sm"
+            "lg", "l" -> "lg"
+            "xl" -> "xl"
+            else -> "md"
+        }
+    }
+    val gridColumns = remember(normalizedScale) {
+        when (normalizedScale) {
+            "xs" -> 8
+            "sm" -> 6
+            "lg" -> 4
+            "xl" -> 3
+            else -> 5
+        }
+    }
+    val horizontalSpacing = remember(normalizedScale) {
+        when (normalizedScale) {
+            "xs" -> 10.dp
+            "sm", "md" -> 12.dp
+            "lg" -> 14.dp
+            else -> 16.dp
+        }
+    }
+    val verticalSpacing = remember(normalizedScale) {
+        when (normalizedScale) {
+            "xs" -> 10.dp
+            "sm" -> 12.dp
+            "md" -> 14.dp
+            "lg" -> 16.dp
+            else -> 18.dp
         }
     }
     val scaleOptions = remember {
@@ -246,7 +273,7 @@ fun WatchlistScreen(
             ) {
                 Text("Size", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 scaleOptions.forEach { (key, label) ->
-                    TvPillButton(label, accentColor, selected = state.appearance.cardScale == key, compact = true) {
+                    TvPillButton(label, accentColor, selected = normalizedScale == key, compact = true) {
                         onChangeCardScale(key)
                     }
                 }
@@ -265,13 +292,18 @@ fun WatchlistScreen(
                 fontSize = 13.sp,
             )
             else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(posterWidth),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
+                columns = GridCells.Fixed(gridColumns),
+                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+                verticalArrangement = Arrangement.spacedBy(verticalSpacing),
+                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 32.dp),
             ) {
                 items(filtered, key = { "${it.type}:${it.id}" }) { item ->
-                    TvPosterCard(item, posterWidth, accentColor) { onOpenDetail(item) }
+                    TvPosterCard(
+                        item = item,
+                        width = Dp.Unspecified,
+                        accentColor = accentColor,
+                        compact = normalizedScale == "xs",
+                    ) { onOpenDetail(item) }
                 }
             }
         }
