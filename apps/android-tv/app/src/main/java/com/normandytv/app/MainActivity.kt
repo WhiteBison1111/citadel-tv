@@ -141,6 +141,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(state.workerConfigured) {
+                if (!state.workerConfigured) {
+                    vm.maybeAutoOpenSetupQr()
+                }
+            }
+
             CitadelTvTheme(state.appearance.accentTheme) {
                 val homeListState = rememberLazyListState()
                 val homeShelfStates = remember { mutableMapOf<String, LazyListState>() }

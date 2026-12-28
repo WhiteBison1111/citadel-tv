@@ -2128,3 +2128,113 @@ export async function pollTvQrLogin(
     timeoutMs: 10000,
   });
 }
+
+export async function mintDedicatedTvSessionViaWorker(accessToken: string): Promise<
+  | { supported: false }
+  | { supported: true; accessToken: string; refreshToken: string; email: string }
+> {
+  const base = getWorkerBase();
+  const res = await fetch(`${base}/api/config/tv-login/mint-session`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    return { supported: false };
+  }
+  const data = (await res.json()) as {
+    supported?: boolean;
+    accessToken?: string;
+    refreshToken?: string;
+    email?: string;
+  };
+  if (data.supported && data.accessToken && data.refreshToken) {
+    return {
+      supported: true,
+      accessToken: data.accessToken,
+      refreshToken: data.refreshToken,
+      email: data.email || '',
+    };
+  }
+  return { supported: false };
+}
+
+export type LocalTvPushErrorKind = 'mixed_content' | 'unreachable' | 'rejected';
+
+export class LocalTvPushError extends Error {
+  kind: LocalTvPushErrorKind;
+  constructor(kind: LocalTvPushErrorKind, message: string) {
+    super(message);
+    this.name = 'LocalTvPushError';
+    this.kind = kind;
+  }
+}
+
+export async function pushDirectToLocalTv(
+  tvHost: string,
+  token: string,
+  body: {
+    workerUrl?: string;
+    appUrl?: string;
+    supabaseUrl?: string;
+    supabaseAnonKey?: string;
+    encryptedBlob?: EncryptedQrAuthBlob;
+    pairCode?: string;
+  },
+): Promise<{ ok: boolean }> {
+  const cleanHost = tvHost.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const isHttpsPage =
+    typeof window !== 'undefined' && window.location.protocol === 'https:';
+  // Detect HTTPS -> HTTP mixed content cleanly (Safari/Chrome block private HTTP fetches from HTTPS pages).
+  const isPrivateIp = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(cleanHost);
+  if (isHttpsPage && isPrivateIp) {
+    try {
+      const res = await fetch(
+        `http://${cleanHost}/apply?t=${encodeURIComponent(token)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(3000),
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new LocalTvPushError('rejected', data.error || 'TV rejected setup payload.');
+      }
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof LocalTvPushError) throw err;
+      throw new LocalTvPushError(
+        'mixed_content',
+        'Browser blocked direct local Wi-Fi transfer from HTTPS.',
+      );
+    }
+  }
+
+  try {
+    const res = await fetch(
+      `http://${cleanHost}/apply?t=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(3000),
+      },
+    );
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || !data.ok) {
+      throw new LocalTvPushError('rejected', data.error || 'TV rejected setup payload.');
+    }
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof LocalTvPushError) throw err;
+    throw new LocalTvPushError(
+      'unreachable',
+      'Could not reach your TV on local Wi-Fi — make sure your phone and TV are on the same Wi-Fi network.',
+    );
+  }
+}

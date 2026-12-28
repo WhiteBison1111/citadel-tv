@@ -1008,6 +1008,7 @@ export const HomePage: React.FC = () => {
           poster: item.poster,
           releaseInfo: item.releaseInfo,
           genres: item.genres,
+          certification: item.certification,
         }));
         setTmdbSearchResults(mapped);
       })
@@ -1044,6 +1045,14 @@ export const HomePage: React.FC = () => {
 
     const load = async () => {
       const trimmedQuery = debouncedSearchQuery.trim();
+      if (trimmedQuery && isKidsProfile) {
+        // Kids search uses the verified TMDB + Cinemeta endpoint (/search-seeds?kids=1);
+        // skip raw unfiltered addon search catalogs so adult titles never leak into Kids Mode.
+        if (!cancelled) {
+          setLoadingLiveShelves(false);
+        }
+        return;
+      }
       const addonCacheKey = `addons:${enabledAddons.map((a) => `${a.id}:${a.manifestUrl}`).join('|')}|${catalogPrefsSig}`;
       let usedFreshCache = false;
       if (!trimmedQuery) {
@@ -1203,6 +1212,7 @@ export const HomePage: React.FC = () => {
     catalogPrefs,
     catalogPrefsSig,
     debouncedSearchQuery,
+    isKidsProfile,
     titleOptimizer,
     byokWorkerBase,
   ]);
@@ -1262,7 +1272,7 @@ export const HomePage: React.FC = () => {
     if (isKidsProfile) {
       if (!isKidsSafeTitle(item)) return false;
       const cert = (item.certification ?? '').toUpperCase();
-      const isFamily = item.genres?.some((g) => /animation|family|kids/i.test(g));
+      const isFamily = item.genres?.some((g) => /animation|family|kids|children/i.test(g));
       if (cert && !KIDS_ALLOWED_RATINGS.has(cert)) return false;
       if (!cert && !isFamily && liveShelves.length > 0) return false;
     }
@@ -1517,7 +1527,7 @@ export const HomePage: React.FC = () => {
     for (const shelf of visibleShelves) {
       if (shelf.key === 'demo-catalog') continue;
       for (const item of shelf.items) {
-        pushIfMatch(item, isSyncedAddonSearch && !shelf.isKidsShelf);
+        pushIfMatch(item, isSyncedAddonSearch && !shelf.isKidsShelf && !isKidsProfile);
       }
     }
     // Include instant local matches from already-loaded shelves & watchlist

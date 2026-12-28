@@ -19,6 +19,9 @@ import {
   approveTvQrLogin,
   DEFAULT_WORKER_BASE,
   getTvQrLoginStatus,
+  LocalTvPushError,
+  mintDedicatedTvSessionViaWorker,
+  pushDirectToLocalTv,
 } from '../lib/api';
 import { countSyncableByokKeys } from '../lib/qrAuthApply';
 import {
@@ -28,11 +31,35 @@ import {
 } from '../lib/supabase';
 import { useAppStore } from '../store/useAppStore';
 
+interface TvLanTarget {
+  host: string;
+  token: string;
+}
+
 interface TvLoginApproveModalProps {
   open: boolean;
   code: string | null;
   ephemeralKey: string | null;
+  lanTarget?: TvLanTarget | null;
   onClose: () => void;
+}
+
+function encodeBase64UrlJson(value: unknown): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function isExternalAndroidBrowser(): boolean {
+  if (typeof navigator === 'undefined' || typeof window === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isAndroid = /android/i.test(ua);
+  const w = window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } };
+  const isCapacitor = Boolean(w.Capacitor?.isNativePlatform?.());
+  return isAndroid && !isCapacitor;
 }
 
 function formatCode(code: string): string {
@@ -41,16 +68,50 @@ function formatCode(code: string): string {
   return clean;
 }
 
-function parseTvLoginQrUrl(raw: string): { code: string; key: string } | null {
+function parseTvLoginQrUrl(
+  raw: string,
+): { code: string | null; key: string; lanTarget: TvLanTarget | null } | null {
   const text = (raw || '').trim();
   if (!text) return null;
   try {
     const parsed = new URL(text);
-    const code = parsed.searchParams.get('tv-login')?.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const codeRaw = parsed.searchParams.get('tv-login')?.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const tvSetup = parsed.searchParams.get('tv-setup')?.trim() || null;
+    const tvHostParam = parsed.searchParams.get('tv')?.trim() || null;
+    const tvTokenParam = parsed.searchParams.get('t')?.trim() || tvSetup || null;
+    const keyParam = parsed.searchParams.get('k')?.trim() || null;
     const hash = parsed.hash || '';
     const keyMatch = hash.match(/(?:^|[#&])k=([^&]+)/i);
-    if (code && code.length >= 6 && keyMatch && keyMatch[1]) {
-      return { code, key: decodeURIComponent(keyMatch[1]) };
+    const keyVal = keyMatch?.[1] ? decodeURIComponent(keyMatch[1]) : keyParam;
+    if (!keyVal) return null;
+
+    if (codeRaw && codeRaw.length >= 6) {
+      return {
+        code: codeRaw,
+        key: keyVal,
+        lanTarget: tvHostParam && tvTokenParam ? { host: tvHostParam, token: tvTokenParam } : null,
+      };
+    }
+
+    if (tvHostParam && tvTokenParam) {
+      return {
+        code: null,
+        key: keyVal,
+        lanTarget: { host: tvHostParam, token: tvTokenParam },
+      };
+    }
+
+    // Direct TV LAN QR: http://<lan-ip>:<port>/?t=<token>#k=<key>
+    if (
+      parsed.protocol === 'http:' &&
+      tvTokenParam &&
+      /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(parsed.hostname)
+    ) {
+      return {
+        code: null,
+        key: keyVal,
+        lanTarget: { host: parsed.host, token: tvTokenParam },
+      };
     }
   } catch {
     // Not a URL
@@ -62,11 +123,13 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
   open,
   code,
   ephemeralKey,
+  lanTarget = null,
   onClose,
 }) => {
   const { byok, cloudUserEmail } = useAppStore();
   const [activeCode, setActiveCode] = useState<string | null>(code);
   const [activeKey, setActiveKey] = useState<string | null>(ephemeralKey);
+  const [activeLan, setActiveLan] = useState<TvLanTarget | null>(lanTarget);
 
   const [statusLoading, setStatusLoading] = useState(false);
   const [deviceName, setDeviceName] = useState('Android TV');
@@ -125,6 +188,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
       stopCamera();
       setActiveCode(null);
       setActiveKey(null);
+      setActiveLan(null);
       setErrorMsg(null);
       setApproved(false);
       setCodeValid(false);
@@ -135,43 +199,69 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
     }
     setActiveCode(code);
     setActiveKey(ephemeralKey);
+    setActiveLan(lanTarget ?? null);
     setApproved(false);
     setErrorMsg(null);
     setMintedTvSession(null);
     setTvSessionPassword('');
-  }, [open, code, ephemeralKey]);
+  }, [open, code, ephemeralKey, lanTarget]);
 
-  // Validate code & check current phone session whenever we have a code + key
+  // Validate code (if relay) & check current phone session + optional passwordless TV session minting
   useEffect(() => {
-    if (!open || !activeCode || !activeKey) return;
+    const hasRelay = Boolean(activeCode && activeKey);
+    const hasLan = Boolean(activeLan && activeKey);
+    if (!open || (!hasRelay && !hasLan)) return;
     stopCamera();
     let cancelled = false;
     setStatusLoading(true);
     setErrorMsg(null);
 
-    void Promise.all([
-      getTvQrLoginStatus(activeCode).catch(() => ({ valid: false, status: 'expired' as const })),
-      getSupabaseClient()?.auth.getSession().then((r) => r.data.session?.user?.email ?? null) ??
-        Promise.resolve(null),
-    ]).then(([st, sessEmail]) => {
+    const statusPromise = hasRelay
+      ? getTvQrLoginStatus(activeCode!).catch(() => ({ valid: false, status: 'expired' as const }))
+      : Promise.resolve({ valid: true, status: 'pending' as const, deviceName: 'Android TV' });
+
+    const sessionPromise =
+      getSupabaseClient()?.auth.getSession().then((r) => r.data.session ?? null) ??
+      Promise.resolve(null);
+
+    void Promise.all([statusPromise, sessionPromise]).then(async ([st, sess]) => {
       if (cancelled) return;
       if (st.valid && st.status === 'pending') {
         setCodeValid(true);
         setDeviceName(st.deviceName || 'Android TV');
+      } else if (hasLan) {
+        // Relay expired or unavailable — fall back seamlessly to direct local Wi-Fi push
+        setCodeValid(true);
+        setDeviceName('Android TV');
+        setActiveCode(null);
       } else {
         setCodeValid(false);
         setErrorMsg(
           'This confirmation code has expired or was already used. Generate a new QR code on your TV.',
         );
       }
-      setSessionEmail(sessEmail);
-      setStatusLoading(false);
+      setSessionEmail(sess?.user?.email ?? null);
+      if (sess?.access_token) {
+        try {
+          const minted = await mintDedicatedTvSessionViaWorker(sess.access_token);
+          if (!cancelled && minted.supported) {
+            setMintedTvSession({
+              accessToken: minted.accessToken,
+              refreshToken: minted.refreshToken,
+              email: minted.email || sess.user.email || '',
+            });
+          }
+        } catch {
+          // Non-fatal: fall back to password confirmation
+        }
+      }
+      if (!cancelled) setStatusLoading(false);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [open, activeCode, activeKey]);
+  }, [open, activeCode, activeKey, activeLan]);
 
   const startScanner = async () => {
     setErrorMsg(null);
@@ -223,6 +313,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
                   stopCamera();
                   setActiveCode(hit.code);
                   setActiveKey(hit.key);
+                  setActiveLan(hit.lanTarget);
                   break;
                 }
               }
@@ -246,6 +337,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
           stopCamera();
           setActiveCode(hit.code);
           setActiveKey(hit.key);
+          setActiveLan(hit.lanTarget);
         }
       }, 180);
     } catch (err) {
@@ -257,9 +349,9 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
     }
   };
 
-  // Auto-start camera when opened directly as "Approve a TV" scanner (no prefilled code)
+  // Auto-start camera when opened directly as "Approve a TV" scanner (no prefilled code or LAN target)
   useEffect(() => {
-    if (!open || activeCode || activeKey) return;
+    if (!open || activeKey || activeCode || activeLan) return;
     if (typeof navigator.mediaDevices?.getUserMedia === 'function') {
       void startScanner();
     }
@@ -267,7 +359,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
       stopCamera();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, activeCode, activeKey]);
+  }, [open, activeKey, activeCode, activeLan]);
 
   const handleImageUpload = async (file: File) => {
     setErrorMsg(null);
@@ -293,6 +385,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
       stopCamera();
       setActiveCode(hit.code);
       setActiveKey(hit.key);
+      setActiveLan(hit.lanTarget);
     } catch {
       setErrorMsg('Could not read that image file.');
     }
@@ -319,7 +412,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
   };
 
   const handleApprove = async () => {
-    if (!activeCode || !activeKey) return;
+    if (!activeKey || (!activeCode && !activeLan)) return;
     setApproving(true);
     setErrorMsg(null);
     try {
@@ -372,7 +465,44 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
       };
 
       const encryptedBlob = await encryptQrAuthPayload(payload, activeKey);
-      await approveTvQrLogin(activeCode, encryptedBlob);
+      const localBody = {
+        workerUrl: activeWorker,
+        appUrl: window.location.origin,
+        supabaseUrl: supaCfg.url || undefined,
+        supabaseAnonKey: supaCfg.anonKey || undefined,
+        encryptedBlob,
+      };
+
+      let delivered = false;
+      if (activeCode) {
+        try {
+          await approveTvQrLogin(activeCode, encryptedBlob);
+          delivered = true;
+        } catch (relayErr) {
+          if (!activeLan) throw relayErr;
+        }
+      }
+
+      if (!delivered && activeLan) {
+        try {
+          await pushDirectToLocalTv(activeLan.host, activeLan.token, localBody);
+          delivered = true;
+        } catch (lanErr) {
+          if (lanErr instanceof LocalTvPushError && lanErr.kind === 'mixed_content') {
+            // Avoid HTTPS -> HTTP mixed-content blocking by handing off same-origin to the TV page
+            const encoded = encodeBase64UrlJson(localBody);
+            window.location.href = `http://${activeLan.host}/?t=${encodeURIComponent(activeLan.token)}#apply=${encoded}`;
+            return;
+          }
+          if (lanErr instanceof LocalTvPushError && lanErr.kind === 'unreachable') {
+            throw new Error(
+              'Could not reach your TV on local Wi-Fi — make sure your phone and TV are on the same Wi-Fi network, or regenerate the QR code.',
+            );
+          }
+          throw lanErr;
+        }
+      }
+
       setMintedTvSession(null);
       setTvSessionPassword('');
       setApproved(true);
@@ -383,7 +513,18 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
     }
   };
 
-  const isScanningMode = !activeCode || !activeKey;
+  const isScanningMode = !activeKey || (!activeCode && !activeLan);
+  const deepLinkHref = (() => {
+    if (!activeKey) return null;
+    const p = new URLSearchParams();
+    if (activeCode) p.set('tv-login', activeCode);
+    if (activeLan) {
+      p.set('tv', activeLan.host);
+      p.set('t', activeLan.token);
+    }
+    p.set('k', activeKey);
+    return `citadel-tv://pair?${p.toString()}`;
+  })();
 
   return (
     <div
@@ -493,8 +634,13 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
               <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" />
               <div className="text-base font-bold text-white">TV Approved!</div>
               <p className="text-zinc-300">
-                Your <strong>{deviceName}</strong> (code{' '}
-                <span className="font-mono font-bold text-white">{formatCode(activeCode)}</span>)
+                Your <strong>{deviceName}</strong>
+                {activeCode ? (
+                  <>
+                    {' '}(code{' '}
+                    <span className="font-mono font-bold text-white">{formatCode(activeCode)}</span>)
+                  </>
+                ) : null}{' '}
                 will sign in and sync your
                 {includeKeys && localKeysCount > 0 ? ' account + API keys' : ' account'} within 2
                 seconds.
@@ -522,9 +668,26 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
             </div>
           ) : !sessionEmail ? (
             <form onSubmit={(e) => void handleInlineSignIn(e)} className="space-y-3">
+              {isExternalAndroidBrowser() && deepLinkHref && (
+                <a
+                  href={deepLinkHref}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/20 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30"
+                >
+                  <Tv className="h-4 w-4" />
+                  <span>Open in Citadel App (Skip Sign-In)</span>
+                </a>
+              )}
               <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-zinc-300">
-                Sign in below to approve <strong>{deviceName}</strong> (confirmation code{' '}
-                <span className="font-mono font-bold text-white">{formatCode(activeCode)}</span>).
+                Sign in below to approve <strong>{deviceName}</strong>
+                {activeCode ? (
+                  <>
+                    {' '}(verify code{' '}
+                    <span className="font-mono font-bold text-white">{formatCode(activeCode)}</span>)
+                  </>
+                ) : (
+                  ' over local Wi-Fi'
+                )}
+                .
               </div>
               <input
                 type="email"
@@ -559,18 +722,22 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
             <div className="space-y-4">
               <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-4 text-center">
                 <div className="text-xs font-bold text-white">
-                  Confirm this code matches your TV
+                  {activeCode ? 'Ready to approve this TV' : 'Ready to connect over local Wi-Fi'}
                 </div>
-                <div className="mt-2 font-mono text-3xl font-black tracking-[0.22em] text-emerald-300">
-                  {formatCode(activeCode)}
-                </div>
+                {activeCode && (
+                  <div className="mt-1.5 font-mono text-lg font-bold tracking-[0.18em] text-emerald-300">
+                    {formatCode(activeCode)}
+                  </div>
+                )}
                 <div className="mt-1.5 text-[11px] text-zinc-300">
                   Device: <strong>{deviceName}</strong> · Account:{' '}
                   <strong className="text-white">{sessionEmail}</strong>
                 </div>
-                <p className="mt-2 text-[10px] text-zinc-400">
-                  Only tap Approve if your TV screen is showing this exact 6-character code.
-                </p>
+                {activeCode && (
+                  <p className="mt-1.5 text-[10px] text-zinc-400">
+                    Visual check only — no need to type this code.
+                  </p>
+                )}
               </div>
 
               {mintedTvSession ? (
@@ -639,7 +806,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl accent-bg py-3 text-xs font-bold disabled:opacity-60"
               >
                 {approving && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{approving ? 'Approving TV...' : 'Yes, Code Matches — Approve TV'}</span>
+                <span>{approving ? 'Approving TV...' : 'Approve TV'}</span>
               </button>
             </div>
           )}

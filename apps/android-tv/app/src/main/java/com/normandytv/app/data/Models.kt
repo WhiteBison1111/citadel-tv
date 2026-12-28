@@ -640,6 +640,7 @@ data class LocalSetupPayload(
     val appUrl: String? = null,
     val supabaseUrl: String? = null,
     val supabaseAnonKey: String? = null,
+    val encryptedBlob: EncryptedQrAuthBlob? = null,
 )
 
 @Serializable

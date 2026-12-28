@@ -24,7 +24,7 @@ import {
   type DevicePairingPayload,
   type QrAuthHandoffPayload,
 } from '@normandy/shared';
-import { createQrHandoff, DEFAULT_WORKER_BASE, pollTvQrLogin } from '../lib/api';
+import { createQrHandoff, DEFAULT_WORKER_BASE, mintDedicatedTvSessionViaWorker, pollTvQrLogin } from '../lib/api';
 import { applyQrAuthHandoff, countSyncableByokKeys, saveAppWebUrl } from '../lib/qrAuthApply';
 import {
   configureRuntimeSupabase,
@@ -173,6 +173,19 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
           const sessRes = await client?.auth.getSession();
           const sess = sessRes?.data.session;
           if (sess) {
+            let handoffAccess = sess.access_token;
+            let handoffRefresh = sess.refresh_token;
+            let handoffEmail = sess.user.email ?? cloudUserEmail ?? undefined;
+            try {
+              const minted = await mintDedicatedTvSessionViaWorker(sess.access_token);
+              if (minted.supported) {
+                handoffAccess = minted.accessToken;
+                handoffRefresh = minted.refreshToken;
+                handoffEmail = minted.email || handoffEmail;
+              }
+            } catch {
+              // Non-fatal: fall back to current session token
+            }
             const ephemeralKey = generateEphemeralQrKey();
             const handoffPayload: QrAuthHandoffPayload = {
               v: 1,
@@ -180,9 +193,9 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
               appUrl: activeAppUrl || undefined,
               supabaseUrl: supaCfg.url || undefined,
               supabaseAnonKey: supaCfg.anonKey || undefined,
-              accessToken: sess.access_token,
-              refreshToken: sess.refresh_token,
-              email: sess.user.email ?? cloudUserEmail ?? undefined,
+              accessToken: handoffAccess,
+              refreshToken: handoffRefresh,
+              email: handoffEmail,
               syncedByokKeys: pickSyncableByokKeys(useAppStore.getState().byok),
               createdAt: Date.now(),
             };
@@ -246,7 +259,7 @@ export const DevicePairModal: React.FC<DevicePairModalProps> = ({
   const applyPairingRaw = (rawText: string): boolean => {
     const decoded = decodeDevicePairingCode(rawText);
     if (!decoded) {
-      setStatusError('Invalid pairing QR code or text. Copy the code from Citadel TV → Profiles → Pair Another Device (QR).');
+      setStatusError('Invalid pairing QR code or text. Copy the code from Profiles → Add New Device in the Citadel TV web or phone app.');
       setStatusMsg(null);
       return false;
     }

@@ -1101,6 +1101,7 @@ export interface TasteSeedTitle {
   poster?: string;
   releaseInfo?: string;
   genres?: string[];
+  certification?: string;
 }
 
 export interface ProfileTasteState {

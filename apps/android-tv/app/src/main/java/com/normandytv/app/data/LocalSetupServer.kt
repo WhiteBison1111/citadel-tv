@@ -23,6 +23,7 @@ data class LocalSetupStartResult(
     val url: String? = null,
     val ip: String? = null,
     val port: Int = 0,
+    val token: String? = null,
     val expiresInSec: Int = 300,
     val error: String? = null,
 )
@@ -74,6 +75,7 @@ class LocalSetupServer(private val onPayload: (LocalSetupPayload) -> Unit) {
                 url = "http://$lanIp:$port/?t=$token",
                 ip = lanIp,
                 port = port,
+                token = token,
                 expiresInSec = 300,
             )
         } catch (e: Exception) {
@@ -227,6 +229,7 @@ class LocalSetupServer(private val onPayload: (LocalSetupPayload) -> Unit) {
             "Access-Control-Allow-Origin: *\r\n" +
             "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
             "Access-Control-Allow-Headers: Content-Type\r\n" +
+            "Access-Control-Allow-Private-Network: true\r\n" +
             "Cache-Control: no-store\r\n" +
             "Connection: close\r\n\r\n"
         out.write(headers.toByteArray(StandardCharsets.UTF_8))
@@ -284,21 +287,27 @@ class LocalSetupServer(private val onPayload: (LocalSetupPayload) -> Unit) {
         "<!doctype html><html><body style='background:#09090b;color:#fca5a5;font-family:system-ui;padding:40px;text-align:center'><h2>Citadel TV</h2><p>Invalid or expired QR link. Refresh the QR on your TV and scan again.</p></body></html>"
 
     private fun setupHtml(token: String): String =
-        """<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Send Setup to Citadel TV</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif;padding:20px}.card{max-width:460px;margin:0 auto;background:#121216;border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:22px}h1{margin:0 0 6px;font-size:20px}p{margin:0 0 16px;font-size:13px;color:#a1a1aa;line-height:1.45}label{display:block;font-size:11px;font-weight:700;text-transform:uppercase;color:#d4d4d8;margin:14px 0 6px}textarea,input{width:100%;border-radius:14px;border:1px solid rgba(255,255,255,.16);background:#09090b;color:#fff;padding:12px;font-size:14px}textarea{font-family:monospace;font-size:12px;min-height:92px}button{width:100%;margin-top:16px;border:0;border-radius:14px;background:#34d399;color:#052e16;font-size:15px;font-weight:800;padding:13px}.msg{margin-top:14px;padding:12px;border-radius:12px;font-size:13px;display:none}.ok{background:rgba(52,211,153,.14);border:1px solid rgba(52,211,153,.4);color:#a7f3d0}.err{background:rgba(244,63,94,.14);border:1px solid rgba(244,63,94,.4);color:#fecdd3}</style>
-</head><body><div class='card'><h1>Send Setup to Your TV</h1>
-<p>Paste your <b>Setup Code</b> from Citadel TV (<i>Profiles &rarr; Add New Device &rarr; Copy Setup Code</i>) to connect Worker URL, Cloud Sync, sign-in &amp; API keys in one tap.</p>
-<form id='f'><label>Setup Code (Recommended)</label><textarea id='code' placeholder='citadel-pair:eyJ2IjoxLC...'></textarea>
+        """<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Connect Citadel TV</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif;padding:20px}.card{max-width:460px;margin:0 auto;background:#121216;border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:22px}h1{margin:0 0 6px;font-size:20px}p{margin:0 0 14px;font-size:13px;color:#a1a1aa;line-height:1.45}label{display:block;font-size:11px;font-weight:700;text-transform:uppercase;color:#d4d4d8;margin:14px 0 6px}textarea,input{width:100%;border-radius:14px;border:1px solid rgba(255,255,255,.16);background:#09090b;color:#fff;padding:12px;font-size:14px}textarea{font-family:monospace;font-size:12px;min-height:92px}button,.appbtn{display:block;width:100%;text-align:center;text-decoration:none;margin-top:14px;border:0;border-radius:14px;background:#34d399;color:#052e16;font-size:15px;font-weight:800;padding:13px;cursor:pointer}.sec{background:#27272a;color:#fff}.msg{margin-top:14px;padding:12px;border-radius:12px;font-size:13px;display:none}.ok{background:rgba(52,211,153,.14);border:1px solid rgba(52,211,153,.4);color:#a7f3d0}.err{background:rgba(244,63,94,.14);border:1px solid rgba(244,63,94,.4);color:#fecdd3}.sep{text-align:center;color:#71717a;font-size:11px;text-transform:uppercase;margin:16px 0 6px}</style>
+</head><body><div class='card'><h1>Connect Your TV</h1>
+<p id='lead'>Open this link in the Citadel TV app on your phone for one-tap setup, or paste a Setup Code from the Citadel TV app on your phone or PC (<i>Profiles &rarr; Add New Device &rarr; Copy Setup Code</i>).</p>
+<a id='openApp' class='appbtn' href='#'>Open in Citadel App (1-Tap)</a>
+<div id='msg' class='msg'></div>
+<form id='f'><div class='sep'>or manual fallback</div><label>Setup Code (from Phone/PC app)</label><textarea id='code' placeholder='citadel-pair:eyJ2IjoxLC...'></textarea>
 <label>Or Worker URL Only</label><input id='worker' type='url' placeholder='https://your-worker.workers.dev'>
 <label>Web App URL (Optional)</label><input id='appUrl' type='url' placeholder='https://your-app.pages.dev'>
-<button id='btn' type='submit'>Send to TV</button></form><div id='msg' class='msg'></div></div>
-<script>const f=document.getElementById('f'),m=document.getElementById('msg'),b=document.getElementById('btn');
+<button id='btn' class='sec' type='submit'>Send to TV</button></form></div>
+<script>const f=document.getElementById('f'),m=document.getElementById('msg'),b=document.getElementById('btn'),openApp=document.getElementById('openApp');
 function show(t,ok){m.textContent=t;m.className='msg '+(ok?'ok':'err');m.style.display='block';}
-f.addEventListener('submit',async(e)=>{e.preventDefault();const pairCode=code.value.trim(),workerUrl=worker.value.trim(),appUrl=document.getElementById('appUrl').value.trim();
+function decodeB64Url(s){const p=s.replace(/-/g,'+').replace(/_/g,'/');const pad=p.length%4?'='.repeat(4-p.length%4):'';return decodeURIComponent(Array.from(atob(p+pad),c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0')).join(''));}
+async function sendPayload(obj){const r=await fetch('/apply?t=$token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Rejected');return j;}
+(function init(){const h=window.location.hash||'';const km=h.match(/(?:^|[#&])k=([^&]+)/i);const deepParams=new URLSearchParams({tv:window.location.host,t:'$token'});if(km&&km[1])deepParams.set('k',decodeURIComponent(km[1]));openApp.href='citadel-tv://pair?'+deepParams.toString();
+const am=h.match(/(?:^|[#&])apply=([^&]+)/i);if(am&&am[1]){openApp.style.display='none';f.style.display='none';document.getElementById('lead').textContent='Finishing setup on your TV...';show('Sending encrypted setup to your TV...',true);
+try{const payload=JSON.parse(decodeB64Url(am[1]));sendPayload(payload).then(()=>{document.getElementById('lead').textContent='Connected! You can close this tab.';show('Connected! Look at your TV screen now.',true);history.replaceState(null,'',window.location.pathname+window.location.search);}).catch((err)=>{show(err.message||'Could not reach TV on Wi-Fi.',false);f.style.display='block';openApp.style.display='block';});}catch(err){show('Invalid setup handoff payload.',false);f.style.display='block';openApp.style.display='block';}}})();
+f.addEventListener('submit',async(e)=>{e.preventDefault();const pairCode=document.getElementById('code').value.trim(),workerUrl=document.getElementById('worker').value.trim(),appUrl=document.getElementById('appUrl').value.trim();
 if(!pairCode&&!workerUrl){show('Paste a Setup Code or enter your Worker URL first.',false);return;}
 b.disabled=true;b.textContent='Sending...';
-try{const r=await fetch('/apply?t=$token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairCode:pairCode||null,workerUrl:workerUrl||null,appUrl:appUrl||null})});
-const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Rejected');
+try{await sendPayload({pairCode:pairCode||null,workerUrl:workerUrl||null,appUrl:appUrl||null});
 show('Sent to your TV! Look at your TV screen now.',true);b.textContent='Sent!';
 }catch(err){show(err.message||'Could not reach TV.',false);b.disabled=false;b.textContent='Send to TV';}});</script></body></html>"""
 }

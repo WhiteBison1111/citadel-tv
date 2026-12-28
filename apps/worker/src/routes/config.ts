@@ -377,3 +377,103 @@ configRoutes.post('/tv-login/poll', async (c) => {
     encryptedBlob: entry.encryptedBlob,
   });
 });
+
+// Optional passwordless 1-tap TV session minting (requires SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY).
+// Verifies the caller's existing Supabase access token, generates an admin magic-link token for
+// that verified user's email, and exchanges it immediately so the TV receives an independent
+// session without asking the user to re-type their password.
+configRoutes.post('/tv-login/mint-session', async (c) => {
+  const supabaseUrl = (c.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceRoleKey = (c.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supabaseUrl || !serviceRoleKey) {
+    return c.json({ supported: false });
+  }
+
+  const authHeader = c.req.header('Authorization') || '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  if (!bearerToken) {
+    return c.json({ error: 'Authorization Bearer token required' }, 401);
+  }
+
+  try {
+    const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!userRes.ok) {
+      return c.json({ error: 'Invalid or expired phone session' }, 401);
+    }
+    const userData = (await userRes.json()) as { email?: string };
+    const email = typeof userData?.email === 'string' ? userData.email.trim() : '';
+    if (!email) {
+      return c.json({ error: 'Verified account email not found' }, 400);
+    }
+
+    const linkRes = await fetch(`${supabaseUrl}/auth/v1/admin/generate_link`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        type: 'magiclink',
+        email,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!linkRes.ok) {
+      return c.json({ error: 'Failed to generate dedicated TV login link' }, 502);
+    }
+    const linkData = (await linkRes.json()) as {
+      hashed_token?: string;
+      properties?: { hashed_token?: string };
+    };
+    const hashedToken = (linkData.properties?.hashed_token || linkData.hashed_token || '').trim();
+    if (!hashedToken) {
+      return c.json({ error: 'Supabase did not return a magic-link token' }, 502);
+    }
+
+    const verifyRes = await fetch(`${supabaseUrl}/auth/v1/verify`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceRoleKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        type: 'magiclink',
+        token_hash: hashedToken,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!verifyRes.ok) {
+      return c.json({ error: 'Failed to exchange dedicated TV session' }, 502);
+    }
+    const sessionData = (await verifyRes.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      user?: { email?: string };
+    };
+    if (!sessionData.access_token || !sessionData.refresh_token) {
+      return c.json({ error: 'Incomplete session returned from Supabase' }, 502);
+    }
+
+    return c.json({
+      supported: true,
+      accessToken: sessionData.access_token,
+      refreshToken: sessionData.refresh_token,
+      email: sessionData.user?.email || email,
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Failed to mint dedicated TV session' },
+      502,
+    );
+  }
+});

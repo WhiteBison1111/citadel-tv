@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../index.js';
 import {
   buildTasteFingerprint,
+  isKidsSafeSearchTmdbCandidate,
   isKidsSafeTmdbCandidate,
+  isKidsSafeVerifiedMetadata,
   parseAiThemeRailsJson,
 } from '../routes/recommendations.js';
 import type { WorkerEnv } from '../env.js';
@@ -459,32 +461,97 @@ describe('POST /api/recommendations/for-you & GET /api/recommendations/search-se
     expect(data.shelves.some((s) => s.kind === 'top_picks')).toBe(true);
   });
 
+  it('filters out adult and non-core titles strictly in Kids search', () => {
+    expect(isKidsSafeSearchTmdbCandidate({ adult: true, genre_ids: [16, 10751], title: 'Bad' }, false)).toBe(false);
+    expect(isKidsSafeSearchTmdbCandidate({ adult: false, genre_ids: [878, 12], title: 'Dune' }, true)).toBe(false);
+    expect(isKidsSafeSearchTmdbCandidate({ adult: false, genre_ids: [35], title: "National Lampoon's Christmas Vacation" }, true)).toBe(false);
+    expect(isKidsSafeSearchTmdbCandidate({ adult: false, genre_ids: [16, 10751], title: 'Toy Story' }, true)).toBe(true);
+    expect(isKidsSafeSearchTmdbCandidate({ adult: false, genre_ids: [16, 35], title: 'Sausage Party' }, true)).toBe(false);
+
+    // Verified metadata rules
+    expect(isKidsSafeVerifiedMetadata({ title: 'A PAW Patrol Christmas', genres: ['Animation', 'Family'] })).toBe(true);
+    expect(isKidsSafeVerifiedMetadata({ title: 'How the Grinch Stole Christmas', genres: ['Comedy', 'Family', 'Fantasy'], certification: 'PG' })).toBe(true);
+    expect(isKidsSafeVerifiedMetadata({ title: "National Lampoon's Christmas Vacation", genres: ['Comedy'] })).toBe(false);
+    expect(isKidsSafeVerifiedMetadata({ title: 'Home for Christmas', genres: ['Comedy', 'Drama', 'Romance'] })).toBe(false);
+    expect(isKidsSafeVerifiedMetadata({ title: 'Deadpool', genres: ['Action', 'Comedy', 'Sci-Fi'], certification: 'R' })).toBe(false);
+    expect(isKidsSafeVerifiedMetadata({ title: 'Sausage Party', genres: ['Animation', 'Comedy'], certification: 'R' })).toBe(false);
+    expect(isKidsSafeVerifiedMetadata({ title: 'Hazbin Hotel', genres: ['Animation', 'Comedy'], certification: 'TV-MA' })).toBe(false);
+  });
+
   it('returns filtered TasteSeedTitle results from /search-seeds', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
-      if (url.includes('v3-cinemeta.strem.io')) {
-        return jsonRes({ metas: [] });
+      if (url.includes('v3-cinemeta.strem.io/meta/movie/tt37671699.json')) {
+        return jsonRes({ meta: { name: 'A PAW Patrol Christmas', genres: ['Animation', 'Family'] } });
+      }
+      if (url.includes('v3-cinemeta.strem.io/meta/movie/tt0097958.json')) {
+        return jsonRes({ meta: { name: "National Lampoon's Christmas Vacation", genres: ['Comedy'] } });
+      }
+      if (url.includes('v3-cinemeta.strem.io/meta/series/tt10069398.json')) {
+        return jsonRes({ meta: { name: 'Home for Christmas', genres: ['Comedy', 'Drama', 'Romance'] } });
+      }
+      if (url.includes('v3-cinemeta.strem.io/catalog/movie/')) {
+        return jsonRes({
+          metas: [
+            { id: 'tt37671699', name: 'A PAW Patrol Christmas', type: 'movie', poster: 'https://img/paw.jpg', releaseInfo: '2025' },
+            { id: 'tt0097958', name: "National Lampoon's Christmas Vacation", type: 'movie', poster: 'https://img/lampoon.jpg', releaseInfo: '1989' },
+          ],
+        });
+      }
+      if (url.includes('v3-cinemeta.strem.io/catalog/series/')) {
+        return jsonRes({
+          metas: [
+            { id: 'tt10069398', name: 'Home for Christmas', type: 'series', poster: 'https://img/home.jpg', releaseInfo: '2019' },
+          ],
+        });
       }
       if (url.includes('/search/multi')) {
         return jsonRes({
           results: [
-            makeCandidate(10, 'Dune', 'movie', [878, 12]),
+            makeCandidate(10, 'Toy Story Christmas', 'movie', [16, 10751]),
             makeCandidate(11, 'Saw Horror', 'movie', [27]),
-            { id: 12, media_type: 'person', name: 'Random Actor' },
+            makeCandidate(12, 'Dune', 'movie', [878, 12]),
+            makeCandidate(13, 'Sausage Party', 'movie', [16, 35]),
+            makeCandidate(14, 'Hazbin Hotel', 'tv', [16, 35]),
+            { id: 15, media_type: 'person', name: 'Random Actor' },
           ],
         });
+      }
+      if (url.includes('/movie/10/release_dates')) {
+        return jsonRes({ results: [{ iso_3166_1: 'US', release_dates: [{ certification: 'G' }] }] });
+      }
+      if (url.includes('/movie/13/release_dates')) {
+        return jsonRes({ results: [{ iso_3166_1: 'US', release_dates: [{ certification: 'R' }] }] });
+      }
+      if (url.includes('/tv/14/content_ratings')) {
+        return jsonRes({ results: [{ iso_3166_1: 'US', rating: 'TV-MA' }] });
       }
       return jsonRes({ results: [] });
     });
 
     const env: WorkerEnv = { TMDB_API_KEY: 'test-key' };
-    const res = await app.request('/api/recommendations/search-seeds?q=Dune&kids=1', {}, env);
+    const res = await app.request('/api/recommendations/search-seeds?q=Christmas&kids=1', {}, env);
     expect(res.status).toBe(200);
-    const data = (await res.json()) as { configured: boolean; items: Array<{ id: string; title: string }> };
+    const data = (await res.json()) as {
+      configured: boolean;
+      items: Array<{ id: string; title: string; genres?: string[]; certification?: string }>;
+    };
     expect(data.configured).toBe(true);
-    expect(data.items).toHaveLength(1);
-    expect(data.items[0].id).toBe('tmdb:10');
-    expect(data.items[0].title).toBe('Dune');
+    const titles = data.items.map((i) => i.title);
+    expect(titles).toContain('A PAW Patrol Christmas');
+    expect(titles).toContain('Toy Story Christmas');
+    expect(titles).not.toContain('Saw Horror');
+    expect(titles).not.toContain('Dune');
+    expect(titles).not.toContain("National Lampoon's Christmas Vacation");
+    expect(titles).not.toContain('Home for Christmas');
+    expect(titles).not.toContain('Sausage Party');
+    expect(titles).not.toContain('Hazbin Hotel');
+
+    const paw = data.items.find((i) => i.id === 'tt37671699');
+    expect(paw?.genres).toEqual(['Animation', 'Family']);
+    const toy = data.items.find((i) => i.id === 'tmdb:10');
+    expect(toy?.certification).toBe('G');
+    expect(toy?.genres).toEqual(['Animation', 'Family']);
   });
 
   it('ranks prefix autocomplete matches like Rea -> Reacher first using Cinemeta + TMDB', async () => {

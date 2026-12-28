@@ -322,6 +322,7 @@ public class LocalSetupServerPlugin extends Plugin {
             + "Access-Control-Allow-Origin: *\r\n"
             + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
             + "Access-Control-Allow-Headers: Content-Type\r\n"
+            + "Access-Control-Allow-Private-Network: true\r\n"
             + "Connection: close\r\n\r\n";
         out.write(resp.getBytes(StandardCharsets.UTF_8));
         out.flush();
@@ -335,6 +336,7 @@ public class LocalSetupServerPlugin extends Plugin {
             + "Content-Length: " + bodyBytes.length + "\r\n"
             + "Cache-Control: no-store\r\n"
             + "Access-Control-Allow-Origin: *\r\n"
+            + "Access-Control-Allow-Private-Network: true\r\n"
             + "Connection: close\r\n\r\n";
         out.write(headers.getBytes(StandardCharsets.UTF_8));
         out.write(bodyBytes);
@@ -432,7 +434,7 @@ public class LocalSetupServerPlugin extends Plugin {
             + ".hint{margin-top:12px;font-size:11px;color:#71717a;text-align:center}"
             + "</style></head><body><div class='wrap'><div class='card'>"
             + "<h1>Send Setup to Your TV</h1>"
-            + "<p>Paste your <b>Setup Code</b> from Citadel TV (<i>Profiles &rarr; Add New Device &rarr; Copy Setup Code</i>) to connect Worker URL, Cloud Sync, sign-in &amp; API keys in one tap.</p>"
+            + "<p>Paste your <b>Setup Code</b> from the Citadel TV app on your phone or PC (<i>Profiles &rarr; Add New Device &rarr; Copy Setup Code</i>) to connect Worker URL, Cloud Sync, sign-in &amp; API keys in one tap.</p>"
             + "<form id='f'>"
             + "<label>Setup Code (Recommended)</label>"
             + "<textarea id='code' placeholder='citadel-pair:eyJ2IjoxLC...'></textarea>"

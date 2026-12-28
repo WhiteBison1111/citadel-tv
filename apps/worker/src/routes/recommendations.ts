@@ -1,11 +1,14 @@
 import { Hono } from 'hono';
-import type {
-  PersonalizedShelf,
-  RecommendationSeedInput,
-  RecommendationsRequest,
-  RecommendationsResponse,
-  StremioMetaPreview,
-  TasteSeedTitle,
+import {
+  KIDS_ALLOWED_RATINGS,
+  KIDS_BLOCKED_GENRES_RE,
+  KIDS_BLOCKED_KEYWORDS_RE,
+  type PersonalizedShelf,
+  type RecommendationSeedInput,
+  type RecommendationsRequest,
+  type RecommendationsResponse,
+  type StremioMetaPreview,
+  type TasteSeedTitle,
 } from '@normandy/shared';
 import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
 import { isSafeExternalUrl } from './proxy.js';
@@ -17,6 +20,45 @@ const TMDB_IMG = 'https://image.tmdb.org/t/p';
 
 const KIDS_BLOCKED_GENRES = new Set([27, 53, 80, 10752, 10768]); // Horror, Thriller, Crime, War, War & Politics
 const KIDS_ALLOWED_GENRES = new Set([10751, 16, 10762, 12, 35, 14]); // Family, Animation, Kids, Adventure, Comedy, Fantasy
+const KIDS_CORE_GENRES = new Set([10751, 10762, 16]); // Family, Kids, Animation
+const KIDS_MATURE_COMPANION_GENRES = new Set([18, 10749, 9648, 28, 10759]); // Drama, Romance, Mystery, Action, Action & Adventure
+const KIDS_CORE_GENRE_NAME_RE = /\b(family|kids?|children|animation)\b/i;
+const KIDS_MATURE_COMPANION_NAME_RE = /\b(drama|romance|mystery|action)\b/i;
+const KIDS_FAMILY_NAME_RE = /\b(family|kids?|children)\b/i;
+
+export const TMDB_GENRE_ID_TO_NAME: Record<number, string> = {
+  16: 'Animation',
+  10751: 'Family',
+  10762: 'Kids',
+  35: 'Comedy',
+  12: 'Adventure',
+  14: 'Fantasy',
+  28: 'Action',
+  878: 'Sci-Fi',
+  18: 'Drama',
+  27: 'Horror',
+  53: 'Thriller',
+  80: 'Crime',
+  10749: 'Romance',
+  9648: 'Mystery',
+  10752: 'War',
+  10768: 'War & Politics',
+  99: 'Documentary',
+  10402: 'Music',
+  36: 'History',
+  37: 'Western',
+  10759: 'Action & Adventure',
+  10765: 'Sci-Fi & Fantasy',
+  10770: 'TV Movie',
+};
+
+function mapTmdbGenreIds(genreIds?: number[]): string[] | undefined {
+  if (!Array.isArray(genreIds) || genreIds.length === 0) return undefined;
+  const names = genreIds
+    .map((id) => TMDB_GENRE_ID_TO_NAME[id])
+    .filter((name): name is string => Boolean(name));
+  return names.length > 0 ? [...new Set(names)] : undefined;
+}
 
 const MOVIE_TO_TV_GENRE: Record<number, number> = {
   28: 10759, // Action -> Action & Adventure
@@ -115,6 +157,144 @@ export function isKidsSafeTmdbCandidate(
   if (genreIds.some((g) => KIDS_BLOCKED_GENRES.has(g))) return false;
   if (genreIds.length > 0 && !genreIds.some((g) => KIDS_ALLOWED_GENRES.has(g))) return false;
   return true;
+}
+
+export function isKidsSafeSearchTmdbCandidate(
+  candidate: Pick<TmdbCandidateRow, 'adult' | 'genre_ids' | 'title' | 'name'>,
+  kids: boolean,
+): boolean {
+  if (candidate.adult === true) return false;
+  if (!kids) return true;
+  const title = String(candidate.title || candidate.name || '').trim();
+  if (title && KIDS_BLOCKED_KEYWORDS_RE.test(title)) return false;
+  const genreIds = Array.isArray(candidate.genre_ids) ? candidate.genre_ids : [];
+  if (genreIds.some((g) => KIDS_BLOCKED_GENRES.has(g))) return false;
+  if (!genreIds.some((g) => KIDS_CORE_GENRES.has(g))) return false;
+  return true;
+}
+
+export function isKidsSafeVerifiedMetadata(meta: {
+  title?: string;
+  genres?: string[];
+  certification?: string;
+}): boolean {
+  const title = (meta.title ?? '').trim();
+  if (title && KIDS_BLOCKED_KEYWORDS_RE.test(title)) return false;
+  const cert = (meta.certification ?? '').trim().toUpperCase();
+  if (cert && !KIDS_ALLOWED_RATINGS.has(cert)) return false;
+  const genres = (meta.genres ?? []).filter(Boolean);
+  if (genres.some((g) => KIDS_BLOCKED_GENRES_RE.test(g))) return false;
+  const hasAllowedCert = Boolean(cert && KIDS_ALLOWED_RATINGS.has(cert));
+  const hasFamilyOrKids = genres.some((g) => KIDS_FAMILY_NAME_RE.test(g));
+  const hasCoreKidsGenre = genres.some((g) => KIDS_CORE_GENRE_NAME_RE.test(g));
+  const hasMatureCompanion = genres.some((g) => KIDS_MATURE_COMPANION_NAME_RE.test(g));
+  if (hasAllowedCert) {
+    return hasCoreKidsGenre || hasFamilyOrKids || genres.length === 0;
+  }
+  if (hasFamilyOrKids) return true;
+  if (hasCoreKidsGenre && !hasMatureCompanion) return true;
+  return false;
+}
+
+async function fetchTmdbUsCertification(
+  env: WorkerEnv,
+  kind: 'movie' | 'tv',
+  tmdbId: number,
+  overrideKey?: string,
+): Promise<string | undefined> {
+  if (!Number.isFinite(tmdbId) || tmdbId <= 0) return undefined;
+  const cacheKey = `rec:cert:v1:${kind}:${tmdbId}`;
+  const cached = await getCachedJson<{ cert?: string }>(env, cacheKey);
+  if (cached && 'cert' in cached) return cached.cert || undefined;
+
+  let cert = '';
+  if (kind === 'movie') {
+    const data = await tmdbFetch<{
+      results?: Array<{
+        iso_3166_1?: string;
+        release_dates?: Array<{ certification?: string }>;
+      }>;
+    }>(env, `/movie/${tmdbId}/release_dates`, overrideKey, 3000);
+    const us = (data?.results ?? []).find((r) => r.iso_3166_1 === 'US');
+    cert =
+      (us?.release_dates ?? [])
+        .map((d) => (d.certification ?? '').trim().toUpperCase())
+        .find((c) => c.length > 0) ?? '';
+  } else {
+    const data = await tmdbFetch<{
+      results?: Array<{ iso_3166_1?: string; rating?: string }>;
+    }>(env, `/tv/${tmdbId}/content_ratings`, overrideKey, 3000);
+    const us = (data?.results ?? []).find((r) => r.iso_3166_1 === 'US');
+    cert = (us?.rating ?? '').trim().toUpperCase();
+  }
+
+  await setCachedJson(env, cacheKey, { cert }, 7 * 86400);
+  return cert || undefined;
+}
+
+async function fetchCinemetaMetaForKids(
+  env: WorkerEnv,
+  mediaType: 'movie' | 'series',
+  imdbId: string,
+): Promise<{ genres?: string[]; name?: string; certification?: string } | null> {
+  if (!/^tt\d+$/i.test(imdbId)) return null;
+  const cacheKey = `rec:cm-meta:v1:${mediaType}:${imdbId}`;
+  const cached = await getCachedJson<{ genres?: string[]; name?: string; certification?: string }>(
+    env,
+    cacheKey,
+  );
+  if (cached) return cached;
+
+  try {
+    const res = await fetch(
+      `https://v3-cinemeta.strem.io/meta/${mediaType}/${encodeURIComponent(imdbId)}.json`,
+      { signal: AbortSignal.timeout(2200) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      meta?: {
+        name?: string;
+        genres?: string[];
+        certification?: string;
+      };
+    };
+    const genres = Array.isArray(data.meta?.genres)
+      ? data.meta!.genres.filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+      : undefined;
+    const payload = {
+      name: data.meta?.name?.trim() || undefined,
+      genres,
+      certification: data.meta?.certification?.trim().toUpperCase() || undefined,
+    };
+    await setCachedJson(env, cacheKey, payload, 7 * 86400);
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+async function lookupTmdbIdByImdb(
+  env: WorkerEnv,
+  kind: 'movie' | 'tv',
+  imdbId: string,
+  overrideKey?: string,
+): Promise<number> {
+  if (!/^tt\d+$/i.test(imdbId)) return 0;
+  const cacheKey = `rec:id-map:v1:${kind}:${imdbId}`;
+  const cached = await getCachedJson<{ tmdbId: number }>(env, cacheKey);
+  if (cached && Number.isFinite(cached.tmdbId)) return cached.tmdbId;
+  const found = await tmdbFetch<{
+    movie_results?: Array<{ id: number }>;
+    tv_results?: Array<{ id: number }>;
+  }>(env, `/find/${encodeURIComponent(imdbId)}?external_source=imdb_id`, overrideKey, 3000);
+  const id =
+    kind === 'tv'
+      ? found?.tv_results?.[0]?.id ?? found?.movie_results?.[0]?.id ?? 0
+      : found?.movie_results?.[0]?.id ?? found?.tv_results?.[0]?.id ?? 0;
+  if (id > 0) {
+    await setCachedJson(env, cacheKey, { tmdbId: id }, 86400);
+  }
+  return id;
 }
 
 function hashString(input: string): string {
@@ -701,7 +881,7 @@ recommendationsRoutes.get('/search-seeds', async (c) => {
   const hasTmdb = Boolean(overrideKey || c.env.TMDB_API_KEY);
   const normQ = normalizeTitleText(q);
 
-  const cacheKey = `rec:seed-search:v2:${kids ? 'kids' : 'std'}:${normQ}`;
+  const cacheKey = `rec:seed-search:v3:${kids ? 'kids' : 'std'}:${normQ}`;
   const cached = await getCachedJson<TasteSeedTitle[]>(c.env, cacheKey);
   if (cached && cached.length > 0) {
     return c.json({ items: cached, configured: true, source: 'kv-cache' });
@@ -812,7 +992,7 @@ recommendationsRoutes.get('/search-seeds', async (c) => {
     for (const r of rows ?? []) {
       const mType = forcedType ?? (r.media_type === 'tv' ? 'tv' : r.media_type === 'movie' ? 'movie' : null);
       if (!mType || !r.poster_path) continue;
-      if (!isKidsSafeTmdbCandidate(r, kids)) continue;
+      if (!isKidsSafeSearchTmdbCandidate(r, kids)) continue;
       const title = r.title || r.name || r.original_title || r.original_name || '';
       if (!title) continue;
       const dateStr = r.release_date || r.first_air_date || '';
@@ -824,6 +1004,7 @@ recommendationsRoutes.get('/search-seeds', async (c) => {
           title,
           poster: tmdbImage(r.poster_path, 'w342'),
           releaseInfo: dateStr ? dateStr.slice(0, 4) : undefined,
+          genres: mapTmdbGenreIds(r.genre_ids),
         },
         score: scoreCandidate(title, {
           pop: (r as { popularity?: number }).popularity ?? 0,
@@ -843,10 +1024,8 @@ recommendationsRoutes.get('/search-seeds', async (c) => {
       if (!m.id || !m.name || !m.poster) return;
       if (kids) {
         if (
-          m.genres?.some((g) => /\b(horror|thriller|crime|war|adult|erotic|slasher|gore)\b/i.test(g)) ||
-          /\b(18\+|nsfw|deadpool|saw|scream|terrifier|euphoria|the boys|squid game|game of thrones|breaking bad|dexter|dahmer|south park|family guy|rick and morty|invincible|attack on titan|bojack|big mouth)\b/i.test(
-            m.name,
-          )
+          m.genres?.some((g) => KIDS_BLOCKED_GENRES_RE.test(g)) ||
+          KIDS_BLOCKED_KEYWORDS_RE.test(m.name)
         ) {
           return;
         }
@@ -870,10 +1049,64 @@ recommendationsRoutes.get('/search-seeds', async (c) => {
   addCinemetaRows(cmSeries, 'series');
   addCinemetaRows(cmMovies, 'movie');
 
-  const items = [...byKey.values()]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 24)
-    .map((entry) => entry.item);
+  const ranked = [...byKey.values()].sort((a, b) => b.score - a.score);
+  let items: TasteSeedTitle[];
+
+  if (kids) {
+    const pool = ranked.slice(0, 24);
+    const verified = await Promise.all(
+      pool.map(async (entry): Promise<TasteSeedTitle | null> => {
+        const item = { ...entry.item };
+        const kind: 'movie' | 'tv' = item.mediaType === 'series' ? 'tv' : 'movie';
+
+        if (item.id.startsWith('tmdb:')) {
+          const tmdbId = Number(item.id.slice(5));
+          const cert = hasTmdb
+            ? await fetchTmdbUsCertification(c.env, kind, tmdbId, overrideKey)
+            : undefined;
+          if (cert) item.certification = cert;
+          if (!isKidsSafeVerifiedMetadata({ title: item.title, genres: item.genres, certification: cert })) {
+            return null;
+          }
+          return item;
+        }
+
+        if (/^tt\d+$/i.test(item.id)) {
+          const cmMeta = await fetchCinemetaMetaForKids(c.env, item.mediaType, item.id);
+          const genres = cmMeta?.genres?.length ? cmMeta.genres : item.genres;
+          let cert = cmMeta?.certification;
+          if (genres?.length) item.genres = genres;
+
+          const hasFamilyOrKids = Boolean(genres?.some((g) => KIDS_FAMILY_NAME_RE.test(g)));
+          const hasAnimationOnly =
+            Boolean(genres?.some((g) => /\banimation\b/i.test(g))) && !hasFamilyOrKids;
+
+          if (hasTmdb && !cert && (hasAnimationOnly || !genres?.length)) {
+            const tmdbId = await lookupTmdbIdByImdb(c.env, kind, item.id, overrideKey);
+            if (tmdbId > 0) {
+              cert = await fetchTmdbUsCertification(c.env, kind, tmdbId, overrideKey);
+            }
+          }
+          if (cert) item.certification = cert;
+          if (!isKidsSafeVerifiedMetadata({ title: item.title, genres, certification: cert })) {
+            return null;
+          }
+          return item;
+        }
+
+        return isKidsSafeVerifiedMetadata({
+          title: item.title,
+          genres: item.genres,
+          certification: item.certification,
+        })
+          ? item
+          : null;
+      }),
+    );
+    items = verified.filter((x): x is TasteSeedTitle => Boolean(x)).slice(0, 24);
+  } else {
+    items = ranked.slice(0, 24).map((entry) => entry.item);
+  }
 
   if (items.length > 0) {
     await setCachedJson(c.env, cacheKey, items, 1800);

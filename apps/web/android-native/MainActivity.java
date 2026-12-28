@@ -2,9 +2,11 @@ package com.normandytv.app;
 
 import android.app.UiModeManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Window;
@@ -16,9 +18,11 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private long lastBackPressMs = 0L;
+    private String pendingDeepLink = null;
 
     private boolean isTelevision() {
         try {
@@ -73,6 +77,8 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        handleDeepLinkIntent(getIntent());
+
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -93,6 +99,48 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLinkIntent(intent);
+    }
+
+    private void handleDeepLinkIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        String url = data.toString();
+        if (url == null || !url.startsWith("citadel-tv://")) return;
+        pendingDeepLink = url;
+        dispatchPendingDeepLink(0);
+    }
+
+    private void dispatchPendingDeepLink(final int attempt) {
+        final String url = pendingDeepLink;
+        if (url == null) return;
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView == null) {
+            if (attempt < 15) {
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(() -> dispatchPendingDeepLink(attempt + 1), 300L);
+            }
+            return;
+        }
+        String quoted = JSONObject.quote(url);
+        webView.evaluateJavascript(
+            "(function(){try{if(typeof window.__CITADEL_OPEN_DEEP_LINK__==='function'){window.__CITADEL_OPEN_DEEP_LINK__(" + quoted + ");return true;}return false;}catch(e){return false;}})()",
+            result -> {
+                if ("true".equals(result)) {
+                    pendingDeepLink = null;
+                } else if (attempt < 15) {
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(() -> dispatchPendingDeepLink(attempt + 1), 350L);
+                }
+            }
+        );
     }
 
     private void handleExitConfirmation() {

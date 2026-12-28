@@ -141,6 +141,7 @@ data class AppUiState(
     val activePlayback: PlaybackRequest? = null,
     val streamConnecting: StreamConnectingState? = null,
     val showQrDialog: Boolean = false,
+    val hasAutoOpenedSetupQr: Boolean = false,
     val statusBanner: String? = null,
     val cwMenuEntry: WatchHistoryEntry? = null,
     val syncStatus: String = "idle",
@@ -328,6 +329,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(showQrDialog = show) }
     }
 
+    fun maybeAutoOpenSetupQr() {
+        val s = _state.value
+        if (!s.workerConfigured && !s.hasAutoOpenedSetupQr && !s.showQrDialog) {
+            _state.update { it.copy(showQrDialog = true, hasAutoOpenedSetupQr = true) }
+        }
+    }
+
     fun clearBanner() {
         _state.update { it.copy(statusBanner = null) }
     }
@@ -451,8 +459,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshHome(force = true)
     }
 
-    fun applyLocalSetupPayload(payload: LocalSetupPayload, onResult: (Boolean, String) -> Unit) {
+    fun applyLocalSetupPayload(
+        payload: LocalSetupPayload,
+        ephemeralKey: String? = null,
+        onResult: (Boolean, String) -> Unit,
+    ) {
         viewModelScope.launch {
+            val encBlob = payload.encryptedBlob
+            if (encBlob != null && !ephemeralKey.isNullOrBlank()) {
+                val decrypted = runCatching {
+                    QrAuthCrypto.decryptQrAuthPayload(encBlob, ephemeralKey)
+                }.getOrNull()
+                if (decrypted != null) {
+                    applyQrHandoff(decrypted)
+                    onResult(true, "Connected & synced!")
+                    return@launch
+                }
+            }
+
             val rawPair = payload.pairCode?.trim().orEmpty()
             if (rawPair.isNotEmpty()) {
                 val decoded = QrAuthCrypto.decodeDevicePairingCode(rawPair)
@@ -1163,8 +1187,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
+            val kids = _state.value.isKids
             _state.update { it.copy(searchLoading = true) }
-            val res = runCatching { workerApi.searchTitles(query.trim(), _state.value.isKids) }.getOrDefault(emptyList())
+            val raw = runCatching { workerApi.searchTitles(query.trim(), kids) }.getOrDefault(emptyList())
+            val res = if (kids) {
+                raw.filter { item ->
+                    if (!isKidsSafeItem(item)) return@filter false
+                    val cert = item.certification?.trim()?.uppercase().orEmpty()
+                    val hasAllowedCert = cert.isNotEmpty() && cert in kidsAllowedRatings
+                    val hasCoreKidsGenre = item.genres.any {
+                        Regex("\\b(family|kids?|children|animation)\\b", RegexOption.IGNORE_CASE).containsMatchIn(it)
+                    }
+                    when {
+                        hasAllowedCert -> true
+                        item.genres.isNotEmpty() -> hasCoreKidsGenre
+                        else -> false
+                    }
+                }
+            } else {
+                raw
+            }
             _state.update { it.copy(searchResults = res, searchLoading = false) }
         }
     }

@@ -11,6 +11,8 @@ export interface WorkerEnv {
   PUBLIC_FALLBACK_M3U_URLS?: string;
   GITHUB_UPDATE_REPO?: string;
   APP_WEB_URL?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
 export async function getCachedJson<T>(env: WorkerEnv, key: string): Promise<T | null> {

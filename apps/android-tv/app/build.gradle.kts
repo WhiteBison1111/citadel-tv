@@ -7,6 +7,8 @@ plugins {
 
 val propVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 142
 val propVersionName = (project.findProperty("versionName") as String?) ?: "2.1.42"
+val propDefaultAppUrl = (project.findProperty("defaultAppUrl") as String?)?.trim().orEmpty()
+val propDefaultWorkerUrl = (project.findProperty("defaultWorkerUrl") as String?)?.trim().orEmpty()
 val releaseKeystoreFile = file("citadel-release.p12")
 
 android {
@@ -19,6 +21,16 @@ android {
         targetSdk = 35
         versionCode = propVersionCode
         versionName = propVersionName
+        buildConfigField(
+            "String",
+            "DEFAULT_APP_URL",
+            "\"${propDefaultAppUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
+        buildConfigField(
+            "String",
+            "DEFAULT_WORKER_URL",
+            "\"${propDefaultWorkerUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
     }
 
     signingConfigs {

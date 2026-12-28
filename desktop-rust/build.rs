@@ -69,9 +69,12 @@ END\n",
 }
 
 fn main() {
-    let icon_rel = PathBuf::from("../desktop-shell/citadel.ico");
+    let icon_rel = PathBuf::from("citadel.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        if !icon_rel.exists() {
+            panic!("Missing required Windows desktop icon at {}", icon_rel.display());
+        }
         let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
         if let Ok(out_dir) = env::var("OUT_DIR") {
             let out_path = PathBuf::from(&out_dir);
@@ -79,11 +82,11 @@ fn main() {
 
             if !linked_gnu {
                 let mut res = winres::WindowsResource::new();
-                res.set_icon("../desktop-shell/citadel.ico");
+                res.set_icon("citadel.ico");
                 res.set("ProductName", "Citadel TV");
                 res.set("FileDescription", "Citadel TV (Embedded MPV)");
                 if let Err(e) = res.compile() {
-                    println!("cargo:warning=winres compile warning: {e}");
+                    panic!("Failed to compile Windows icon resource: {e}");
                 }
             }
 
@@ -102,6 +105,6 @@ fn main() {
             }
         }
     }
-    println!("cargo:rerun-if-changed=../desktop-shell/citadel.ico");
+    println!("cargo:rerun-if-changed=citadel.ico");
     println!("cargo:rerun-if-changed=../apps/web/public/icons/icon-192.png");
 }

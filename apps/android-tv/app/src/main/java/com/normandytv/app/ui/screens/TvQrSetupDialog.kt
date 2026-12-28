@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.normandytv.app.BuildConfig
 import com.normandytv.app.data.LocalSetupPayload
 import com.normandytv.app.data.LocalSetupServer
 import com.normandytv.app.data.QrAuthCrypto
@@ -55,7 +56,7 @@ fun TvQrSetupDialog(
     onClose: () -> Unit,
 ) {
     var qrBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    var subtitle by remember { mutableStateOf("Starting setup...") }
+    var subtitle by remember { mutableStateOf("Preparing one-step setup...") }
     var displayCode by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var nonce by remember { mutableIntStateOf(0) }
@@ -69,7 +70,7 @@ fun TvQrSetupDialog(
         }
     }
 
-    LaunchedEffect(state.workerConfigured, nonce) {
+    LaunchedEffect(nonce) {
         localServer.value?.stop()
         localServer.value = null
         qrBitmap = null
@@ -77,55 +78,100 @@ fun TvQrSetupDialog(
         errorMsg = null
         secondsLeft = 300
 
-        if (!state.workerConfigured) {
-            subtitle = "Zero-Typing Local Wi-Fi Setup"
-            val server = LocalSetupServer { payload: LocalSetupPayload ->
-                subtitle = "Applying setup..."
-                vm.applyLocalSetupPayload(payload) { ok, msg ->
-                    if (ok) {
-                        if (msg.contains("synced", true)) onClose() else nonce++
+        val ephKey = QrAuthCrypto.generateEphemeralQrKey()
+        val encKey = URLEncoder.encode(ephKey, "UTF-8")
+
+        // Always start the local LAN setup server as a fast same-Wi-Fi path & fallback
+        val server = LocalSetupServer { payload: LocalSetupPayload ->
+            subtitle = "Applying setup..."
+            vm.applyLocalSetupPayload(payload, ephKey) { ok, msg ->
+                if (ok) {
+                    if (msg.contains("synced", true) || msg.contains("connected", true)) {
+                        onClose()
                     } else {
-                        errorMsg = msg
+                        subtitle = msg
                     }
+                } else {
+                    errorMsg = msg
                 }
             }
-            localServer.value = server
-            val start = server.start()
-            if (start.ok && start.url != null) {
-                qrBitmap = QrAuthCrypto.generateQrBitmap(start.url, 420)
-                subtitle = "Scan with your phone's camera on the same Wi-Fi, paste your Setup Code, and tap Send to TV."
-            } else {
-                errorMsg = start.error ?: "Could not start local setup server."
-            }
-        } else {
-            subtitle = "Creating secure Phone Sign-In QR..."
-            runCatching {
-                val res = vm.workerApi.startTvQrLogin("Android TV")
-                val ephKey = QrAuthCrypto.generateEphemeralQrKey()
-                val base = res.approveUrlBase.ifBlank { state.byok.appWebUrl }.trimEnd('/')
-                if (base.isBlank()) error("Web approval URL not configured yet (set APP_WEB_URL on Worker).")
-                val url = "$base/?tv-login=${URLEncoder.encode(res.code, "UTF-8")}#k=${URLEncoder.encode(ephKey, "UTF-8")}"
-                qrBitmap = QrAuthCrypto.generateQrBitmap(url, 420)
-                displayCode = res.code.chunked(3).joinToString("-")
-                subtitle = "Scan with your phone camera, confirm the code matches, and tap Approve."
+        }
+        localServer.value = server
+        val localStart = server.start()
+        val lanHost = if (localStart.ok && localStart.ip != null && localStart.port > 0) {
+            "${localStart.ip}:${localStart.port}"
+        } else null
+        val lanToken = if (localStart.ok) localStart.token else null
 
-                while (secondsLeft > 0) {
-                    delay(2000L)
-                    secondsLeft = (secondsLeft - 2).coerceAtLeast(0)
-                    val poll = runCatching { vm.workerApi.pollTvQrLogin(res.code, res.pollSecret) }.getOrNull() ?: continue
-                    if (poll.status == "approved" && poll.encryptedBlob != null) {
-                        val decrypted = QrAuthCrypto.decryptQrAuthPayload(poll.encryptedBlob, ephKey)
+        // If Worker is configured, also start the relay so phone + TV work even on different networks
+        val relayStart = if (state.workerConfigured) {
+            runCatching { vm.workerApi.startTvQrLogin("Android TV") }.getOrNull()
+        } else null
+
+        val appBase = listOf(
+            relayStart?.approveUrlBase.orEmpty(),
+            state.byok.appWebUrl,
+            BuildConfig.DEFAULT_APP_URL,
+        ).firstOrNull { it.isNotBlank() }?.trimEnd('/').orEmpty()
+
+        val qrUrl = when {
+            appBase.isNotBlank() && relayStart != null -> {
+                val qs = buildList {
+                    add("tv-login=${URLEncoder.encode(relayStart.code, "UTF-8")}")
+                    if (lanHost != null && lanToken != null) {
+                        add("tv=${URLEncoder.encode(lanHost, "UTF-8")}")
+                        add("t=${URLEncoder.encode(lanToken, "UTF-8")}")
+                    }
+                }.joinToString("&")
+                "$appBase/?$qs#k=$encKey"
+            }
+            appBase.isNotBlank() && lanHost != null && lanToken != null -> {
+                "$appBase/?tv-setup=${URLEncoder.encode(lanToken, "UTF-8")}&tv=${URLEncoder.encode(lanHost, "UTF-8")}#k=$encKey"
+            }
+            lanHost != null && lanToken != null -> {
+                "http://$lanHost/?t=${URLEncoder.encode(lanToken, "UTF-8")}#k=$encKey"
+            }
+            else -> null
+        }
+
+        if (qrUrl == null) {
+            errorMsg = localStart.error ?: "Connect this TV to Wi-Fi or Ethernet to start pairing."
+            return@LaunchedEffect
+        }
+
+        qrBitmap = QrAuthCrypto.generateQrBitmap(qrUrl, 420)
+        if (relayStart != null) {
+            displayCode = relayStart.code.chunked(3).joinToString("-")
+            subtitle = "Scan with your phone camera, then tap Approve. No typing or passwords needed."
+        } else if (appBase.isNotBlank()) {
+            subtitle = "Scan with your phone on the same Wi-Fi, then tap Approve to send your account & settings."
+        } else {
+            subtitle = "Scan using Approve a TV in your phone's Citadel TV app (or phone camera) on the same Wi-Fi."
+        }
+
+        if (relayStart != null) {
+            while (secondsLeft > 0) {
+                delay(2000L)
+                secondsLeft = (secondsLeft - 2).coerceAtLeast(0)
+                val poll = runCatching {
+                    vm.workerApi.pollTvQrLogin(relayStart.code, relayStart.pollSecret)
+                }.getOrNull() ?: continue
+                if (poll.status == "approved" && poll.encryptedBlob != null) {
+                    val decrypted = runCatching {
+                        QrAuthCrypto.decryptQrAuthPayload(poll.encryptedBlob, ephKey)
+                    }.getOrNull()
+                    if (decrypted != null) {
                         vm.applyQrHandoff(decrypted)
                         onClose()
-                        return@runCatching
+                    } else {
+                        errorMsg = "Could not decrypt TV approval. Click Regenerate."
                     }
-                    if (poll.status == "expired") {
-                        errorMsg = "QR code expired. Click Regenerate."
-                        return@runCatching
-                    }
+                    return@LaunchedEffect
                 }
-            }.onFailure { err ->
-                errorMsg = err.message ?: "Could not start Phone Sign-In QR."
+                if (poll.status == "expired") {
+                    errorMsg = "QR code expired. Click Regenerate."
+                    return@LaunchedEffect
+                }
             }
         }
     }
@@ -146,7 +192,7 @@ fun TvQrSetupDialog(
                 .padding(26.dp),
         ) {
             Text(
-                if (state.workerConfigured) "Sign In with Phone (QR)" else "Link This TV with Phone",
+                "Pair This TV with Phone",
                 color = Color.White,
                 fontWeight = FontWeight.Black,
                 fontSize = 20.sp,
@@ -173,8 +219,14 @@ fun TvQrSetupDialog(
                     Image(bitmap = qrBitmap!!, contentDescription = "Setup QR Code", modifier = Modifier.size(210.dp))
                 }
                 displayCode?.let { code ->
-                    Spacer(Modifier.height(12.dp))
-                    Text(code, color = Color.White, fontWeight = FontWeight.Black, fontSize = 26.sp, letterSpacing = 4.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Verify code: $code · No need to type",
+                        color = CitadelColors.TextMuted,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        letterSpacing = 1.sp,
+                    )
                 }
             } else {
                 CircularProgressIndicator(color = accentColor, modifier = Modifier.padding(40.dp))

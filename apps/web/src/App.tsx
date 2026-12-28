@@ -139,7 +139,11 @@ export const App: React.FC = () => {
   const [vaultBannerDismissed, setVaultBannerDismissed] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState<'scan' | 'paste' | null>(null);
   const [showBannerTvQr, setShowBannerTvQr] = useState(false);
-  const [tvApproveReq, setTvApproveReq] = useState<{ code: string; key: string } | null>(null);
+  const [tvApproveReq, setTvApproveReq] = useState<{
+    code: string | null;
+    key: string;
+    lanTarget: { host: string; token: string } | null;
+  } | null>(null);
   const [supabaseRev, setSupabaseRev] = useState(0);
   const [startupUpdate, setStartupUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
@@ -287,36 +291,65 @@ export const App: React.FC = () => {
     };
   }, [cloudUserId, cloudSyncStatus]);
 
-  // Listen for runtime Supabase pairing updates, #citadel-pair=... links, & ?tv-login=CODE#k=KEY approval links
+  // Listen for runtime Supabase pairing updates, #citadel-pair=... links, & ?tv-login= / ?tv-setup= approval links
   useEffect(() => {
     const unsub = onSupabaseConfigChange(() => setSupabaseRev((r) => r + 1));
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const tvCode = params.get('tv-login')?.trim();
-      const hash = window.location.hash || '';
-      const keyMatch = hash.match(/(?:^|[#&])k=([^&]+)/i);
-      if (tvCode && keyMatch && keyMatch[1]) {
-        setTvApproveReq({
-          code: tvCode.toUpperCase(),
-          key: decodeURIComponent(keyMatch[1]),
-        });
-      } else if (hash.includes('citadel-pair=')) {
-        const decoded = decodeDevicePairingCode(window.location.href);
-        if (decoded) {
-          if (decoded.workerUrl) {
-            const cur = useAppStore.getState().byok;
-            useAppStore.getState().setByok({ ...cur, customWorkerUrl: decoded.workerUrl });
-          }
-          if (decoded.supabaseUrl && decoded.supabaseAnonKey) {
-            configureRuntimeSupabase(decoded.supabaseUrl, decoded.supabaseAnonKey);
-          }
-          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+
+    const handleIncomingLink = (rawUrl: string, mutateHistory: boolean) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        const params = parsed.searchParams;
+        const hash = parsed.hash || '';
+        const keyMatch = hash.match(/(?:^|[#&])k=([^&]+)/i);
+        const keyFromParam = params.get('k')?.trim();
+        const rawKey = keyMatch?.[1] || keyFromParam || '';
+        const ephKey = rawKey ? decodeURIComponent(rawKey) : '';
+
+        const tvCode = params.get('tv-login')?.trim() || null;
+        const tvSetup = params.get('tv-setup')?.trim() || null;
+        const tvHost = params.get('tv')?.trim() || null;
+        const tvToken = params.get('t')?.trim() || tvSetup || null;
+
+        if (ephKey && (tvCode || (tvHost && tvToken))) {
+          setTvApproveReq({
+            code: tvCode ? tvCode.toUpperCase() : null,
+            key: ephKey,
+            lanTarget: tvHost && tvToken ? { host: tvHost, token: tvToken } : null,
+          });
+          return;
         }
+
+        if (hash.includes('citadel-pair=') || rawUrl.includes('citadel-pair:')) {
+          const decoded = decodeDevicePairingCode(rawUrl);
+          if (decoded) {
+            if (decoded.workerUrl) {
+              const cur = useAppStore.getState().byok;
+              useAppStore.getState().setByok({ ...cur, customWorkerUrl: decoded.workerUrl });
+            }
+            if (decoded.supabaseUrl && decoded.supabaseAnonKey) {
+              configureRuntimeSupabase(decoded.supabaseUrl, decoded.supabaseAnonKey);
+            }
+            if (mutateHistory) {
+              window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed URL / hash
       }
-    } catch {
-      // Ignore malformed hash
-    }
-    return unsub;
+    };
+
+    handleIncomingLink(window.location.href, true);
+
+    const w = window as unknown as { __CITADEL_OPEN_DEEP_LINK__?: (url: string) => void };
+    w.__CITADEL_OPEN_DEEP_LINK__ = (deepUrl: string) => {
+      if (deepUrl) handleIncomingLink(deepUrl, false);
+    };
+
+    return () => {
+      delete w.__CITADEL_OPEN_DEEP_LINK__;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -841,11 +874,16 @@ export const App: React.FC = () => {
         open={Boolean(tvApproveReq)}
         code={tvApproveReq?.code ?? null}
         ephemeralKey={tvApproveReq?.key ?? null}
+        lanTarget={tvApproveReq?.lanTarget ?? null}
         onClose={() => {
           setTvApproveReq(null);
           try {
             const params = new URLSearchParams(window.location.search);
             params.delete('tv-login');
+            params.delete('tv-setup');
+            params.delete('tv');
+            params.delete('t');
+            params.delete('k');
             const qs = params.toString();
             window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
           } catch {

@@ -198,12 +198,14 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     let icon = load_app_icon();
+    let taskbar_icon = load_app_icon();
 
     let host_window = match WindowBuilder::new()
         .with_title("Citadel TV")
         .with_inner_size(LogicalSize::new(1200.0, 680.0))
         .with_min_inner_size(LogicalSize::new(800.0, 520.0))
         .with_window_icon(icon)
+        .with_taskbar_icon(taskbar_icon)
         .build(&event_loop)
     {
         Ok(w) => w,
