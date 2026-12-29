@@ -72,16 +72,21 @@ object SidecarSubtitleEngine {
                 if (contentLen > MAX_SUBTITLE_BYTES) return@use emptyList()
                 val out = java.io.ByteArrayOutputStream()
                 val chunk = ByteArray(8192)
+                var exceeded = false
                 body.byteStream().use { ins ->
                     var total = 0
                     while (true) {
                         val n = ins.read(chunk)
                         if (n <= 0) break
                         total += n
-                        if (total > MAX_SUBTITLE_BYTES) return@use emptyList()
+                        if (total > MAX_SUBTITLE_BYTES) {
+                            exceeded = true
+                            break
+                        }
                         out.write(chunk, 0, n)
                     }
                 }
+                if (exceeded) return@use emptyList()
                 val rawBytes = out.toByteArray()
                 if (rawBytes.isEmpty()) return@use emptyList()
                 val decoded = decodeSubtitleBytes(rawBytes)
