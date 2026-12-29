@@ -55,7 +55,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Forward10
@@ -163,7 +162,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 private data class TrackChoice(
@@ -354,10 +352,7 @@ fun CitadelPlayerScreen(
     var hasRenderedFirstFrame by remember(currentUrl) { mutableStateOf(false) }
     var forceHevcFallback by remember(currentUrl) { mutableStateOf(false) }
     var limitAudioTo51 by remember(currentUrl) { mutableStateOf(false) }
-    var hdrMode by remember { mutableStateOf(HdrPlaybackMode.HDR10_BRIGHT) }
-    val hdrModeRef = remember { AtomicReference(HdrPlaybackMode.HDR10_BRIGHT) }
     var activeVideoBadge by remember(currentUrl) { mutableStateOf<String?>(null) }
-    var isHdrContent by remember(currentUrl) { mutableStateOf(false) }
 
     // Buffer-preserving sidecar external subtitle & 2-tier built-in auto-sync state
     var activeExternalSub by remember(currentUrl) { mutableStateOf<ExternalSubtitleTrack?>(null) }
@@ -380,7 +375,6 @@ fun CitadelPlayerScreen(
         request.streams.firstOrNull { it.url == currentUrl }
     }
     val latestActiveStreamMeta by rememberUpdatedState(activeStreamMeta)
-    val latestHdrMode by rememberUpdatedState(hdrMode)
     val nativeDv7Supported = remember(context) { supportsNativeDvProfile7(context) }
     var liveReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
     var vodReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
@@ -509,7 +503,6 @@ fun CitadelPlayerScreen(
         }
         val renderersFactory = CitadelRenderersFactory(
             context = context,
-            hdrMode = { hdrModeRef.get() },
             audioSyncEngine = audioSyncEngine,
         )
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -585,7 +578,6 @@ fun CitadelPlayerScreen(
             delegate = baseExtractorsFactory,
             stripDv7ToHevc = { !nativeDv7Supported || preferHevcOverDvRef.get() },
             forceStripAllDv = { preferHevcOverDvRef.get() },
-            hdrMode = { hdrModeRef.get() },
         )
         val pinnedFactory = RedirectPinningDataSourceFactory(httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
@@ -930,38 +922,25 @@ fun CitadelPlayerScreen(
         val isDv = vf.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
         val isPq = transfer == C.COLOR_TRANSFER_ST2084
         val isHlg = transfer == C.COLOR_TRANSFER_HLG
-        val metaText = "${latestActiveStreamMeta?.rawTitle.orEmpty()} ${latestActiveStreamMeta?.subtitle.orEmpty()}"
-        val metaHdr = Regex("\\b(hdr10\\+?|hdr|dv|dolby[.\\s_-]?vision)\\b", RegexOption.IGNORE_CASE).containsMatchIn(metaText)
-        if (isDv || isPq || isHlg || metaHdr) {
-            isHdrContent = true
-        }
         val rangeLabel = when {
             isDv -> "Dolby Vision"
-            isPq -> when (latestHdrMode) {
-                HdrPlaybackMode.SDR_TONEMAP -> "SDR Bright"
-                HdrPlaybackMode.HDR10_BRIGHT -> "HDR Bright"
-                HdrPlaybackMode.HDR10_AUTO -> "HDR10"
-            }
+            isPq -> "HDR10"
             isHlg -> "HLG"
             else -> "SDR"
         }
         activeVideoBadge = listOfNotNull(resLabel, rangeLabel).joinToString(" · ").takeIf { it.isNotBlank() }
     }
 
-    LaunchedEffect(currentUrl, liveLowLatency, forceHevcFallback, limitAudioTo51, hdrMode) {
+    LaunchedEffect(currentUrl, liveLowLatency, forceHevcFallback, limitAudioTo51) {
         reconnectJob?.cancel()
         reconnectJob = null
         errorMsg = null
         isBuffering = true
         hasRenderedFirstFrame = false
-        val streamMetaText = "${activeStreamMeta?.rawTitle.orEmpty()} ${activeStreamMeta?.subtitle.orEmpty()} $currentUrl"
+        val streamMetaText = "${latestActiveStreamMeta?.rawTitle.orEmpty()} ${latestActiveStreamMeta?.subtitle.orEmpty()} $currentUrl"
         isRemuxOrDvP7Ref.set(
             Regex("dv[.\\s_-]?p7|profile[.\\s_-]?7|\\bremux\\b", RegexOption.IGNORE_CASE).containsMatchIn(streamMetaText),
         )
-        if (Regex("\\b(hdr10\\+?|hdr|dv|dolby[.\\s_-]?vision)\\b", RegexOption.IGNORE_CASE).containsMatchIn(streamMetaText)) {
-            isHdrContent = true
-        }
-        hdrModeRef.set(hdrMode)
         preferHevcOverDvRef.set(forceHevcFallback)
         val params = player.trackSelectionParameters.buildUpon().apply {
             if (limitAudioTo51) {
@@ -2412,22 +2391,6 @@ fun CitadelPlayerScreen(
                         TvPillButton(aspectLabels[aspectModeIdx], accentColor, icon = Icons.Rounded.AspectRatio, compact = true) {
                             aspectModeIdx = (aspectModeIdx + 1) % resizeModes.size
                             wakeControls()
-                        }
-                        if (!request.isLive && isHdrContent) {
-                            TvPillButton(
-                                label = hdrMode.shortLabel,
-                                accentColor = Color(0xFFF59E0B),
-                                icon = Icons.Rounded.BrightnessHigh,
-                                selected = hdrMode != HdrPlaybackMode.HDR10_AUTO,
-                                compact = true,
-                            ) {
-                                val curP = player.currentPosition.coerceAtLeast(posMs)
-                                if (curP > 3_000L) resumeOverrideMs = curP
-                                val nextMode = hdrMode.next()
-                                hdrMode = nextMode
-                                skipToast = nextMode.toastDescription
-                                wakeControls()
-                            }
                         }
                         if (!request.isLive) {
                             TvPillButton(

@@ -36,27 +36,6 @@ import androidx.media3.extractor.TrackOutput
 import java.util.ArrayList
 import java.util.Locale
 
-enum class HdrPlaybackMode(val shortLabel: String, val toastDescription: String) {
-    HDR10_BRIGHT(
-        shortLabel = "HDR Bright",
-        toastDescription = "HDR Bright — full HDR10 without 4000-nit dimming clamp",
-    ),
-    HDR10_AUTO(
-        shortLabel = "HDR10",
-        toastDescription = "HDR10 Standard — original mastering metadata",
-    ),
-    SDR_TONEMAP(
-        shortLabel = "SDR Bright",
-        toastDescription = "SDR Bright — hardware HDR→SDR tone-mapping",
-    );
-
-    fun next(): HdrPlaybackMode = when (this) {
-        HDR10_BRIGHT -> HDR10_AUTO
-        HDR10_AUTO -> SDR_TONEMAP
-        SDR_TONEMAP -> HDR10_BRIGHT
-    }
-}
-
 /**
  * Returns true only when the display supports Dolby Vision AND the device exposes a genuine
  * hardware Dolby Vision Profile 7 decoder (`DolbyVisionProfileDvheDtb`). Note: `DvheStn` is
@@ -108,25 +87,43 @@ internal fun isDolbyVisionProfile5Codec(codecs: String?): Boolean {
 }
 
 /**
- * Rewrites Dolby Vision Profile 7 video tracks (`dvhe.07` / `dvh1.07`) to standard HDR10 HEVC
- * (`video/hevc`, `hvc1.2.4.L153.B0`, explicit BT.2020 + ST.2084 `ColorInfo`) at the extractor
- * `format()` boundary while passing all sample data directly through to Media3's `SampleQueue`
- * (zero buffering, zero byte-count mismatch risk, zero GC overhead).
+ * Inspects a 25-byte CTA-861.3 / SMPTE ST 2086 `hdrStaticInfo` payload (little-endian):
+ * - Bytes 17..18: `maxDisplayMasteringLuminance` (in nits)
+ * - Bytes 21..22: `maxContentLightLevel` / MaxCLL (in nits)
  *
- * Also strips aggressive 4000-nit static `hdrStaticInfo` when [hdrMode] is [HdrPlaybackMode.HDR10_BRIGHT]
- * so mid-range and Hisense/TCL TVs don't crush midtone brightness on 4K UHD Blu-ray REMUXes.
+ * Returns true when the stream carries aggressive >1200-nit mastering (e.g. 4000-nit UHD Blu-ray
+ * REMUXes) that causes mid-range and Hisense/TCL TVs to dim midtones heavily in static HDR10 mode.
+ * Standard <=1000-nit streaming HDR10 (WEB-DL) returns false and preserves original metadata.
+ */
+internal fun hasAggressiveHighNitMastering(hdrStaticInfo: ByteArray?): Boolean {
+    if (hdrStaticInfo == null || hdrStaticInfo.size < 23) return false
+    val maxMasteringNits =
+        ((hdrStaticInfo[18].toInt() and 0xFF) shl 8) or (hdrStaticInfo[17].toInt() and 0xFF)
+    val maxCllNits =
+        ((hdrStaticInfo[22].toInt() and 0xFF) shl 8) or (hdrStaticInfo[21].toInt() and 0xFF)
+    return maxMasteringNits > 1200 || maxCllNits > 1500
+}
+
+/**
+ * Automatic DV7 & high-nit HDR10 format handler:
+ * - Rewrites Dolby Vision Profile 7 (`dvhe.07` / `dvh1.07`) to standard HDR10 HEVC
+ *   (`video/hevc`, `hvc1.2.4.L153.B0`, explicit BT.2020 + ST.2084 `ColorInfo`) with static
+ *   luminance clamp stripped so 4K Blu-ray REMUXes play bright and smooth without crashes.
+ * - Never rewrites Dolby Vision Profile 5 (`dvhe.05`, no HDR10 base layer).
+ * - For native HDR10 tracks, leaves standard <=1000-nit streams untouched and only strips
+ *   aggressive >1200-nit (e.g. 4000-nit) static `hdrStaticInfo` that dims mid-range TVs.
+ * - Leaves SDR, HLG, and native DV Profile 8.1 completely untouched.
  */
 @OptIn(UnstableApi::class)
 class Dv7HevcExtractorsFactory(
     private val delegate: ExtractorsFactory,
     private val stripDv7ToHevc: () -> Boolean,
     private val forceStripAllDv: () -> Boolean,
-    private val hdrMode: () -> HdrPlaybackMode = { HdrPlaybackMode.HDR10_BRIGHT },
 ) : ExtractorsFactory {
 
     override fun createExtractors(): Array<Extractor> =
         delegate.createExtractors()
-            .map { Dv7ExtractorWrapper(it, stripDv7ToHevc, forceStripAllDv, hdrMode) }
+            .map { Dv7ExtractorWrapper(it, stripDv7ToHevc, forceStripAllDv) }
             .toTypedArray()
 
     override fun createExtractors(
@@ -134,7 +131,7 @@ class Dv7HevcExtractorsFactory(
         responseHeaders: Map<String, List<String>>,
     ): Array<Extractor> =
         delegate.createExtractors(uri, responseHeaders)
-            .map { Dv7ExtractorWrapper(it, stripDv7ToHevc, forceStripAllDv, hdrMode) }
+            .map { Dv7ExtractorWrapper(it, stripDv7ToHevc, forceStripAllDv) }
             .toTypedArray()
 }
 
@@ -143,7 +140,6 @@ private class Dv7ExtractorWrapper(
     private val delegate: Extractor,
     private val stripDv7ToHevc: () -> Boolean,
     private val forceStripAllDv: () -> Boolean,
-    private val hdrMode: () -> HdrPlaybackMode,
 ) : Extractor {
 
     override fun sniff(input: ExtractorInput): Boolean = delegate.sniff(input)
@@ -153,7 +149,7 @@ private class Dv7ExtractorWrapper(
             override fun track(id: Int, type: Int): TrackOutput {
                 val trackOutput = output.track(id, type)
                 return if (type == C.TRACK_TYPE_VIDEO) {
-                    Dv7FormatTrackOutput(trackOutput, stripDv7ToHevc, forceStripAllDv, hdrMode)
+                    Dv7FormatTrackOutput(trackOutput, stripDv7ToHevc, forceStripAllDv)
                 } else {
                     trackOutput
                 }
@@ -178,18 +174,14 @@ private class Dv7FormatTrackOutput(
     private val delegate: TrackOutput,
     private val stripDv7ToHevc: () -> Boolean,
     private val forceStripAllDv: () -> Boolean,
-    private val hdrMode: () -> HdrPlaybackMode,
 ) : TrackOutput {
 
     override fun format(format: Format) {
-        val mode = hdrMode()
         val isDv = format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
         // Never rewrite DV Profile 5 to HEVC — Profile 5 uses proprietary IPTPQc2 with no HDR10 base layer.
         val isDvProfile5 = isDv && isDolbyVisionProfile5Codec(format.codecs)
         val shouldRewriteDv = isDv && !isDvProfile5 && (
-            forceStripAllDv() ||
-                mode == HdrPlaybackMode.SDR_TONEMAP ||
-                (stripDv7ToHevc() && isDolbyVisionProfile7Codec(format.codecs))
+            forceStripAllDv() || (stripDv7ToHevc() && isDolbyVisionProfile7Codec(format.codecs))
             )
 
         if (shouldRewriteDv) {
@@ -199,13 +191,13 @@ private class Dv7FormatTrackOutput(
             val safeColorSpace = existing?.colorSpace?.takeIf { it != Format.NO_VALUE } ?: C.COLOR_SPACE_BT2020
             val safeColorRange = existing?.colorRange?.takeIf { it != Format.NO_VALUE } ?: C.COLOR_RANGE_LIMITED
             val safeTransfer = if (validHdrTransfer) existing!!.colorTransfer else C.COLOR_TRANSFER_ST2084
-            val staticInfo = if (mode == HdrPlaybackMode.HDR10_BRIGHT) null else existing?.hdrStaticInfo
 
+            // Always drop static mastering clamp when downgrading DV7 REMUX -> HDR10 so TVs don't crush midtones.
             val hdrColorInfo = ColorInfo.Builder()
                 .setColorSpace(safeColorSpace)
                 .setColorRange(safeColorRange)
                 .setColorTransfer(safeTransfer)
-                .setHdrStaticInfo(staticInfo)
+                .setHdrStaticInfo(null)
                 .build()
 
             delegate.format(
@@ -218,12 +210,12 @@ private class Dv7FormatTrackOutput(
             return
         }
 
-        // For native HDR10 HEVC/VP9/AV1 tracks, also strip 4000-nit static mastering clamp in HDR Bright mode.
+        // For native HDR10 streams, only strip static mastering info when >1200 nits (e.g. 4000-nit REMUXes).
+        // Standard <=1000-nit HDR10 streaming content keeps its original ColorInfo untouched.
         val existingColor = format.colorInfo
-        if (mode == HdrPlaybackMode.HDR10_BRIGHT &&
-            existingColor != null &&
+        if (existingColor != null &&
             existingColor.colorTransfer == C.COLOR_TRANSFER_ST2084 &&
-            existingColor.hdrStaticInfo != null
+            hasAggressiveHighNitMastering(existingColor.hdrStaticInfo)
         ) {
             val brightenedColor = existingColor.buildUpon()
                 .setHdrStaticInfo(null)
@@ -260,16 +252,14 @@ private class Dv7FormatTrackOutput(
 
 /**
  * Custom [DefaultRenderersFactory] that:
- * 1) Applies [HdrPlaybackMode] at `MediaCodec` configuration time (Android 12+ hardware SDR
- *    tone-mapping via `KEY_COLOR_TRANSFER_REQUEST = COLOR_TRANSFER_SDR_VIDEO`, or stripping
- *    4000-nit static HDR metadata in `HDR10_BRIGHT` mode).
+ * 1) Automatically strips >1200-nit static `KEY_HDR_STATIC_INFO` at `MediaCodec` configuration
+ *    time when needed (leaving SDR, HLG, native DV, and standard <=1000-nit HDR10 untouched).
  * 2) Wraps ExoPlayer's [AudioSink] with [PlaybackAudioTapSink] so the built-in real-time
  *    audio-to-subtitle auto-sync engine receives decoded PCM audio without disturbing playback.
  */
 @OptIn(UnstableApi::class)
 class CitadelRenderersFactory(
     context: Context,
-    private val hdrMode: () -> HdrPlaybackMode,
     private val audioSyncEngine: AudioSubtitleSyncEngine,
 ) : DefaultRenderersFactory(context) {
 
@@ -302,7 +292,6 @@ class CitadelRenderersFactory(
             eventHandler = eventHandler,
             eventListener = eventListener,
             maxDroppedFramesToNotify = MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
-            hdrMode = hdrMode,
         )
         val stockIdx = out.indexOfFirst { it is MediaCodecVideoRenderer }
         if (stockIdx >= 0) {
@@ -336,7 +325,6 @@ private class HdrAwareMediaCodecVideoRenderer(
     eventHandler: Handler?,
     eventListener: VideoRendererEventListener?,
     maxDroppedFramesToNotify: Int,
-    private val hdrMode: () -> HdrPlaybackMode,
 ) : MediaCodecVideoRenderer(
     context,
     codecAdapterFactory,
@@ -355,19 +343,9 @@ private class HdrAwareMediaCodecVideoRenderer(
         codecOperatingRate: Float,
     ): MediaCodecAdapter.Configuration {
         val config = super.getMediaCodecConfiguration(codecInfo, format, crypto, codecOperatingRate)
-        val mode = hdrMode()
-        val isHdr = format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
-            format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084 ||
-            format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_HLG
-
-        if (isHdr && mode == HdrPlaybackMode.SDR_TONEMAP && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                config.mediaFormat.setInteger(
-                    MediaFormat.KEY_COLOR_TRANSFER_REQUEST,
-                    MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
-                )
-            }
-        } else if (isHdr && mode == HdrPlaybackMode.HDR10_BRIGHT) {
+        val isPqHdr10 = format.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION &&
+            format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084
+        if (isPqHdr10 && hasAggressiveHighNitMastering(format.colorInfo?.hdrStaticInfo)) {
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     config.mediaFormat.removeKey(MediaFormat.KEY_HDR_STATIC_INFO)
