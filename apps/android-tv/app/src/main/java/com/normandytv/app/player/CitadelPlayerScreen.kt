@@ -55,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Forward10
@@ -162,6 +163,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 private data class TrackChoice(
@@ -352,18 +354,25 @@ fun CitadelPlayerScreen(
     var hasRenderedFirstFrame by remember(currentUrl) { mutableStateOf(false) }
     var forceHevcFallback by remember(currentUrl) { mutableStateOf(false) }
     var limitAudioTo51 by remember(currentUrl) { mutableStateOf(false) }
+    var hdrMode by remember { mutableStateOf(HdrPlaybackMode.HDR10_BRIGHT) }
+    val hdrModeRef = remember { AtomicReference(HdrPlaybackMode.HDR10_BRIGHT) }
+    var activeVideoBadge by remember(currentUrl) { mutableStateOf<String?>(null) }
+    var isHdrContent by remember(currentUrl) { mutableStateOf(false) }
 
-    // Buffer-preserving sidecar external subtitle & auto-sync state
+    // Buffer-preserving sidecar external subtitle & 2-tier built-in auto-sync state
     var activeExternalSub by remember(currentUrl) { mutableStateOf<ExternalSubtitleTrack?>(null) }
     var sidecarCues by remember(currentUrl) { mutableStateOf<List<SidecarCue>>(emptyList()) }
     var sidecarLoading by remember(currentUrl) { mutableStateOf(false) }
     var sidecarOffsetMs by remember(currentUrl) { mutableLongStateOf(0L) }
     var sidecarSpeedScale by remember(currentUrl) { mutableStateOf(1.0) }
     var sidecarAutoSynced by remember(currentUrl) { mutableStateOf(false) }
+    var sidecarSyncMethod by remember(currentUrl) { mutableStateOf<String?>(null) }
+    var sidecarSyncTrigger by remember(currentUrl) { mutableIntStateOf(0) }
     var userManuallyPickedSub by remember(currentUrl) { mutableStateOf(false) }
     var autoExternalAttempted by remember(currentUrl) { mutableStateOf(false) }
     var sidecarSubtitleViewRef by remember { mutableStateOf<SubtitleView?>(null) }
     val sidecarAutoSync = remember(currentUrl) { SidecarAutoSync() }
+    val audioSyncEngine = remember { AudioSubtitleSyncEngine() }
     var sidecarLoadJob by remember { mutableStateOf<Job?>(null) }
     val preferHevcOverDvRef = remember { AtomicBoolean(false) }
     val isRemuxOrDvP7Ref = remember { AtomicBoolean(false) }
@@ -496,7 +505,11 @@ fun CitadelPlayerScreen(
             }
             defaultDecoders
         }
-        val renderersFactory = DefaultRenderersFactory(context)
+        val renderersFactory = CitadelRenderersFactory(
+            context = context,
+            hdrMode = { hdrModeRef.get() },
+            audioSyncEngine = audioSyncEngine,
+        )
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(codecSelector)
@@ -570,6 +583,7 @@ fun CitadelPlayerScreen(
             delegate = baseExtractorsFactory,
             stripDv7ToHevc = { !nativeDv7Supported || preferHevcOverDvRef.get() },
             forceStripAllDv = { preferHevcOverDvRef.get() },
+            hdrMode = { hdrModeRef.get() },
         )
         val pinnedFactory = RedirectPinningDataSourceFactory(httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
@@ -842,7 +856,10 @@ fun CitadelPlayerScreen(
             sidecarCues = cues
             sidecarOffsetMs = 0L
             sidecarAutoSynced = false
+            sidecarSyncMethod = "Listening to dialogue..."
             sidecarAutoSync.reset()
+            audioSyncEngine.reset()
+            sidecarSyncTrigger++
             sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
             // Keep a matching embedded text track silently active in ExoPlayer (View.GONE on PlayerView)
             // so onCues() can cross-correlate and auto-sync external subtitle timing automatically.
@@ -896,7 +913,40 @@ fun CitadelPlayerScreen(
         if (attachedSessionId > 0) applyLoudnessBoost(attachedSessionId, appearance.audioBoostDb)
     }
 
-    LaunchedEffect(currentUrl, liveLowLatency, forceHevcFallback, limitAudioTo51) {
+    fun updateVideoFormatBadge() {
+        val vf = player.videoFormat ?: return
+        val w = maxOf(vf.width, player.videoSize.width)
+        val h = maxOf(vf.height, player.videoSize.height)
+        val resLabel = when {
+            w >= 3200 || h >= 2000 -> "4K"
+            w >= 1800 || h >= 1000 -> "1080p"
+            w >= 1200 || h >= 700 -> "720p"
+            h > 0 -> "${h}p"
+            else -> null
+        }
+        val transfer = vf.colorInfo?.colorTransfer
+        val isDv = vf.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
+        val isPq = transfer == C.COLOR_TRANSFER_ST2084
+        val isHlg = transfer == C.COLOR_TRANSFER_HLG
+        val metaText = "${activeStreamMeta?.rawTitle.orEmpty()} ${activeStreamMeta?.subtitle.orEmpty()}"
+        val metaHdr = Regex("\\b(hdr10\\+?|hdr|dv|dolby[.\\s_-]?vision)\\b", RegexOption.IGNORE_CASE).containsMatchIn(metaText)
+        if (isDv || isPq || isHlg || metaHdr) {
+            isHdrContent = true
+        }
+        val rangeLabel = when {
+            isDv -> "Dolby Vision"
+            isPq -> when (hdrMode) {
+                HdrPlaybackMode.SDR_TONEMAP -> "SDR Bright"
+                HdrPlaybackMode.HDR10_BRIGHT -> "HDR Bright"
+                HdrPlaybackMode.HDR10_AUTO -> "HDR10"
+            }
+            isHlg -> "HLG"
+            else -> "SDR"
+        }
+        activeVideoBadge = listOfNotNull(resLabel, rangeLabel).joinToString(" · ").takeIf { it.isNotBlank() }
+    }
+
+    LaunchedEffect(currentUrl, liveLowLatency, forceHevcFallback, limitAudioTo51, hdrMode) {
         reconnectJob?.cancel()
         reconnectJob = null
         errorMsg = null
@@ -906,6 +956,10 @@ fun CitadelPlayerScreen(
         isRemuxOrDvP7Ref.set(
             Regex("dv[.\\s_-]?p7|profile[.\\s_-]?7|\\bremux\\b", RegexOption.IGNORE_CASE).containsMatchIn(streamMetaText),
         )
+        if (Regex("\\b(hdr10\\+?|hdr|dv|dolby[.\\s_-]?vision)\\b", RegexOption.IGNORE_CASE).containsMatchIn(streamMetaText)) {
+            isHdrContent = true
+        }
+        hdrModeRef.set(hdrMode)
         preferHevcOverDvRef.set(forceHevcFallback)
         val params = player.trackSelectionParameters.buildUpon().apply {
             if (limitAudioTo51) {
@@ -967,12 +1021,50 @@ fun CitadelPlayerScreen(
                     sidecarCues = cues
                     sidecarOffsetMs = 0L
                     sidecarAutoSynced = false
+                    sidecarSyncMethod = "Listening to dialogue..."
                     sidecarAutoSync.reset()
+                    audioSyncEngine.reset()
+                    sidecarSyncTrigger++
                     sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
                     skipToast = "Subtitles: ${candidate.label}"
                 }
                 break
             }
+        }
+    }
+
+    // Built-in PCM Audio-to-Subtitle Auto-Sync loop (works even on streams with ZERO embedded subtitles).
+    LaunchedEffect(currentUrl, activeExternalSub, sidecarCues, sidecarAutoSynced, sidecarSyncMethod, sidecarSpeedScale, sidecarSyncTrigger) {
+        if (request.isLive || activeExternalSub == null || sidecarCues.isEmpty() || sidecarAutoSynced || sidecarSyncMethod == "Manual") {
+            audioSyncEngine.isEnabled = false
+            return@LaunchedEffect
+        }
+        audioSyncEngine.isEnabled = true
+        if (sidecarSyncMethod == null) {
+            sidecarSyncMethod = "Listening to dialogue..."
+        }
+        try {
+            delay(16_000L)
+            while (!sidecarAutoSynced && activeExternalSub != null) {
+                val res = withContext(Dispatchers.Default) {
+                    audioSyncEngine.analyzeOffset(sidecarCues, sidecarSpeedScale)
+                }
+                if (res != null && res.locked) {
+                    sidecarAutoSynced = true
+                    audioSyncEngine.isEnabled = false
+                    sidecarSyncMethod = "Audio Auto-Synced"
+                    if (kotlin.math.abs(res.offsetMs) >= 200L) {
+                        sidecarOffsetMs = res.offsetMs
+                        skipToast = "Audio Auto-Synced subtitles (${formatSubtitleOffset(res.offsetMs)})"
+                    } else {
+                        skipToast = "Subtitles verified in sync"
+                    }
+                    break
+                }
+                delay(5_000L)
+            }
+        } finally {
+            audioSyncEngine.isEnabled = false
         }
     }
 
@@ -1130,6 +1222,7 @@ fun CitadelPlayerScreen(
             override fun onRenderedFirstFrame() {
                 hasRenderedFirstFrame = true
                 isBuffering = false
+                updateVideoFormatBadge()
                 applyLoudnessBoost(player.audioSessionId, appearance.audioBoostDb)
             }
 
@@ -1171,10 +1264,11 @@ fun CitadelPlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 refreshTrackLists(tracks)
+                updateVideoFormatBadge()
             }
 
             override fun onCues(cueGroup: CueGroup) {
-                if (activeExternalSub != null && !sidecarAutoSynced && sidecarCues.isNotEmpty()) {
+                if (activeExternalSub != null && !sidecarAutoSynced && sidecarSyncMethod != "Manual" && sidecarCues.isNotEmpty()) {
                     val refText = cueGroup.cues
                         .mapNotNull { it.text?.toString()?.trim() }
                         .filter { it.isNotEmpty() }
@@ -1187,9 +1281,13 @@ fun CitadelPlayerScreen(
                         )
                         if (locked != null) {
                             sidecarAutoSynced = true
+                            audioSyncEngine.isEnabled = false
+                            sidecarSyncMethod = "Auto-Synced"
                             if (kotlin.math.abs(locked) >= 250L) {
                                 sidecarOffsetMs = locked
                                 skipToast = "Auto-synced subtitles (${formatSubtitleOffset(locked)})"
+                            } else {
+                                skipToast = "Subtitles verified in sync"
                             }
                         }
                     }
@@ -1318,6 +1416,7 @@ fun CitadelPlayerScreen(
             reconnectJob = null
             sidecarLoadJob?.cancel()
             sidecarLoadJob = null
+            audioSyncEngine.reset(clearEnabled = true)
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
             val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
             if (!currentRequest.isLive && !transitioningToNext && hasRenderedFirstFrame && posSec > 3) {
@@ -1944,6 +2043,22 @@ fun CitadelPlayerScreen(
                             Text(it, color = CitadelColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    if (!request.isLive && !activeVideoBadge.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x9918181F))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                activeVideoBadge.orEmpty(),
+                                color = Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                     if (request.isLive) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (liveLowLatency) {
@@ -2295,6 +2410,22 @@ fun CitadelPlayerScreen(
                             aspectModeIdx = (aspectModeIdx + 1) % resizeModes.size
                             wakeControls()
                         }
+                        if (!request.isLive && isHdrContent) {
+                            TvPillButton(
+                                label = hdrMode.shortLabel,
+                                accentColor = Color(0xFFF59E0B),
+                                icon = Icons.Rounded.BrightnessHigh,
+                                selected = hdrMode != HdrPlaybackMode.HDR10_AUTO,
+                                compact = true,
+                            ) {
+                                val curP = player.currentPosition.coerceAtLeast(posMs)
+                                if (curP > 3_000L) resumeOverrideMs = curP
+                                val nextMode = hdrMode.next()
+                                hdrMode = nextMode
+                                skipToast = nextMode.toastDescription
+                                wakeControls()
+                            }
+                        }
                         if (!request.isLive) {
                             TvPillButton(
                                 label = if (speeds[speedIdx] == 1.0f) "1x" else "${speeds[speedIdx]}x",
@@ -2525,10 +2656,12 @@ fun CitadelPlayerScreen(
                             val isSelected = activeExternalSub == null && ch.selected
                             TvPillButton(ch.label, accentColor, selected = isSelected, modifier = Modifier.fillMaxWidth()) {
                                 sidecarLoadJob?.cancel()
+                                audioSyncEngine.reset(clearEnabled = true)
                                 activeExternalSub = null
                                 sidecarCues = emptyList()
                                 sidecarOffsetMs = 0L
                                 sidecarAutoSynced = false
+                                sidecarSyncMethod = null
                                 userManuallyPickedSub = true
                                 val builder = player.trackSelectionParameters.buildUpon()
                                 if (ch.isOff) {
@@ -2573,7 +2706,11 @@ fun CitadelPlayerScreen(
                             item {
                                 val syncSummary = buildString {
                                     append(formatSubtitleOffset(sidecarOffsetMs))
-                                    if (sidecarAutoSynced) append(" · Auto-Synced")
+                                    val statusLabel = sidecarSyncMethod
+                                    if (!statusLabel.isNullOrBlank()) {
+                                        append(" · ")
+                                        append(statusLabel)
+                                    }
                                     if (sidecarSpeedScale != 1.0) append(" · FPS Corrected")
                                 }
                                 Spacer(Modifier.height(12.dp))
@@ -2590,13 +2727,28 @@ fun CitadelPlayerScreen(
                                     contentPadding = PaddingValues(vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    item { TvPillButton("-5s", accentColor, compact = true) { sidecarOffsetMs -= 5_000L; sidecarAutoSynced = false } }
-                                    item { TvPillButton("-1s", accentColor, compact = true) { sidecarOffsetMs -= 1_000L; sidecarAutoSynced = false } }
-                                    item { TvPillButton("-0.25s", accentColor, compact = true) { sidecarOffsetMs -= 250L; sidecarAutoSynced = false } }
-                                    item { TvPillButton("Reset", accentColor, selected = sidecarOffsetMs == 0L, compact = true) { sidecarOffsetMs = 0L; sidecarAutoSynced = false } }
-                                    item { TvPillButton("+0.25s", accentColor, compact = true) { sidecarOffsetMs += 250L; sidecarAutoSynced = false } }
-                                    item { TvPillButton("+1s", accentColor, compact = true) { sidecarOffsetMs += 1_000L; sidecarAutoSynced = false } }
-                                    item { TvPillButton("+5s", accentColor, compact = true) { sidecarOffsetMs += 5_000L; sidecarAutoSynced = false } }
+                                    item {
+                                        TvPillButton(
+                                            label = if (sidecarAutoSynced) "Re-Sync" else "Auto-Sync",
+                                            accentColor = Color(0xFF10B981),
+                                            selected = !sidecarAutoSynced && sidecarSyncMethod != null,
+                                            compact = true,
+                                        ) {
+                                            sidecarAutoSynced = false
+                                            sidecarSyncMethod = "Listening to dialogue..."
+                                            sidecarAutoSync.reset()
+                                            audioSyncEngine.reset()
+                                            sidecarSyncTrigger++
+                                            skipToast = "Listening for dialogue to auto-sync..."
+                                        }
+                                    }
+                                    item { TvPillButton("-5s", accentColor, compact = true) { sidecarOffsetMs -= 5_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                    item { TvPillButton("-1s", accentColor, compact = true) { sidecarOffsetMs -= 1_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                    item { TvPillButton("-0.25s", accentColor, compact = true) { sidecarOffsetMs -= 250L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                    item { TvPillButton("Reset", accentColor, selected = sidecarOffsetMs == 0L, compact = true) { sidecarOffsetMs = 0L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                    item { TvPillButton("+0.25s", accentColor, compact = true) { sidecarOffsetMs += 250L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                    item { TvPillButton("+1s", accentColor, compact = true) { sidecarOffsetMs += 1_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                    item { TvPillButton("+5s", accentColor, compact = true) { sidecarOffsetMs += 5_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
                                 }
                             }
                         }
