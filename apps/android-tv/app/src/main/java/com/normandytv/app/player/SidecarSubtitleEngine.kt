@@ -45,7 +45,7 @@ object SidecarSubtitleEngine {
     private val TIME_RANGE_RE = Regex(
         """(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})""",
     )
-    private val ASS_TAG_RE = Regex("""\{[^}]*}""")
+    private val ASS_TAG_RE = Regex("\\{[^\\}]*\\}")
     private val HTML_TAG_RE = Regex("""</?[a-zA-Z][^>]*>""")
     private val AD_CUE_RE = Regex(
         """(opensubtitles|osdb\.link|synced and corrected by|subtitles by|support us and become vip|advertise your product|www\.subscene|yify\s*subtitles|subtitles downloaded from|captioning sponsored by)""",
@@ -422,9 +422,9 @@ class SidecarAutoSync {
 
     private fun normalizeDialogue(raw: String): String {
         return raw.lowercase(Locale.US)
-            .replace(Regex("""\[[^]]*]|\([^)]*\)"""), " ")
-            .replace(Regex("""[^a-z0-9\s]"""), " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(Regex("\\[[^\\]]*\\]|\\([^)]*\\)"), " ")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
     }
 }

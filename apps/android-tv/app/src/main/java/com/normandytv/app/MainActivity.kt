@@ -126,10 +126,10 @@ class MainActivity : ComponentActivity() {
         // Surface any recorded crash summary briefly on next launch so device-specific issues are immediately visible.
         runCatching {
             if (crashFile.exists()) {
-                val firstLine = crashFile.readLines().firstOrNull()?.take(140).orEmpty()
+                val summary = crashFile.readLines().take(2).joinToString(" | ").take(200)
                 crashFile.delete()
-                if (firstLine.isNotBlank()) {
-                    Toast.makeText(this, "Recovered from crash: $firstLine", Toast.LENGTH_LONG).show()
+                if (summary.isNotBlank()) {
+                    Toast.makeText(this, "Recovered from crash: $summary", Toast.LENGTH_LONG).show()
                 }
             }
         }

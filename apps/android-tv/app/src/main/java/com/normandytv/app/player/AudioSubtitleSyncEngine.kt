@@ -43,7 +43,6 @@ class AudioSubtitleSyncEngine {
         const val MIN_ANALYZE_FRAMES = 320 // 16 seconds of audio
         const val MAX_LAG_MS = 30_000L
         const val EXCLUSION_LAG_FRAMES = 30 // +/- 1.5s around primary peak
-        val SDH_ONLY_RE = Regex("""^[\[\(♪♫🎵🎶\s\-—:]+.*[\]\)♪♫🎵🎶\s]+$""")
     }
 
     private val lock = Any()
@@ -406,7 +405,13 @@ class AudioSubtitleSyncEngine {
     private fun isNonSpeechSdhCue(text: String): Boolean {
         val t = text.trim()
         if (t.length < 2) return true
-        return SDH_ONLY_RE.matches(t)
+        val first = t.first()
+        val last = t.last()
+        return (first == '[' && last == ']') ||
+            (first == '(' && last == ')') ||
+            first == '♪' || first == '♫' ||
+            last == '♪' || last == '♫' ||
+            t.startsWith("🎵") || t.startsWith("🎶")
     }
 }
 
