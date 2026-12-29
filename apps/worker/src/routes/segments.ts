@@ -37,18 +37,18 @@ function parseSeg(raw: unknown, kind: SegmentKind, isMovie: boolean): MediaTimeS
   if (dur <= 1) return null;
 
   // Reject low-confidence or abnormally long timestamps so extra content is never skipped.
-  if (confidence !== undefined && confidence < 0.7) {
+  if (confidence !== undefined && confidence < 0.6) {
     return null;
   }
   if (kind === 'intro') {
     if (dur < 5 || dur > 210 || startSec > 900) return null;
   } else if (kind === 'outro') {
     const maxOutroDur = isMovie ? 900 : 360;
-    if (dur < 5 || dur > maxOutroDur || startSec < 120) return null;
+    if (dur < 5 || dur > maxOutroDur || startSec < 90) return null;
   } else if (kind === 'recap') {
     if (dur < 5 || dur > 240 || startSec > 600) return null;
   } else if (kind === 'postCredits') {
-    if (startSec < 120 || dur < 3) return null;
+    if (startSec < 90 || dur < 3) return null;
   }
 
   return {
@@ -56,6 +56,64 @@ function parseSeg(raw: unknown, kind: SegmentKind, isMovie: boolean): MediaTimeS
     endSec,
     confidence,
   };
+}
+
+interface TmdbStingerHints {
+  hasMidCredits: boolean;
+  hasPostCredits: boolean;
+}
+
+async function fetchMovieStingerHints(
+  rawId: string,
+  imdbId: string,
+  tmdbKey: string | undefined,
+  env: WorkerEnv,
+): Promise<TmdbStingerHints | null> {
+  if (!tmdbKey) return null;
+  const cacheKey = `tmdb-stingers:v1:${imdbId}`;
+  const cached = await getCachedJson<TmdbStingerHints>(env, cacheKey);
+  if (cached) return cached;
+
+  try {
+    let tmdbNum: string | null = null;
+    const clean = rawId.trim();
+    if (/^tmdb:\d+/i.test(clean)) {
+      tmdbNum = clean.replace(/^tmdb:/i, '').split(':')[0];
+    } else {
+      const findRes = await fetch(
+        `https://api.themoviedb.org/3/find/${encodeURIComponent(imdbId)}?external_source=imdb_id&api_key=${encodeURIComponent(tmdbKey)}`,
+        { signal: AbortSignal.timeout(3000) },
+      );
+      if (findRes.ok) {
+        const findJson = (await findRes.json()) as { movie_results?: Array<{ id?: number }> };
+        const idNum = findJson.movie_results?.[0]?.id;
+        if (typeof idNum === 'number' && Number.isFinite(idNum)) {
+          tmdbNum = String(idNum);
+        }
+      }
+    }
+    if (!tmdbNum) return null;
+
+    const kwRes = await fetch(
+      `https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbNum)}/keywords?api_key=${encodeURIComponent(tmdbKey)}`,
+      { signal: AbortSignal.timeout(3000) },
+    );
+    if (!kwRes.ok) return null;
+    const kwJson = (await kwRes.json()) as { keywords?: Array<{ id?: number; name?: string }> };
+    const kws = kwJson.keywords ?? [];
+    // TMDB official keyword IDs: 179431 = duringcreditsstinger, 179430 = aftercreditsstinger
+    const hasMidCredits = kws.some(
+      (k) => k.id === 179431 || (k.name ?? '').toLowerCase() === 'duringcreditsstinger',
+    );
+    const hasPostCredits = kws.some(
+      (k) => k.id === 179430 || (k.name ?? '').toLowerCase() === 'aftercreditsstinger',
+    );
+    const hints: TmdbStingerHints = { hasMidCredits, hasPostCredits };
+    await setCachedJson(env, cacheKey, hints, 86400);
+    return hints;
+  } catch {
+    return null;
+  }
 }
 
 async function resolveImdbId(
@@ -115,7 +173,7 @@ segmentRoutes.get('/', async (c) => {
     return c.json(EMPTY_SEGMENTS);
   }
 
-  const cacheKey = `segments:v2:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
+  const cacheKey = `segments:v3:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
   const cached = await getCachedJson<MediaSegments>(c.env, cacheKey);
   if (cached) {
     return c.json(cached);
@@ -126,16 +184,28 @@ segmentRoutes.get('/', async (c) => {
     : `https://api.introdb.app/segments?imdb_id=${encodeURIComponent(imdbId)}&season=${seasonNum}&episode=${episodeNum}`;
 
   try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'CitadelTV/1.0' },
-      signal: AbortSignal.timeout(5000),
-    });
+    const [introDbResult, stingerHints] = await Promise.all([
+      fetch(url, {
+        headers: { 'User-Agent': 'CitadelTV/1.0' },
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => null),
+      isMovie ? fetchMovieStingerHints(rawId, imdbId, tmdbKey, c.env) : Promise.resolve(null),
+    ]);
 
-    if (!res.ok) {
-      return c.json({ ...EMPTY_SEGMENTS, imdbId });
+    if (!introDbResult || !introDbResult.ok) {
+      const fallback: MediaSegments = {
+        ...EMPTY_SEGMENTS,
+        imdbId,
+        hasMidCredits: stingerHints?.hasMidCredits || undefined,
+        hasPostCredits: stingerHints?.hasPostCredits || undefined,
+      };
+      if (stingerHints?.hasMidCredits || stingerHints?.hasPostCredits) {
+        await setCachedJson(c.env, cacheKey, fallback, 3600);
+      }
+      return c.json(fallback);
     }
 
-    const raw = (await res.json()) as {
+    const raw = (await introDbResult.json()) as {
       intro?: unknown;
       recap?: unknown;
       outro?: unknown;
@@ -150,13 +220,20 @@ segmentRoutes.get('/', async (c) => {
       recap: parseSeg(raw.recap, 'recap', isMovie),
       outro: parseSeg(raw.outro, 'outro', isMovie),
       postCredits: parseSeg(raw.post_credits, 'postCredits', isMovie),
+      hasMidCredits: stingerHints?.hasMidCredits || undefined,
+      hasPostCredits: stingerHints?.hasPostCredits || undefined,
       noIntro: raw.no_intro === true,
       noOutro: raw.no_outro === true,
       source: 'introdb',
     };
 
     const hasAny = Boolean(
-      normalized.intro || normalized.recap || normalized.outro || normalized.postCredits,
+      normalized.intro ||
+        normalized.recap ||
+        normalized.outro ||
+        normalized.postCredits ||
+        normalized.hasMidCredits ||
+        normalized.hasPostCredits,
     );
     await setCachedJson(c.env, cacheKey, normalized, hasAny ? 43200 : 3600);
     return c.json(normalized);

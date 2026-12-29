@@ -646,16 +646,19 @@ async function resolveSubtitleAddonManifest(
   if (addon.manifest && Array.isArray(addon.manifest.resources)) {
     return addon.manifest;
   }
-  const cacheKey = `addon:manifest:${addon.manifestUrl}`;
+  const cacheKey = `addon:manifest:v2:${addon.manifestUrl}`;
   const cached = await getCachedJson<StremioManifest>(env, cacheKey);
   if (cached) return cached;
 
   try {
-    const res = await fetch(addon.manifestUrl, { signal: AbortSignal.timeout(6000) });
+    const { response: res } = await fetchSafeExternal(addon.manifestUrl, {
+      headers: { Accept: 'application/json', 'User-Agent': 'CitadelTV/2.1' },
+      signal: AbortSignal.timeout(3500),
+    });
     if (!res.ok) return null;
     const manifest = (await res.json()) as StremioManifest;
     if (manifest && Array.isArray(manifest.resources)) {
-      await setCachedJson(env, cacheKey, manifest, 600);
+      await setCachedJson(env, cacheKey, manifest, 21600);
       return manifest;
     }
   } catch {
@@ -716,7 +719,8 @@ const SUB_TECH_TOKENS = new Set([
   'pol', 'polish', 'tur', 'turkish', 'ukr', 'ukrainian', 'swe', 'dan', 'nor', 'fin', 'gre', 'heb', 'cze', 'hun', 'ron', 'tha', 'vie', 'ind',
   'srt', 'vtt', 'ass', 'ssa', 'sub', 'subs', 'subtitle', 'subtitles', 'sdh', 'forced', 'hi', 'cc', 'signs', 'songs',
   'proper', 'repack', 'rerip', 'internal', 'extended', 'unrated', 'theatrical', 'directors', 'cut', 'edition', 'imax',
-  'subsense', 'opensubtitles', 'subdl', 'subsource', 'yify', 'yts', 'rarbg', 'flux', 'ntb', 'sparks', 'evo', 'tgx', 'psa', 'successfulcrab',
+  'subsense', 'opensubtitles', 'subdl', 'subsource', 'animetosho', 'wyzie', 'podnapisi', 'addic7ed',
+  'yify', 'yts', 'rarbg', 'flux', 'ntb', 'sparks', 'evo', 'tgx', 'psa', 'successfulcrab', 'playweb',
   'multi', 'dual', 'audio', 'dub', 'dubbed', 'hybrid', 'nf', 'retail', 'complete', 'pack', 'hd',
 ]);
 
@@ -855,11 +859,12 @@ function isValidSubtitleForTarget(
 
   // 2. Wrong episode / wrong season / season pack check for TV series
   const isSeries = target.type === 'series' || target.type === 'tv';
+  let hasExactEpisodeMatch = false;
   if (isSeries && target.season !== undefined && target.episode !== undefined) {
     const pairs = extractEpisodePairs(inspect);
     if (pairs.length > 0) {
-      const hasExact = pairs.some((p) => p.s === target.season && p.e === target.episode);
-      if (!hasExact) return false;
+      hasExactEpisodeMatch = pairs.some((p) => p.s === target.season && p.e === target.episode);
+      if (!hasExactEpisodeMatch) return false;
     } else {
       const seasonsOnly = extractSeasonOnlyNumbers(inspect);
       if (seasonsOnly.length > 0 && !seasonsOnly.includes(target.season)) {
@@ -868,11 +873,17 @@ function isValidSubtitleForTarget(
       if (/\b(complete\s+season|season\.?pack|s\d{1,2}\.complete)\b/i.test(inspect)) {
         return false;
       }
+      // Accept explicit episode-number hints (e.g. "ep 14", "episode 14") when queried by exact IMDb S:E
+      const epOnlyRe = new RegExp(`\\b(?:ep(?:isode)?\\.?\\s*0*${target.episode})\\b`, 'i');
+      if (epOnlyRe.test(inspect)) {
+        hasExactEpisodeMatch = true;
+      }
     }
   }
 
-  // 3. Explicit wrong year check (allow ±1 year for festival/regional releases)
-  if (target.year && target.year >= 1920 && target.year <= 2035 && detail) {
+  // 3. Explicit wrong year check for movies ONLY (multi-season TV episodes often include season air year,
+  // e.g. X-Men premiered in 1992 while Season 4 aired in 1995 — rejecting by premiere year drops valid subs).
+  if (!isSeries && target.year && target.year >= 1920 && target.year <= 2035 && detail) {
     const years = [...detail.matchAll(/(?<!\d)(19[2-9]\d|20[0-3]\d)(?!\d)/g)]
       .map((m) => Number(m[1]))
       .filter((y) => y !== 2160 && y !== 1080);
@@ -881,16 +892,27 @@ function isValidSubtitleForTarget(
     }
   }
 
-  // 4. Explicit wrong movie/show title check (only when detail looks like a release name with >= 2 non-tech words)
+  // 4. Explicit wrong movie/show title check:
+  // Strip aggregator prefixes ("OpenSubtitles · [SRT] ·") first so episode-prefixed subtitles like
+  // "OpenSubtitles · [SRT] · S04E14 - Beyond Good And Evil.srt" produce empty cleanedDetail and pass,
+  // while wrong-show release names ("Completely.Different.Show.S01E03.WEB-DL.srt") are still rejected.
   if (target.title && detail) {
-    // Trim leading/trailing language & SxxEyy noise so we compare actual title words
-    const cleanedDetail = detail
+    // Strip leading aggregator prefixes like "OpenSubtitles · [SRT] ·" before comparing title words
+    const withoutProviderPrefix = detail
+      .replace(/^(?:opensubtitles|subdl|subsource|subsense|podnapisi|addic7ed|animetosho)\b[^·|\n]*[·|]\s*/gi, '')
+      .replace(/\[(?:srt|vtt|ass|ssa|hi|sdh)\]\s*[·|]?\s*/gi, '')
+      .trim();
+    const cleanedDetail = withoutProviderPrefix
       .replace(/\bS\d{1,2}\s*E\d{1,3}\b.*$/i, '')
       .replace(/\b(?:19[2-9]\d|20[0-3]\d)\b.*$/i, '')
       .trim();
     const targetWords = tokenizeTitleWords(target.title);
     const detailWords = tokenizeTitleWords(cleanedDetail);
-    if (targetWords.length >= 1 && detailWords.length >= 2) {
+    // For movies, reject mismatched titles when >=2 words don't overlap; for TV series without SxxEyy,
+    // only reject when it looks like a full multi-word release string (contains rip/codec/resolution tags)
+    // so plain episode-name subtitles (e.g. "Night of the Sentinels Part 1.srt") are never dropped.
+    const looksLikeReleaseName = /\b(?:2160p|1080p|720p|480p|web-?dl|webrip|bluray|bdrip|dvdrip|hdtv|x264|x265|hevc)\b/i.test(detail);
+    if (targetWords.length >= 1 && detailWords.length >= 2 && (!isSeries || looksLikeReleaseName)) {
       const targetCompact = compactAlphaNum(target.title);
       const detailCompact = compactAlphaNum(cleanedDetail);
       const containsCompact =
@@ -919,7 +941,9 @@ function scoreSubtitleSync(
   const isSdh = SDH_SUB_RE.test(detail);
   let score = 0;
 
-  if (!/opensubtitles\s*v3/i.test(addonName)) {
+  if (/subsense/i.test(addonName)) {
+    score += 14;
+  } else if (!/opensubtitles\s*v3/i.test(addonName)) {
     score += 8;
   }
 
@@ -1001,8 +1025,9 @@ addonRoutes.post('/addons/subtitles', async (c) => {
   }
 
   const tmdbKey = c.req.header('X-TMDB-Key')?.trim() || c.env.TMDB_API_KEY;
+  // Skip live-sports addons completely so slow sports manifests never delay subtitle discovery.
   const enabledSafeAddons = (body.addons ?? [])
-    .filter((a) => a.enabled && a.manifestUrl)
+    .filter((a) => a.enabled && a.manifestUrl && a.kind !== 'sports')
     .map((a) => ({
       ...a,
       manifestUrl: normalizeManifestUrl(a.manifestUrl),
@@ -1012,17 +1037,27 @@ addonRoutes.post('/addons/subtitles', async (c) => {
   // Hydrate missing manifests so newly imported subtitle addons (like SubSense) are discovered.
   const targetMap = new Map<
     string,
-    { name: string; base: string; isUserAddon: boolean; configurationRequired: boolean }
+    {
+      name: string;
+      base: string;
+      isUserAddon: boolean;
+      isDedicatedSubtitleAddon: boolean;
+      configurationRequired: boolean;
+    }
   >();
   await Promise.allSettled(
     enabledSafeAddons.map(async (addon) => {
       const manifest = await resolveSubtitleAddonManifest(c.env, addon);
+      const resources = manifest?.resources ?? [];
       const hasSubResource = manifest
-        ? (manifest.resources ?? []).some((r) =>
-            typeof r === 'string' ? r === 'subtitles' : r.name === 'subtitles',
-          )
+        ? resources.some((r) => (typeof r === 'string' ? r === 'subtitles' : r.name === 'subtitles'))
         : SUBTITLE_ADDON_NAME_RE.test(`${addon.name} ${addon.manifestUrl}`);
       if (!hasSubResource) return;
+      const hasStreamResource = manifest
+        ? resources.some((r) => (typeof r === 'string' ? r === 'stream' : r.name === 'stream'))
+        : false;
+      const isDedicatedSubtitleAddon =
+        !hasStreamResource || SUBTITLE_ADDON_NAME_RE.test(`${manifest?.name || addon.name} ${addon.manifestUrl}`);
       const base = addonBaseUrl(addon.manifestUrl);
       if (!targetMap.has(base)) {
         const configReq = Boolean(
@@ -1033,13 +1068,18 @@ addonRoutes.post('/addons/subtitles', async (c) => {
           name: manifest?.name || addon.name,
           base,
           isUserAddon: true,
+          isDedicatedSubtitleAddon,
           configurationRequired: configReq,
         });
       }
     }),
   );
 
-  const targets = Array.from(targetMap.values());
+  // Put dedicated subtitle addons (SubSense, SubDL, OpenSubtitles) FIRST so they win URL dedup
+  // and display their addon name clearly instead of being crowded out by multi-resource aggregators.
+  const targets = Array.from(targetMap.values()).sort(
+    (a, b) => Number(b.isDedicatedSubtitleAddon) - Number(a.isDedicatedSubtitleAddon),
+  );
 
   // Public Stremio OpenSubtitles v3 addon fallback when user has no subtitle addon installed
   if (targets.length === 0) {
@@ -1047,6 +1087,7 @@ addonRoutes.post('/addons/subtitles', async (c) => {
       name: 'OpenSubtitles v3',
       base: 'https://opensubtitles-v3.strem.io',
       isUserAddon: false,
+      isDedicatedSubtitleAddon: true,
       configurationRequired: false,
     });
   }
@@ -1144,9 +1185,16 @@ addonRoutes.post('/addons/subtitles', async (c) => {
 
     let items: StremioSubItem[] = [];
     let lastError: string | undefined;
+    const deadlineMs = Date.now() + 9000;
     for (const url of urlsToTry) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs < 1200) break;
+      const perTryTimeoutMs = Math.min(5500, remainingMs);
       try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+        const { response: res } = await fetchSafeExternal(url, {
+          headers: { Accept: 'application/json', 'User-Agent': 'CitadelTV/2.1' },
+          signal: AbortSignal.timeout(perTryTimeoutMs),
+        });
         if (!res.ok) {
           lastError = `HTTP ${res.status}`;
           continue;

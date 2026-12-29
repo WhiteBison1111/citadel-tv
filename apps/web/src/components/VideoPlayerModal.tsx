@@ -538,11 +538,12 @@ export const VideoPlayerModal: React.FC = () => {
     userManualSubChoiceRef.current = false;
   }, [activePlayback?.mediaId, activePlayback?.season, activePlayback?.episode, activePlayback?.currentStream?.id]);
 
-  // Prefer muxed embedded subtitle (100% frame-synced) when available & matching preferred language
+  // Prefer muxed embedded subtitle (100% frame-synced) ONLY when it matches preferred language.
+  // Never default to a wrong-language embedded track (e.g. Spanish when English is selected) —
+  // disable mismatched embedded subtitles so external preferred-language subs (e.g. SubSense) take over.
   useEffect(() => {
     if (
       userManualSubChoiceRef.current ||
-      activeEmbeddedSubId ||
       subtitleStyle.autoEnable === false ||
       subtitleStyle.language === 'Off' ||
       preferredSubLangs.length === 0 ||
@@ -556,7 +557,20 @@ export const VideoPlayerModal: React.FC = () => {
     const best =
       matchingEmbedded.find((t) => !/\b(forced|signs|songs)\b/i.test(t.label)) ??
       matchingEmbedded[0];
-    if (!best) return;
+    if (!best) {
+      if (activeEmbeddedSubId) {
+        setActiveEmbeddedSubId(null);
+      }
+      if (moviActive) {
+        void selectMoviSubtitleTrack(null);
+      } else if (embeddedMpv && nativeMpvActive) {
+        void getDesktopBridgeInfo()?.mpv?.setSubtitleTrack?.('no');
+      } else {
+        void selectPlayerTrack('subtitle', '-1');
+      }
+      return;
+    }
+    if (activeEmbeddedSubId === best.id) return;
     setActiveExternalSubId(null);
     setActiveEmbeddedSubId(best.id);
     if (moviActive) {
@@ -575,6 +589,43 @@ export const VideoPlayerModal: React.FC = () => {
     moviActive,
     embeddedMpv,
     nativeMpvActive,
+  ]);
+
+  // Auto-select matching external subtitle (e.g. SubSense) whenever no preferred embedded track exists
+  useEffect(() => {
+    if (
+      userManualSubChoiceRef.current ||
+      activeEmbeddedSubId ||
+      activeExternalSubId ||
+      subtitleStyle.autoEnable === false ||
+      subtitleStyle.language === 'Off' ||
+      preferredSubLangs.length === 0 ||
+      externalSubs.length === 0
+    ) {
+      return;
+    }
+    const hasMatchingEmbedded = embeddedTracks.subtitles.some((t) =>
+      matchesPreferredLanguages(t.lang, t.label, preferredSubLangs, false),
+    );
+    if (hasMatchingEmbedded) return;
+    const matching = externalSubs.filter((s) =>
+      matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
+    );
+    const preferredMatch =
+      matching.find((s) => !s.isForced && s.matchedRelease) ??
+      matching.find((s) => !s.isForced) ??
+      matching[0];
+    if (preferredMatch) {
+      setActiveExternalSubId(preferredMatch.id);
+    }
+  }, [
+    externalSubs,
+    embeddedTracks.subtitles,
+    preferredSubLangs,
+    subtitleStyle.autoEnable,
+    subtitleStyle.language,
+    activeEmbeddedSubId,
+    activeExternalSubId,
   ]);
 
   const supportsXRay = Boolean(
@@ -1948,12 +1999,22 @@ export const VideoPlayerModal: React.FC = () => {
           const selAud = (st.audioTracks ?? []).find((t) => t.selected);
           if (selAud) setActiveAudioTrackId(selAud.id);
           const selSub = (st.subtitleTracks ?? []).find((t) => t.selected);
-          if (selSub) setActiveEmbeddedSubId(selSub.id);
+          if (selSub) {
+            const subMatchesPref =
+              userManualSubChoiceRef.current ||
+              preferredSubLangs.length === 0 ||
+              matchesPreferredLanguages(selSub.lang, selSub.label, preferredSubLangs, false);
+            if (subMatchesPref) {
+              setActiveEmbeddedSubId(selSub.id);
+            } else if (!activeExternalSubId) {
+              void getDesktopBridgeInfo()?.mpv?.setSubtitleTrack?.('no');
+            }
+          }
         }
       });
     }, pollMs);
     return () => clearInterval(id);
-  }, [nativeMpvActive, activePlayback, embeddedMpv]);
+  }, [nativeMpvActive, activePlayback, embeddedMpv, preferredSubLangs, activeExternalSubId]);
 
   // Dropped-frame watchdog: detects GPU/codec frame drops via VideoPlaybackQuality API
   useEffect(() => {
@@ -2214,7 +2275,8 @@ export const VideoPlayerModal: React.FC = () => {
     destroyPreloadVideo,
   ]);
 
-  // Up Next trigger at exact credits start (or last 20s fallback when no IntroDB outro exists)
+  // Up Next trigger at exact credits start (or scaled early-credits fallback when no IntroDB outro exists).
+  // Never trigger before an indexed post-credits scene finishes.
   useEffect(() => {
     if (
       !activePlayback ||
@@ -2225,14 +2287,30 @@ export const VideoPlayerModal: React.FC = () => {
     ) {
       return;
     }
+    const waitingForPostCredits =
+      segments?.postCredits != null && currentTime < segments.postCredits.endSec - 1;
     const inCreditsOutro =
+      !waitingForPostCredits &&
       segments?.outro != null &&
       currentTime >= segments.outro.startSec &&
       currentTime < (duration || segments.outro.endSec) - 1;
+    const afterPostCredits =
+      segments?.postCredits != null &&
+      currentTime >= segments.postCredits.endSec - 1 &&
+      currentTime < (duration || segments.postCredits.endSec + 10) - 1;
+    const fallbackWindowSec = duration <= 35 * 60 ? 55 : 75;
     const nearEndFallback =
-      !segments?.outro && duration > 60 && currentTime > 10 && duration - currentTime <= 20;
-    if (inCreditsOutro || nearEndFallback) {
+      !waitingForPostCredits &&
+      !segments?.outro &&
+      duration > 120 &&
+      currentTime > 30 &&
+      duration - currentTime <= fallbackWindowSec;
+    if (inCreditsOutro || afterPostCredits) {
       setUpNextCountdown(playback.autoPlayCountdownSec ?? 10);
+    } else if (nearEndFallback) {
+      const remSec = Math.max(5, Math.floor(duration - currentTime));
+      const baseCd = playback.autoPlayCountdownSec ?? 10;
+      setUpNextCountdown(Math.min(remSec, Math.max(baseCd, remSec - 15)));
     }
   }, [
     activePlayback,
@@ -2240,6 +2318,7 @@ export const VideoPlayerModal: React.FC = () => {
     playback.autoPlayNextEpisode,
     playback.autoPlayCountdownSec,
     segments?.outro,
+    segments?.postCredits,
     duration,
     currentTime,
     upNextDismissed,
@@ -4305,7 +4384,7 @@ export const VideoPlayerModal: React.FC = () => {
 
       {/* Accurate IntroDB Floating Skip Pill (Recap / Intro / Credits / Post-Credits) */}
       {(() => {
-        if (activePlayback.isLive || showXRay || upNextCountdown !== null || !segments) return null;
+        if (activePlayback.isLive || showXRay || upNextCountdown !== null) return null;
         const jumpTo = (sec: number) => {
           posRef.current.currentTime = sec;
           setCurrentTime(sec);
@@ -4323,7 +4402,7 @@ export const VideoPlayerModal: React.FC = () => {
           if (!seg) return false;
           const segDur = seg.endSec - seg.startSec;
           if (segDur < 5 || segDur > 210 || seg.startSec > 900) return false;
-          if (seg.confidence !== undefined && seg.confidence < 0.7) return false;
+          if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
           if (duration > 0 && (seg.startSec >= duration * 0.38 || seg.endSec >= duration * 0.5)) return false;
           return true;
         };
@@ -4331,9 +4410,9 @@ export const VideoPlayerModal: React.FC = () => {
           if (!seg) return false;
           const segDur = seg.endSec - seg.startSec;
           const maxOutro = isSeries ? 360 : 900;
-          const minFrac = isSeries ? 0.72 : 0.65;
+          const minFrac = isSeries ? 0.68 : 0.65;
           if (segDur < 5 || segDur > maxOutro) return false;
-          if (seg.confidence !== undefined && seg.confidence < 0.7) return false;
+          if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
           if (duration > 0 && seg.startSec < duration * minFrac) return false;
           return true;
         };
@@ -4341,62 +4420,96 @@ export const VideoPlayerModal: React.FC = () => {
           if (!seg) return false;
           const segDur = seg.endSec - seg.startSec;
           if (segDur < 5 || segDur > 240 || seg.startSec > 600) return false;
-          if (seg.confidence !== undefined && seg.confidence < 0.7) return false;
+          if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
           if (duration > 0 && seg.endSec >= duration * 0.4) return false;
           return true;
         };
 
+        const hasSafeOutro = isSafeOutro(segments?.outro);
+        const fallbackCreditsWindowSec = duration <= 35 * 60 ? 55 : 75;
         let action: { key: string; label: string; onAction: () => void } | null = null;
         if (
-          isSafeRecap(segments.recap) &&
-          currentTime >= segments.recap!.startSec &&
-          currentTime < segments.recap!.endSec - 1
+          isSafeRecap(segments?.recap) &&
+          currentTime >= segments!.recap!.startSec &&
+          currentTime < segments!.recap!.endSec - 1
         ) {
-          const endSec = Math.min(segments.recap!.endSec, duration > 0 ? duration - 1 : segments.recap!.endSec);
+          const endSec = Math.min(segments!.recap!.endSec, duration > 0 ? duration - 1 : segments!.recap!.endSec);
           action = { key: 'recap', label: `Skip Recap → ${formatTime(endSec)}`, onAction: () => jumpTo(endSec) };
         } else if (
-          isSafeIntro(segments.intro) &&
-          currentTime >= segments.intro!.startSec &&
-          currentTime < segments.intro!.endSec - 1
+          isSafeIntro(segments?.intro) &&
+          currentTime >= segments!.intro!.startSec &&
+          currentTime < segments!.intro!.endSec - 1
         ) {
-          const endSec = Math.min(segments.intro!.endSec, duration > 0 ? duration - 1 : segments.intro!.endSec);
+          const endSec = Math.min(segments!.intro!.endSec, duration > 0 ? duration - 1 : segments!.intro!.endSec);
           action = { key: 'intro', label: `Skip Intro → ${formatTime(endSec)}`, onAction: () => jumpTo(endSec) };
         } else if (
-          isSafeOutro(segments.outro) &&
-          currentTime >= segments.outro!.startSec &&
-          currentTime < segments.outro!.endSec - 1
+          segments?.postCredits &&
+          currentTime < segments.postCredits.startSec - 2 &&
+          ((hasSafeOutro && currentTime >= segments.outro!.startSec) ||
+            (!hasSafeOutro &&
+              duration > 0 &&
+              currentTime >= Math.max(segments.postCredits.startSec - 480, duration * 0.8)))
         ) {
-          if (segments.postCredits && segments.postCredits.startSec > currentTime) {
-            const pcStart = segments.postCredits.startSec;
-            action = {
-              key: 'post-credits',
-              label: `Skip Outro · Post-Credits → ${formatTime(pcStart)}`,
-              onAction: () => jumpTo(pcStart),
-            };
-          } else if (duration > 0 && segments.outro!.endSec < duration - 12) {
-            const outroEnd = Math.min(segments.outro!.endSec, duration - 1);
+          const pcStart = segments.postCredits.startSec;
+          action = {
+            key: 'post-credits',
+            label: `Skip to Post-Credits → ${formatTime(pcStart)}`,
+            onAction: () => jumpTo(pcStart),
+          };
+        } else if (
+          !isSeries &&
+          hasSafeOutro &&
+          currentTime >= segments!.outro!.startSec &&
+          currentTime < segments!.outro!.endSec - 2 &&
+          duration > 0 &&
+          segments!.outro!.endSec < duration - 25
+        ) {
+          // Movies: ONLY offer Skip Credits when outro.endSec lands before a post-credits scene (well before EOF).
+          // Never skip to the end of credits or past unindexed post-credits scenes.
+          const outroEnd = segments!.outro!.endSec;
+          const segKey =
+            segments?.postCredits && currentTime >= segments.postCredits.endSec
+              ? 'post-credits-2'
+              : 'post-credits-outro';
+          action = {
+            key: segKey,
+            label: `Skip to Post-Credits → ${formatTime(outroEnd)}`,
+            onAction: () => jumpTo(outroEnd),
+          };
+        } else if (
+          isSeries &&
+          hasSafeOutro &&
+          currentTime >= segments!.outro!.startSec &&
+          currentTime < segments!.outro!.endSec - 1
+        ) {
+          if (duration > 0 && segments!.outro!.endSec < duration - 15) {
+            const outroEnd = Math.min(segments!.outro!.endSec, duration - 1);
             action = {
               key: 'outro',
-              label: `Skip Outro → ${formatTime(outroEnd)}`,
+              label: `Skip Credits → ${formatTime(outroEnd)}`,
               onAction: () => jumpTo(outroEnd),
             };
           } else if (nextEpisode) {
             action = {
               key: 'outro-next',
-              label: 'Skip Outro · Next Episode',
+              label: 'Skip Credits · Next Episode',
               onAction: () => void handlePlayEpisode(nextEpisode.idx),
             };
-          } else {
-            const outroEnd = Math.min(segments.outro!.endSec, duration > 0 ? duration - 1 : segments.outro!.endSec);
-            action = {
-              key: 'outro',
-              label: `Skip Outro → ${formatTime(outroEnd)}`,
-              onAction: () => {
-                if (duration > 0 && outroEnd >= duration - 3) handleClose();
-                else jumpTo(outroEnd);
-              },
-            };
           }
+        } else if (
+          isSeries &&
+          !hasSafeOutro &&
+          nextEpisode &&
+          playback.autoPlayNextEpisode === false &&
+          duration > 120 &&
+          currentTime > 30 &&
+          duration - currentTime <= fallbackCreditsWindowSec
+        ) {
+          action = {
+            key: 'outro-next',
+            label: 'Skip Credits · Next Episode',
+            onAction: () => void handlePlayEpisode(nextEpisode.idx),
+          };
         }
 
         if (!action || dismissedSegmentKey === action.key) return null;

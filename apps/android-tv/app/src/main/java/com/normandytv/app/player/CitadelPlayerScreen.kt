@@ -831,19 +831,29 @@ fun CitadelPlayerScreen(
         subChoices = sList
 
         // Auto-enable preferred embedded subtitles (100% frame-synced). External addon subtitles run as a sidecar overlay.
-        if (!autoSubApplied && !userManuallyPickedSub && activeExternalSub == null && appearance.subtitlesEnabledByDefault && appearance.preferredSubLang != "off") {
+        // CRITICAL: Never let ExoPlayer default to a wrong-language embedded track (e.g. Spanish when English is selected).
+        if (!userManuallyPickedSub && activeExternalSub == null && appearance.subtitlesEnabledByDefault && appearance.preferredSubLang != "off") {
             val matching = sList.filter { !it.isOff && matchesLang(it.lang, it.label, appearance.preferredSubLang) }
             val preferredSub = matching.firstOrNull { !it.isForced }
                 ?: matching.firstOrNull()
             if (preferredSub != null) {
-                autoSubApplied = true
-                val grp = tracks.groups.getOrNull(preferredSub.groupIndex)?.mediaTrackGroup
-                if (grp != null) {
-                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .setOverrideForType(TrackSelectionOverride(grp, preferredSub.trackIndex))
-                        .build()
+                if (!autoSubApplied || !preferredSub.selected) {
+                    autoSubApplied = true
+                    val grp = tracks.groups.getOrNull(preferredSub.groupIndex)?.mediaTrackGroup
+                    if (grp != null) {
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(grp, preferredSub.trackIndex))
+                            .build()
+                    }
                 }
+            } else if (sList.any { !it.isOff && it.selected }) {
+                // Embedded tracks exist, but NONE match the user's preferred language — disable embedded text
+                // so wrong-language captions never render and external addon subtitles (e.g. SubSense) take over.
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
             }
         }
     }
@@ -872,11 +882,13 @@ fun CitadelPlayerScreen(
             audioSyncEngine.reset()
             sidecarSyncTrigger++
             sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
-            // Keep a matching embedded text track silently active in ExoPlayer (View.GONE on PlayerView)
+            // Keep a SAME-language embedded text track silently active in ExoPlayer (View.GONE on PlayerView)
             // so onCues() can cross-correlate and auto-sync external subtitle timing automatically.
+            // If only wrong-language embedded tracks exist (e.g. Spanish vs English), keep text disabled
+            // and let AudioSubtitleSyncEngine sync via PCM dialogue instead.
             val refSub = subChoices.firstOrNull {
                 !it.isOff && !it.isForced && matchesLang(it.lang, it.label, sub.lang)
-            } ?: subChoices.firstOrNull { !it.isOff && !it.isForced }
+            }
             if (refSub != null) {
                 val grp = player.currentTracks.groups.getOrNull(refSub.groupIndex)?.mediaTrackGroup
                 if (grp != null) {
@@ -885,6 +897,11 @@ fun CitadelPlayerScreen(
                         .setOverrideForType(TrackSelectionOverride(grp, refSub.trackIndex))
                         .build()
                 }
+            } else {
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
             }
             if (manual) {
                 skipToast = "Subtitles: ${sub.label} (${cues.size} lines)"
@@ -954,11 +971,15 @@ fun CitadelPlayerScreen(
         errorMsg = null
         isBuffering = true
         hasRenderedFirstFrame = false
+        autoSubApplied = false
+        autoExternalAttempted = false
         val streamMetaText = "${latestActiveStreamMeta?.rawTitle.orEmpty()} ${latestActiveStreamMeta?.subtitle.orEmpty()} $currentUrl"
         isRemuxOrDvP7Ref.set(
             Regex("dv[.\\s_-]?p7|profile[.\\s_-]?7|\\bremux\\b", RegexOption.IGNORE_CASE).containsMatchIn(streamMetaText),
         )
         preferHevcOverDvRef.set(forceHevcFallback)
+        // Start with embedded TEXT disabled so ExoPlayer never eagerly selects a wrong-language embedded
+        // subtitle (e.g. Spanish) before refreshTrackLists() checks for a preferred-language match.
         val params = player.trackSelectionParameters.buildUpon().apply {
             if (limitAudioTo51) {
                 setMaxAudioChannelCount(6)
@@ -966,11 +987,10 @@ fun CitadelPlayerScreen(
             if (appearance.preferredAudioLang.isNotBlank() && appearance.preferredAudioLang != "und") {
                 setPreferredAudioLanguage(appearance.preferredAudioLang)
             }
+            clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             if (appearance.subtitlesEnabledByDefault && appearance.preferredSubLang.isNotBlank() && appearance.preferredSubLang != "off") {
-                setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 setPreferredTextLanguage(appearance.preferredSubLang)
-            } else if (!appearance.subtitlesEnabledByDefault || appearance.preferredSubLang == "off") {
-                setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             }
         }.build()
         player.trackSelectionParameters = params
@@ -983,7 +1003,7 @@ fun CitadelPlayerScreen(
     }
 
     // Auto-select an external addon subtitle via sidecar overlay when the stream has no matching
-    // embedded subtitle track (e.g. MP4/HLS streams or foreign rips) and async addon subs arrive.
+    // embedded subtitle track (e.g. MP4/HLS streams, or MKVs that only carry Spanish/foreign embedded subs).
     LaunchedEffect(
         currentUrl,
         request.externalSubtitles,
@@ -1000,18 +1020,25 @@ fun CitadelPlayerScreen(
             return@LaunchedEffect
         }
         if (request.externalSubtitles.isEmpty()) return@LaunchedEffect
-        delay(650L)
+        delay(500L)
         val hasEmbeddedMatch = subChoices.any {
             !it.isOff && !it.isForced && matchesLang(it.lang, it.label, appearance.preferredSubLang)
         }
         if (hasEmbeddedMatch) return@LaunchedEffect
 
-        autoExternalAttempted = true
-        val preferredExt = request.externalSubtitles.filter {
+        // STRICT language match: never auto-load a wrong-language external subtitle either.
+        val forcedRe = Regex("\\b(forced|signs|songs)\\b", RegexOption.IGNORE_CASE)
+        val matchingExt = request.externalSubtitles.filter {
             matchesLang(it.lang, it.label, appearance.preferredSubLang)
-        }.ifEmpty { request.externalSubtitles }
+        }
+        if (matchingExt.isEmpty()) {
+            if (!request.externalSubsLoading) autoExternalAttempted = true
+            return@LaunchedEffect
+        }
+        val preferredExt = matchingExt.filter { !forcedRe.containsMatchIn(it.label) }.ifEmpty { matchingExt }
 
-        for (candidate in preferredExt.take(4)) {
+        autoExternalAttempted = true
+        for (candidate in preferredExt.take(5)) {
             val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(candidate.url)
             if (cues.isNotEmpty()) {
                 if (!userManuallyPickedSub && activeExternalSub == null) {
@@ -1024,6 +1051,11 @@ fun CitadelPlayerScreen(
                     audioSyncEngine.reset()
                     sidecarSyncTrigger++
                     sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
+                    // Ensure any wrong-language embedded track stays disabled while sidecar runs
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
                     skipToast = "Subtitles: ${candidate.label}"
                 }
                 break
@@ -1532,19 +1564,30 @@ fun CitadelPlayerScreen(
                     currentOnPrefetchNext()
                 }
             }
-            // Autoplay Up Next countdown at credits start (or last 20s fallback when no outro segment exists)
+            // Autoplay Up Next countdown at credits start (or scaled early-credits fallback when no IntroDB outro exists).
+            // Never trigger Up Next before an indexed post-credits scene finishes.
             if (liveApp.autoPlayNextEpisode && !liveReq.isLive && liveReq.nextEpisode != null && !upNextDismissed && !transitioningToNext && upNextCountdown == null) {
                 val durSecD = durMs / 1000.0
                 val isSeries = liveReq.mediaType.equals("series", true) || liveReq.mediaType.equals("tv", true)
                 val outroSeg = liveReq.segments?.outro
+                val postCreditsSeg = liveReq.segments?.postCredits
+                val waitingForPostCredits = postCreditsSeg != null && posSec < postCreditsSeg.endSec - 1.0
                 val validOutro = outroSeg != null && durSecD > 0.0 &&
-                    (outroSeg.confidence == null || outroSeg.confidence >= 0.7) &&
+                    (outroSeg.confidence == null || outroSeg.confidence >= 0.6) &&
                     (outroSeg.endSec - outroSeg.startSec) in 5.0..(if (isSeries) 360.0 else 900.0) &&
-                    outroSeg.startSec >= durSecD * (if (isSeries) 0.72 else 0.65)
-                val inCredits = validOutro && posSec >= outroSeg!!.startSec && posSec < durSecD - 1.0
-                val nearEndFallback = !validOutro && durMs > 60_000L && posMs > 10_000L && (durMs - posMs) <= 20_000L
-                if (inCredits || nearEndFallback) {
+                    outroSeg.startSec >= durSecD * (if (isSeries) 0.68 else 0.65)
+                val inCredits = !waitingForPostCredits && validOutro && posSec >= outroSeg!!.startSec && posSec < durSecD - 1.0
+                // Without IntroDB outro: surface Play Next when typical TV credits begin (55s left for <=35m episodes,
+                // 75s left for longer dramas) with a safe countdown that doesn't auto-cut late dialogue.
+                val fallbackWindowMs = if (durMs <= 35L * 60_000L) 55_000L else 75_000L
+                val nearEndFallback = !waitingForPostCredits && !validOutro && durMs > 120_000L && posMs > 30_000L && (durMs - posMs) <= fallbackWindowMs
+                val afterPostCredits = postCreditsSeg != null && posSec >= postCreditsSeg.endSec - 1.0 && posSec < durSecD - 1.0
+                if (inCredits || afterPostCredits) {
                     upNextCountdown = liveApp.autoPlayCountdownSec.coerceIn(5, 30)
+                } else if (nearEndFallback) {
+                    val remSec = ((durMs - posMs) / 1000L).toInt().coerceAtLeast(5)
+                    val baseCd = liveApp.autoPlayCountdownSec.coerceIn(5, 30)
+                    upNextCountdown = (remSec - 15).coerceAtLeast(baseCd).coerceAtMost(remSec)
                 }
             }
             if (controlsVisible && isPlaying && !showTracksDrawer && !showSourcesDrawer && !showXRayDrawer && !isScrubFocused && errorMsg == null) {
@@ -1560,7 +1603,7 @@ fun CitadelPlayerScreen(
         }
     }
 
-    val activeSkipSegment: Triple<String, String, Double>? = remember(posMs, durMs, request.segments, request.mediaType, dismissedSegmentKey) {
+    val activeSkipSegment: Triple<String, String, Double>? = remember(posMs, durMs, request.segments, request.mediaType, request.nextEpisode, appearance.autoPlayNextEpisode, dismissedSegmentKey) {
         val sec = posMs / 1000.0
         val durSec = durMs / 1000.0
         val isSeries = request.mediaType.equals("series", true) || request.mediaType.equals("tv", true)
@@ -1568,7 +1611,7 @@ fun CitadelPlayerScreen(
             if (seg == null) return false
             val d = seg.endSec - seg.startSec
             if (d < 5.0 || d > 210.0 || seg.startSec > 900.0) return false
-            if (seg.confidence != null && seg.confidence < 0.7) return false
+            if (seg.confidence != null && seg.confidence < 0.6) return false
             if (durSec > 0.0 && (seg.startSec >= durSec * 0.38 || seg.endSec >= durSec * 0.5)) return false
             return true
         }
@@ -1576,27 +1619,57 @@ fun CitadelPlayerScreen(
             if (seg == null) return false
             val d = seg.endSec - seg.startSec
             val maxOutro = if (isSeries) 360.0 else 900.0
-            val minFrac = if (isSeries) 0.72 else 0.65
+            val minFrac = if (isSeries) 0.68 else 0.65
             if (d < 5.0 || d > maxOutro) return false
-            if (seg.confidence != null && seg.confidence < 0.7) return false
+            if (seg.confidence != null && seg.confidence < 0.6) return false
             if (durSec > 0.0 && seg.startSec < durSec * minFrac) return false
             return true
         }
         val intro = request.segments?.intro
         val outro = request.segments?.outro
         val postCredits = request.segments?.postCredits
+        val hasSafeOutro = isSafeOutro(outro)
+        val fallbackCreditsWindowSec = if (durSec <= 35.0 * 60.0) 55.0 else 75.0
         val candidate = when {
             isSafeIntro(intro) && sec >= intro!!.startSec && sec < intro.endSec - 1.0 -> {
                 val target = if (durSec > 0.0) minOf(intro.endSec, durSec - 1.0) else intro.endSec
                 Triple("intro", "Skip Intro · → ${formatMs((target * 1000.0).toLong())}", target)
             }
-            isSafeOutro(outro) && sec >= outro!!.startSec && sec < outro.endSec - 1.0 -> {
-                if (postCredits != null && postCredits.startSec > sec) {
-                    Triple("post-credits", "Skip Outro · Post-Credits", postCredits.startSec)
+            // Upcoming post-credits scene (works for BOTH movies like Marvel AND post-credits TV episodes)
+            postCredits != null && sec < postCredits.startSec - 2.0 && (
+                (hasSafeOutro && sec >= outro!!.startSec) ||
+                    (!hasSafeOutro && durSec > 0.0 && sec >= maxOf(postCredits.startSec - 480.0, durSec * 0.80))
+                ) -> {
+                Triple(
+                    "post-credits",
+                    "Skip to Post-Credits · → ${formatMs((postCredits.startSec * 1000.0).toLong())}",
+                    postCredits.startSec,
+                )
+            }
+            // Movie outro: ONLY offer Skip Credits if outro.endSec lands well before EOF (meaning a post-credits
+            // scene begins at outro.endSec). NEVER skip to the end of a movie or past unindexed post-credits!
+            !isSeries && hasSafeOutro && sec >= outro!!.startSec && sec < outro.endSec - 2.0 && durSec > 0.0 && outro.endSec < durSec - 25.0 -> {
+                val segKey = if (postCredits != null && sec >= postCredits.endSec) "post-credits-2" else "post-credits-outro"
+                Triple(
+                    segKey,
+                    "Skip to Post-Credits · → ${formatMs((outro.endSec * 1000.0).toLong())}",
+                    outro.endSec,
+                )
+            }
+            // Series outro when autoplay is disabled (or next episode not available): allow skipping credits
+            isSeries && hasSafeOutro && sec >= outro!!.startSec && sec < outro.endSec - 1.0 -> {
+                if (durSec > 0.0 && outro.endSec < durSec - 15.0) {
+                    Triple("outro", "Skip Credits · → ${formatMs((outro.endSec * 1000.0).toLong())}", outro.endSec)
+                } else if (request.nextEpisode != null) {
+                    Triple("outro-next", "Skip Credits · Next Episode", -1.0)
                 } else {
-                    val target = if (durSec > 0.0) minOf(outro.endSec, durSec - 1.0) else outro.endSec
-                    Triple("outro", "Skip Outro · → ${formatMs((target * 1000.0).toLong())}", target)
+                    null
                 }
+            }
+            // Series fallback when autoplay is disabled and no IntroDB outro exists
+            isSeries && !hasSafeOutro && request.nextEpisode != null && !appearance.autoPlayNextEpisode &&
+                durSec > 120.0 && sec > 30.0 && (durSec - sec) <= fallbackCreditsWindowSec -> {
+                Triple("outro-next", "Skip Credits · Next Episode", -1.0)
             }
             else -> null
         }
@@ -1669,11 +1742,11 @@ fun CitadelPlayerScreen(
     }
     val hiddenAudioCount = (audioChoices.size - filteredAudio.size).coerceAtLeast(0)
 
-    val filteredSubs = remember(subChoices, appearance.onlyShowPreferredSubs, appearance.preferredSubLang, showAllSubs) {
+    val filteredSubs = remember(subChoices, appearance.onlyShowPreferredSubs, appearance.preferredSubLang, showAllSubs, userManuallyPickedSub) {
         if (!appearance.onlyShowPreferredSubs || showAllSubs || appearance.preferredSubLang == "off") subChoices
         else subChoices.filter { ch ->
-            ch.isOff || ch.selected || matchesLang(ch.lang, ch.label, appearance.preferredSubLang)
-        }.ifEmpty { subChoices }
+            ch.isOff || (ch.selected && userManuallyPickedSub) || matchesLang(ch.lang, ch.label, appearance.preferredSubLang)
+        }
     }
     val filteredExternalSubs = remember(request.externalSubtitles, activeExternalSub, appearance.onlyShowPreferredSubs, appearance.preferredSubLang, showAllSubs) {
         if (!appearance.onlyShowPreferredSubs || showAllSubs || appearance.preferredSubLang == "off") {
@@ -1681,7 +1754,7 @@ fun CitadelPlayerScreen(
         } else {
             request.externalSubtitles.filter { ext ->
                 ext.id == activeExternalSub?.id || matchesLang(ext.lang, ext.label, appearance.preferredSubLang)
-            }.ifEmpty { request.externalSubtitles }
+            }
         }
     }
     val hiddenSubCount = (
@@ -2486,9 +2559,19 @@ fun CitadelPlayerScreen(
                         compact = false,
                         modifier = Modifier.focusRequester(skipSegmentFocusRequester),
                         onClick = {
-                            player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
-                            posMs = (targetSec * 1000.0).toLong().coerceAtLeast(0L)
-                            dismissedSegmentKey = segKey
+                            if (segKey == "outro-next" && request.nextEpisode != null) {
+                                if (!autoMarkedWatched && !currentRequest.isLive && durMs > 60_000L && posMs.toFloat() / durMs.toFloat() >= 0.60f) {
+                                    autoMarkedWatched = true
+                                    currentOnMarkWatched()
+                                }
+                                transitioningToNext = true
+                                dismissedSegmentKey = segKey
+                                currentOnPlayNext()
+                            } else {
+                                player.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
+                                posMs = (targetSec * 1000.0).toLong().coerceAtLeast(0L)
+                                dismissedSegmentKey = segKey
+                            }
                         },
                     )
                     TvPillButton(
@@ -2673,11 +2756,11 @@ fun CitadelPlayerScreen(
                                 showTracksDrawer = false
                             }
                         }
-                        if (filteredExternalSubs.isNotEmpty() || sidecarLoading) {
+                        if (filteredExternalSubs.isNotEmpty() || sidecarLoading || request.externalSubsLoading) {
                             item {
                                 Spacer(Modifier.height(10.dp))
                                 Text(
-                                    if (sidecarLoading) {
+                                    if (sidecarLoading || request.externalSubsLoading) {
                                         "EXTERNAL SUBTITLES · Loading..."
                                     } else {
                                         "EXTERNAL SUBTITLES (${filteredExternalSubs.size})"

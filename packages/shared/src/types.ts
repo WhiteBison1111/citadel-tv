@@ -901,6 +901,8 @@ export interface MediaSegments {
   recap: MediaTimeSegment | null;
   outro: MediaTimeSegment | null;
   postCredits: MediaTimeSegment | null;
+  hasMidCredits?: boolean;
+  hasPostCredits?: boolean;
   noIntro?: boolean;
   noOutro?: boolean;
   source: 'introdb' | 'none';

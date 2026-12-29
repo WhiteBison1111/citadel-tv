@@ -361,6 +361,8 @@ data class MediaSegments(
     val recap: MediaSegment? = null,
     val outro: MediaSegment? = null,
     val postCredits: MediaSegment? = null,
+    val hasMidCredits: Boolean = false,
+    val hasPostCredits: Boolean = false,
 )
 
 @Serializable
@@ -674,6 +676,7 @@ data class PlaybackRequest(
     val isLive: Boolean = false,
     val startPositionSec: Int = 0,
     val externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
+    val externalSubsLoading: Boolean = false,
     val streams: List<ResolvedStream> = emptyList(),
     val segments: MediaSegments? = null,
     val sponsorSegments: List<SponsorBlockSegment> = emptyList(),

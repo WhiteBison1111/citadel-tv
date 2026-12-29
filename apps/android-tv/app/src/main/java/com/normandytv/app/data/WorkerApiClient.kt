@@ -567,17 +567,19 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                 releaseYear?.takeIf { it.isNotBlank() }?.let { put("releaseYear", it.trim()) }
             }
             putJsonArray("addons") {
-                addons.filter { it.enabled && it.manifestUrl.isNotBlank() }.forEach { a ->
-                    add(
-                        buildJsonObject {
-                            put("id", a.id)
-                            put("name", a.name)
-                            put("manifestUrl", a.manifestUrl)
-                            put("enabled", true)
-                            put("kind", a.kind)
-                        },
-                    )
-                }
+                addons
+                    .filter { it.enabled && it.manifestUrl.isNotBlank() && !it.kind.equals("sports", ignoreCase = true) }
+                    .forEach { a ->
+                        add(
+                            buildJsonObject {
+                                put("id", a.id)
+                                put("name", a.name)
+                                put("manifestUrl", a.manifestUrl)
+                                put("enabled", true)
+                                put("kind", a.kind)
+                            },
+                        )
+                    }
             }
         }.toString()
         val obj = postJson("/api/addons/streams", body)
@@ -626,17 +628,19 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
                 }
             }
             putJsonArray("addons") {
-                addons.filter { it.enabled && it.manifestUrl.isNotBlank() }.forEach { a ->
-                    add(
-                        buildJsonObject {
-                            put("id", a.id)
-                            put("name", a.name)
-                            put("manifestUrl", a.manifestUrl)
-                            put("enabled", true)
-                            put("kind", a.kind)
-                        },
-                    )
-                }
+                addons
+                    .filter { it.enabled && it.manifestUrl.isNotBlank() && !it.kind.equals("sports", ignoreCase = true) }
+                    .forEach { a ->
+                        add(
+                            buildJsonObject {
+                                put("id", a.id)
+                                put("name", a.name)
+                                put("manifestUrl", a.manifestUrl)
+                                put("enabled", true)
+                                put("kind", a.kind)
+                            },
+                        )
+                    }
             }
         }.toString()
         return runCatching {

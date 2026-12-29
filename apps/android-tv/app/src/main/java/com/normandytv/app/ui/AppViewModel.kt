@@ -1728,6 +1728,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             url = directUrl,
                             startPositionSec = resolvedResumeSec,
                             externalSubtitles = emptyList(),
+                            externalSubsLoading = true,
                             streams = orderedStreams,
                             segments = null,
                             imdbId = baseImdb,
@@ -1736,11 +1737,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         ),
                     )
                 }
-                // Fetch ALL external subtitle addons asynchronously (generous 15s timeout so slow addons like
+                // Fetch ALL external subtitle addons asynchronously (generous 18s timeout so slow addons like
                 // SubSense / AIOStreams / OpenSubtitles always load and attach via buffer-preserving sidecar).
                 launch {
                     val fetchedSubs = runCatching {
-                        withTimeoutOrNull(15_000L) {
+                        withTimeoutOrNull(18_000L) {
                             workerApi.fetchSubtitles(
                                 addons = _state.value.addons,
                                 type = item.type,
@@ -1754,14 +1755,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                     }.getOrNull().orEmpty()
-                    if (fetchedSubs.isNotEmpty()) {
-                        _state.update {
-                            val ap = it.activePlayback
-                            if (ap != null && ap.mediaId == item.id && ap.url == directUrl) {
-                                it.copy(activePlayback = ap.copy(externalSubtitles = fetchedSubs))
-                            } else {
-                                it
-                            }
+                    _state.update {
+                        val ap = it.activePlayback
+                        if (
+                            ap != null &&
+                            ap.mediaId == item.id &&
+                            ap.season == resolvedSeason &&
+                            ap.episode == resolvedEpisode
+                        ) {
+                            it.copy(
+                                activePlayback = ap.copy(
+                                    externalSubtitles = fetchedSubs.ifEmpty { ap.externalSubtitles },
+                                    externalSubsLoading = false,
+                                ),
+                            )
+                        } else {
+                            it
                         }
                     }
                 }

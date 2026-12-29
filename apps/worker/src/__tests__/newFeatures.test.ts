@@ -1149,4 +1149,156 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     const data = (await okRes.json()) as { subtitles: Array<{ url: string }> };
     expect(data.subtitles).toHaveLength(1);
   });
+
+  it('skips sports addons, prioritizes SubSense, and keeps episode-titled SubSense subs across multi-season air years', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        requestedUrls.push(url);
+        if (url.includes('sports.example')) {
+          throw new Error('sports addon should never be queried for subtitles');
+        }
+        if (url.endsWith('/manifest.json')) {
+          if (url.includes('subsense.nepiraw.com')) {
+            return new Response(
+              JSON.stringify({ id: 'com.subsense.nepiraw', name: 'SubSense', resources: ['subtitles'] }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({ id: 'com.aio', name: 'AIOStreams', resources: ['stream', 'subtitles'] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('subsense.nepiraw.com')) {
+          return new Response(
+            JSON.stringify({
+              subtitles: [
+                {
+                  id: 'ss-1',
+                  url: 'https://dl.opensubtitles.org/file/1953247078.srt',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Beyond Good And Evil (Part 3) 1995.srt',
+                  releaseName: 'Beyond Good And Evil (Part 3) 1995',
+                },
+                {
+                  id: 'ss-2',
+                  url: 'https://dl.opensubtitles.org/file/1957139358.srt',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · S04E14 - Beyond Good And Evil.srt',
+                  releaseName: 'S04E14 - Beyond Good And Evil',
+                },
+                {
+                  id: 'ss-wrong-ep',
+                  url: 'https://dl.opensubtitles.org/file/999.srt',
+                  lang: 'eng',
+                  label: 'X-Men S04E15 Wrong Episode.srt',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        // AIOStreams returns duplicate URL — SubSense must win attribution
+        return new Response(
+          JSON.stringify({
+            subtitles: [
+              {
+                id: 'aio-dup',
+                url: 'https://dl.opensubtitles.org/file/1957139358.srt',
+                lang: 'eng',
+                label: 'S04E14 - Beyond Good And Evil.srt',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/addons/subtitles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'series',
+          id: 'tt0103584:4:14',
+          title: 'X-Men',
+          releaseYear: '1992',
+          season: 4,
+          episode: 14,
+          preferredLanguages: ['en'],
+          addons: [
+            { id: 'sp', name: 'Sports', manifestUrl: 'https://sports.example/manifest.json', enabled: true, kind: 'sports' },
+            { id: 'aio', name: 'AIOStreams', manifestUrl: 'https://aio.example/cfg/manifest.json', enabled: true, kind: 'nuvio' },
+            { id: 'ss', name: 'SubSense', manifestUrl: 'https://subsense.nepiraw.com/cfg/manifest.json', enabled: true, kind: 'nuvio' },
+          ],
+        }),
+      },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      subtitles: Array<{ url: string; addonName?: string }>;
+      sources: Array<{ name: string; count: number }>;
+    };
+    expect(requestedUrls.some((u) => u.includes('sports.example'))).toBe(false);
+    expect(data.subtitles).toHaveLength(2);
+    expect(data.subtitles.every((s) => s.addonName === 'SubSense')).toBe(true);
+  });
+
+  it('returns IntroDB movie post-credits and TMDB stinger flags from /api/segments', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('api.introdb.app/segments')) {
+          return new Response(
+            JSON.stringify({
+              intro: null,
+              recap: null,
+              outro: { start_sec: 8405, end_sec: 8479, confidence: 1 },
+              post_credits: { start_sec: 8482, end_sec: 8577, confidence: 1 },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/find/tt6791350')) {
+          return new Response(JSON.stringify({ movie_results: [{ id: 447365 }] }), { status: 200 });
+        }
+        if (url.includes('/movie/447365/keywords')) {
+          return new Response(
+            JSON.stringify({
+              keywords: [
+                { id: 179431, name: 'duringcreditsstinger' },
+                { id: 179430, name: 'aftercreditsstinger' },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/segments?id=tt6791350&type=movie',
+      { headers: { 'X-TMDB-Key': 'test-key' } },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      outro: { startSec: number; endSec: number } | null;
+      postCredits: { startSec: number; endSec: number } | null;
+      hasMidCredits?: boolean;
+      hasPostCredits?: boolean;
+    };
+    expect(data.outro?.startSec).toBe(8405);
+    expect(data.postCredits?.startSec).toBe(8482);
+    expect(data.hasMidCredits).toBe(true);
+    expect(data.hasPostCredits).toBe(true);
+  });
 });
