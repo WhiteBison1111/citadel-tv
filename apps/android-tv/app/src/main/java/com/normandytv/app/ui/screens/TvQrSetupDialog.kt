@@ -103,9 +103,10 @@ fun TvQrSetupDialog(
         } else null
         val lanToken = if (localStart.ok) localStart.token else null
 
-        // If Worker is configured, also start the relay so phone + TV work even on different networks
+        // If Worker is configured, also start the relay and bind SHA-256(ephKey) to the code server-side
+        val keyHash = QrAuthCrypto.hashEphemeralKey(ephKey)
         val relayStart = if (state.workerConfigured) {
-            runCatching { vm.workerApi.startTvQrLogin("Android TV") }.getOrNull()
+            runCatching { vm.workerApi.startTvQrLogin("Android TV", keyHash) }.getOrNull()
         } else null
 
         val appBase = listOf(

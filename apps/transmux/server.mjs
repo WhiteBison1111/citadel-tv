@@ -64,9 +64,12 @@ function sendJson(res, status, data) {
 }
 
 function isPrivateIp(host) {
-  const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
+  const clean = host.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (
+    !clean ||
     clean === 'localhost' ||
+    clean === 'metadata' ||
+    clean === 'instance-data' ||
     clean === '::' ||
     clean === '::1' ||
     clean.endsWith('.local') ||
@@ -79,10 +82,11 @@ function isPrivateIp(host) {
   if (clean.includes(':')) {
     if (/^f[cd][0-9a-f]{2}:/.test(clean) || /^fe[89ab][0-9a-f]:/.test(clean)) return true; // fc00::/7 + fe80::/10
     if (/^ff[0-9a-f]{2}:/.test(clean)) return true; // Multicast
+    if (/^2001:(0*db8|0*):/.test(clean) || /^2002:/.test(clean) || /^64:ff9b:/.test(clean)) return true;
     if (clean.startsWith('::ffff:')) {
-      const mapped = clean.slice('::ffff:'.length);
+      const mapped = clean.slice('::ffff:'.length).replace(/^0:/, '');
       if (net.isIPv4(mapped)) return isPrivateIp(mapped);
-      if (/^7f00:/.test(mapped) || /^a9fe:/.test(mapped) || /^c0a8:/.test(mapped)) return true;
+      if (/^(0*7f|0*0a|0*a9fe|0*c0a8|0*ac1[0-9a-f]|0*64[4-7][0-9a-f])/.test(mapped)) return true;
     }
     return false;
   }
@@ -386,7 +390,7 @@ function pickPreferredAudioIdx(tracks, preferredLang) {
   if (!preferredLang || !Array.isArray(tracks) || tracks.length <= 1) return 0;
   const code = String(preferredLang).trim().toLowerCase();
   if (!code) return 0;
-  const aliases = {
+  const aliasMap = {
     en: ['en', 'eng', 'english'],
     es: ['es', 'spa', 'esp', 'spanish', 'lat', 'latino'],
     fr: ['fr', 'fra', 'fre', 'french', 'vff', 'vfq'],
@@ -403,10 +407,14 @@ function pickPreferredAudioIdx(tracks, preferredLang) {
     ar: ['ar', 'ara', 'arabic'],
     zh: ['zh', 'zho', 'chi', 'chinese', 'cmn'],
     uk: ['uk', 'ukr', 'ukrainian'],
-  }[code] || [code];
+  };
+  const aliases = Object.prototype.hasOwnProperty.call(aliasMap, code) ? aliasMap[code] : [code];
   const match = tracks.find((t) => {
     const hay = `${t.language || ''} ${t.title || ''}`.toLowerCase();
-    return aliases.some((a) => new RegExp(`\\b${a}\\b`, 'i').test(hay));
+    return aliases.some((a) => {
+      const escaped = String(a).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\b${escaped}\\b`, 'i').test(hay);
+    });
   });
   return match ? match.audioIdx : 0;
 }

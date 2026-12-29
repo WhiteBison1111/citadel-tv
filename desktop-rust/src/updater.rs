@@ -33,6 +33,15 @@ pub fn get_info() -> Value {
     })
 }
 
+const DEFAULT_UPDATE_REPO: &str = "WhiteBison1111/citadel-tv";
+
+fn configured_update_repo() -> &'static str {
+    option_env!("GITHUB_UPDATE_REPO")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_UPDATE_REPO)
+}
+
 pub fn is_allowed_update_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
@@ -44,10 +53,12 @@ pub fn is_allowed_update_url(raw_url: &str) -> bool {
         return false;
     };
     let lower = host.to_ascii_lowercase();
-    lower == "github.com"
-        || lower == "objects.githubusercontent.com"
+    if lower == "github.com" {
+        let expected_prefix = format!("/{}/releases/", configured_update_repo().to_ascii_lowercase());
+        return parsed.path().to_ascii_lowercase().starts_with(&expected_prefix);
+    }
+    lower == "objects.githubusercontent.com"
         || lower == "release-assets.githubusercontent.com"
-        || lower.ends_with(".githubusercontent.com")
 }
 
 fn ps_single_quote(s: &str) -> String {
@@ -92,13 +103,19 @@ where
         .get("sha256")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| "Update metadata is missing a valid 64-character SHA-256 checksum".to_string())?;
 
     let temp_dir = std::env::temp_dir().join("citadel-tv-update");
     fs::create_dir_all(&temp_dir)
         .map_err(|e| format!("Could not create temp update folder: {e}"))?;
 
-    let new_exe = temp_dir.join("Citadel-TV-update.exe");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let new_exe = temp_dir.join(format!("Citadel-TV-update-{pid}-{nonce}.exe"));
     let _ = fs::remove_file(&new_exe);
 
     emit_event(json!({
@@ -157,12 +174,10 @@ where
         return Err("Downloaded file is not a valid Windows executable".to_string());
     }
 
-    if let Some(expected) = expected_sha {
-        let actual = compute_sha256_powershell(&new_exe)?;
-        if actual != expected {
-            let _ = fs::remove_file(&new_exe);
-            return Err("SHA-256 checksum mismatch for downloaded update".to_string());
-        }
+    let actual = compute_sha256_powershell(&new_exe)?;
+    if actual != expected_sha {
+        let _ = fs::remove_file(&new_exe);
+        return Err("SHA-256 checksum mismatch for downloaded update".to_string());
     }
 
     let current_exe = std::env::current_exe()
@@ -171,10 +186,9 @@ where
         .parent()
         .map(PathBuf::from)
         .ok_or_else(|| "Could not determine application directory".to_string())?;
-    let pid = std::process::id();
 
     // Only swap the executable itself; never touch citadel-app-url.txt, mpv/, ffmpeg/, or WebView2Loader.dll.
-    let script_path = temp_dir.join("apply-update.ps1");
+    let script_path = temp_dir.join(format!("apply-update-{pid}-{nonce}.ps1"));
     let script_content = format!(
         r#"$ErrorActionPreference = 'Stop'
 $oldPid = {pid}

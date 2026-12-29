@@ -23,7 +23,7 @@ import {
 } from '@normandy/shared';
 import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
 import { loadPublicIptvPresets } from '../remoteConfig.js';
-import { isSafeExternalUrl } from './proxy.js';
+import { fetchSafeExternal, isSafeExternalUrl } from './proxy.js';
 
 export const liveTvRoutes = new Hono<{ Bindings: WorkerEnv }>();
 
@@ -243,7 +243,15 @@ liveTvRoutes.post('/xtream/catalog', async (c) => {
     return c.json({ error: 'Valid Xtream server URL, username, and password are required' }, 400);
   }
 
-  const cacheKey = `livetv:xtream:cat:${quickHash(`${server}|${username}|${kind}|${categoryId ?? 'all'}`)}`;
+  const credDigest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${server}|${username}|${password}|${kind}|${categoryId ?? 'all'}`),
+  );
+  const credHashHex = Array.from(new Uint8Array(credDigest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
+  const cacheKey = `livetv:xtream:cat:v2:${credHashHex}`;
   const cached = await getCachedJson<{
     categories: XtreamVodCategory[];
     items: XtreamVodItem[];
@@ -256,11 +264,11 @@ liveTvRoutes.post('/xtream/catalog', async (c) => {
   const extra = categoryId && categoryId !== 'all' ? { category_id: categoryId } : undefined;
 
   try {
-    const [catRes, listRes] = await Promise.all([
-      fetch(buildXtreamPlayerApiUrl(server, username, password, catAction), {
+    const [{ response: catRes }, { response: listRes }] = await Promise.all([
+      fetchSafeExternal(buildXtreamPlayerApiUrl(server, username, password, catAction), {
         signal: AbortSignal.timeout(10000),
       }),
-      fetch(buildXtreamPlayerApiUrl(server, username, password, listAction, extra), {
+      fetchSafeExternal(buildXtreamPlayerApiUrl(server, username, password, listAction, extra), {
         signal: AbortSignal.timeout(14000),
       }),
     ]);

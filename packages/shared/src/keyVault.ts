@@ -141,7 +141,15 @@ export async function decryptKeyVault(
   envelope: EncryptedKeyVaultEnvelope,
   passphrase: string,
 ): Promise<SyncedByokKeys> {
-  if (!envelope || envelope.v !== 1 || envelope.alg !== 'AES-GCM-256' || envelope.kdf !== 'PBKDF2-SHA256') {
+  if (
+    !envelope ||
+    envelope.v !== 1 ||
+    envelope.alg !== 'AES-GCM-256' ||
+    envelope.kdf !== 'PBKDF2-SHA256' ||
+    !Number.isInteger(envelope.iterations) ||
+    envelope.iterations < 10_000 ||
+    envelope.iterations > 1_000_000
+  ) {
     throw new Error('Unsupported or corrupted key vault format.');
   }
   const normalized = passphrase.trim();

@@ -1,6 +1,8 @@
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -164,6 +166,61 @@ fn resolve_ffmpeg_path() -> PathBuf {
     candidates.into_iter().next().unwrap_or_else(|| PathBuf::from("ffmpeg\\ffmpeg.exe"))
 }
 
+fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0
+        || a == 10
+        || a == 127
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 224
+}
+
+fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    let segs = ip.segments();
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return true;
+    }
+    if (segs[0] & 0xfe00) == 0xfc00 || (segs[0] & 0xffc0) == 0xfe80 {
+        return true; // ULA fc00::/7 or link-local fe80::/10
+    }
+    if segs[0] == 0x2001 && (segs[1] == 0x0db8 || segs[1] == 0x0000) {
+        return true; // Documentation or Teredo
+    }
+    if segs[0] == 0x2002 {
+        let v4 = Ipv4Addr::new(
+            (segs[1] >> 8) as u8,
+            (segs[1] & 0xff) as u8,
+            (segs[2] >> 8) as u8,
+            (segs[2] & 0xff) as u8,
+        );
+        return is_blocked_ipv4(v4);
+    }
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_blocked_ipv4(v4);
+    }
+    // IPv4-translated ::ffff:0:0:0/96 or NAT64 64:ff9b::/96
+    if (segs[0..4].iter().all(|&s| s == 0) && segs[4] == 0xffff && segs[5] == 0)
+        || (segs[0] == 0x0064 && segs[1] == 0xff9b && (segs[2] == 0 || segs[2] == 1))
+    {
+        let v4 = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        return is_blocked_ipv4(v4);
+    }
+    false
+}
+
 fn is_safe_http_url(raw: &str) -> bool {
     let Ok(parsed) = Url::parse(raw) else {
         return false;
@@ -175,41 +232,55 @@ fn is_safe_http_url(raw: &str) -> bool {
     let Some(host_raw) = parsed.host_str() else {
         return false;
     };
-    let host = host_raw.trim_matches(['[', ']']).to_lowercase();
-    if host == "localhost"
-        || host == "::1"
+    let host = host_raw.trim_matches(['[', ']']).trim_end_matches('.').to_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host == "metadata"
+        || host == "instance-data"
         || host.ends_with(".local")
         || host.ends_with(".internal")
         || host.ends_with(".localhost")
+        || host.ends_with(".home.arpa")
     {
         return false;
     }
-    if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        let [a, b, _, _] = ip.octets();
-        if a == 0 || a == 10 || a == 127 {
-            return false;
-        }
-        if a == 169 && b == 254 {
-            return false;
-        }
-        if a == 192 && b == 168 {
-            return false;
-        }
-        if a == 172 && (16..=31).contains(&b) {
-            return false;
-        }
-        if a == 100 && (64..=127).contains(&b) {
-            return false;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => !is_blocked_ipv4(v4),
+            IpAddr::V6(v6) => !is_blocked_ipv6(v6),
+        };
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    if let Ok(addrs) = (host.as_str(), port).to_socket_addrs() {
+        for addr in addrs {
+            let blocked = match addr.ip() {
+                IpAddr::V4(v4) => is_blocked_ipv4(v4),
+                IpAddr::V6(v6) => is_blocked_ipv6(v6),
+            };
+            if blocked {
+                return false;
+            }
         }
     }
     true
 }
 
-fn cors_headers() -> Vec<Header> {
+fn generate_launch_token() -> String {
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u32(std::process::id());
+    let a = h1.finish();
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(a.rotate_left(17));
+    let b = h2.finish();
+    format!("{a:016x}{b:016x}")
+}
+
+fn cors_headers(allowed_origin: &str) -> Vec<Header> {
     vec![
-        Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap(),
+        Header::from_bytes("Access-Control-Allow-Origin", allowed_origin).unwrap(),
+        Header::from_bytes("Vary", "Origin").unwrap(),
         Header::from_bytes("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS").unwrap(),
-        Header::from_bytes("Access-Control-Allow-Headers", "Range, Content-Type, Accept, *").unwrap(),
+        Header::from_bytes("Access-Control-Allow-Headers", "Range, Content-Type, Accept").unwrap(),
         Header::from_bytes(
             "Access-Control-Expose-Headers",
             "Content-Length, Content-Type, X-Thumb-Exact, X-Thumb-Sec",
@@ -219,12 +290,12 @@ fn cors_headers() -> Vec<Header> {
     ]
 }
 
-fn respond_json(req: tiny_http::Request, status: u16, body: serde_json::Value) {
+fn respond_json(req: tiny_http::Request, allowed_origin: &str, status: u16, body: serde_json::Value) {
     let text = body.to_string();
     let mut resp = Response::from_string(text).with_status_code(StatusCode(status));
     resp.add_header(Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap());
     resp.add_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
-    for h in cors_headers() {
+    for h in cors_headers(allowed_origin) {
         resp.add_header(h);
     }
     let _ = req.respond(resp);
@@ -232,6 +303,7 @@ fn respond_json(req: tiny_http::Request, status: u16, body: serde_json::Value) {
 
 fn respond_jpeg(
     req: tiny_http::Request,
+    allowed_origin: &str,
     jpg: Vec<u8>,
     exact: bool,
     matched_sec: i64,
@@ -252,7 +324,7 @@ fn respond_jpeg(
         )
         .unwrap(),
     );
-    for h in cors_headers() {
+    for h in cors_headers(allowed_origin) {
         resp.add_header(h);
     }
     let _ = req.respond(resp);
@@ -412,7 +484,7 @@ fn build_prewarm_schedule(duration_sec: i64, focus_sec: i64) -> Vec<i64> {
     buckets
 }
 
-pub fn start_thumb_server() -> String {
+pub fn start_thumb_server(allowed_origin: String) -> String {
     let server = match Server::http("127.0.0.1:0") {
         Ok(s) => s,
         Err(_) => return String::new(),
@@ -421,7 +493,8 @@ pub fn start_thumb_server() -> String {
         Some(addr) => addr.port(),
         None => return String::new(),
     };
-    let base_url = format!("http://127.0.0.1:{port}");
+    let token_prefix = format!("/t-{}", generate_launch_token());
+    let base_url = format!("http://127.0.0.1:{port}{token_prefix}");
     let ffmpeg_path = resolve_ffmpeg_path();
     let cache = Arc::new(Mutex::new(ThumbCache::new()));
     let semaphore = Arc::new(Semaphore::new(MAX_FFMPEG_WORKERS));
@@ -435,11 +508,13 @@ pub fn start_thumb_server() -> String {
             let semaphore = Arc::clone(&semaphore);
             let interactive_inflight = Arc::clone(&interactive_inflight);
             let prewarm_gen = Arc::clone(&prewarm_gen);
+            let token_prefix = token_prefix.clone();
+            let allowed_origin = allowed_origin.clone();
 
             thread::spawn(move || {
                 if *req.method() == Method::Options {
                     let mut resp = Response::empty(StatusCode(204));
-                    for h in cors_headers() {
+                    for h in cors_headers(&allowed_origin) {
                         resp.add_header(h);
                     }
                     let _ = req.respond(resp);
@@ -447,21 +522,27 @@ pub fn start_thumb_server() -> String {
                 }
 
                 if *req.method() != Method::Get && *req.method() != Method::Head {
-                    respond_json(req, 405, json!({ "ok": false, "error": "Method not allowed" }));
+                    respond_json(req, &allowed_origin, 405, json!({ "ok": false, "error": "Method not allowed" }));
                     return;
                 }
 
                 let full = format!("http://127.0.0.1{}", req.url());
                 let Ok(parsed) = Url::parse(&full) else {
-                    respond_json(req, 400, json!({ "ok": false, "error": "Bad URL" }));
+                    respond_json(req, &allowed_origin, 400, json!({ "ok": false, "error": "Bad URL" }));
                     return;
                 };
 
-                let path = parsed.path();
+                let raw_path = parsed.path();
+                let Some(stripped) = raw_path.strip_prefix(&token_prefix) else {
+                    respond_json(req, &allowed_origin, 403, json!({ "ok": false, "error": "Forbidden" }));
+                    return;
+                };
+                let path = if stripped.is_empty() { "/" } else { stripped };
                 if path == "/health" || path == "/" {
                     let has_ffmpeg = ffmpeg_path.exists();
                     respond_json(
                         req,
+                        &allowed_origin,
                         200,
                         json!({
                             "ok": true,
@@ -493,11 +574,11 @@ pub fn start_thumb_server() -> String {
                     }
 
                     if !is_safe_http_url(&target_url) || !duration_sec.is_finite() || duration_sec < 30.0 {
-                        respond_json(req, 400, json!({ "ok": false, "error": "Invalid prewarm params" }));
+                        respond_json(req, &allowed_origin, 400, json!({ "ok": false, "error": "Invalid prewarm params" }));
                         return;
                     }
                     if !ffmpeg_path.exists() {
-                        respond_json(req, 404, json!({ "ok": false, "error": "ffmpeg unavailable" }));
+                        respond_json(req, &allowed_origin, 404, json!({ "ok": false, "error": "ffmpeg unavailable" }));
                         return;
                     }
 
@@ -511,7 +592,7 @@ pub fn start_thumb_server() -> String {
                     let queued = schedule.len();
                     let my_gen = prewarm_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
-                    respond_json(req, 200, json!({ "ok": true, "queued": queued, "focus": focus_round }));
+                    respond_json(req, &allowed_origin, 200, json!({ "ok": true, "queued": queued, "focus": focus_round }));
 
                     thread::spawn(move || {
                         for sec in schedule {
@@ -563,16 +644,16 @@ pub fn start_thumb_server() -> String {
                     }
 
                     if !is_safe_http_url(&target_url) {
-                        respond_json(req, 400, json!({ "ok": false, "error": "Invalid URL" }));
+                        respond_json(req, &allowed_origin, 400, json!({ "ok": false, "error": "Invalid URL" }));
                         return;
                     }
                     if !ffmpeg_path.exists() {
-                        respond_json(req, 404, json!({ "ok": false, "error": "ffmpeg unavailable" }));
+                        respond_json(req, &allowed_origin, 404, json!({ "ok": false, "error": "ffmpeg unavailable" }));
                         return;
                     }
 
                     if let Some(cached) = cache.lock().ok().and_then(|c| c.get(&target_url, sec)) {
-                        respond_jpeg(req, cached, true, sec);
+                        respond_jpeg(req, &allowed_origin, cached, true, sec);
                         return;
                     }
 
@@ -582,10 +663,10 @@ pub fn start_thumb_server() -> String {
                             .ok()
                             .and_then(|c| c.get_nearest(&target_url, sec, 90))
                         {
-                            respond_jpeg(req, cached_near, false, matched_sec);
+                            respond_jpeg(req, &allowed_origin, cached_near, false, matched_sec);
                             return;
                         }
-                        respond_json(req, 404, json!({ "ok": false, "error": "No cached thumbnail near timestamp" }));
+                        respond_json(req, &allowed_origin, 404, json!({ "ok": false, "error": "No cached thumbnail near timestamp" }));
                         return;
                     }
 
@@ -594,7 +675,7 @@ pub fn start_thumb_server() -> String {
 
                     // Re-check cache after waiting on semaphore in case a prewarm/concurrent request finished it
                     if let Some(cached) = cache.lock().ok().and_then(|c| c.get(&target_url, sec)) {
-                        respond_jpeg(req, cached, true, sec);
+                        respond_jpeg(req, &allowed_origin, cached, true, sec);
                         return;
                     }
 
@@ -602,14 +683,14 @@ pub fn start_thumb_server() -> String {
                         if let Ok(mut c) = cache.lock() {
                             c.insert(target_url, sec, jpg.clone());
                         }
-                        respond_jpeg(req, jpg, true, sec);
+                        respond_jpeg(req, &allowed_origin, jpg, true, sec);
                     } else {
-                        respond_json(req, 404, json!({ "ok": false, "error": "Thumbnail unavailable" }));
+                        respond_json(req, &allowed_origin, 404, json!({ "ok": false, "error": "Thumbnail unavailable" }));
                     }
                     return;
                 }
 
-                respond_json(req, 404, json!({ "ok": false, "error": "Not found" }));
+                respond_json(req, &allowed_origin, 404, json!({ "ok": false, "error": "Not found" }));
             });
         }
     });

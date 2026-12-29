@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   encryptQrAuthPayload,
+  hashQrEphemeralKey,
   pickSyncableByokKeys,
   type QrAuthHandoffPayload,
 } from '@normandy/shared';
@@ -19,6 +20,7 @@ import {
   approveTvQrLogin,
   DEFAULT_WORKER_BASE,
   getTvQrLoginStatus,
+  isPrivateLanHostPort,
   LocalTvPushError,
   mintDedicatedTvSessionViaWorker,
   pushDirectToLocalTv,
@@ -84,19 +86,21 @@ function parseTvLoginQrUrl(
     const keyMatch = hash.match(/(?:^|[#&])k=([^&]+)/i);
     const keyVal = keyMatch?.[1] ? decodeURIComponent(keyMatch[1]) : keyParam;
 
+    const safeLanHost = tvHostParam && isPrivateLanHostPort(tvHostParam) ? tvHostParam : null;
+
     if (codeRaw && codeRaw.length >= 6 && keyVal) {
       return {
         code: codeRaw,
         key: keyVal,
-        lanTarget: tvHostParam && tvTokenParam ? { host: tvHostParam, token: tvTokenParam } : null,
+        lanTarget: safeLanHost && tvTokenParam ? { host: safeLanHost, token: tvTokenParam } : null,
       };
     }
 
-    if (tvHostParam && tvTokenParam && keyVal) {
+    if (safeLanHost && tvTokenParam && keyVal) {
       return {
         code: null,
         key: keyVal,
-        lanTarget: { host: tvHostParam, token: tvTokenParam },
+        lanTarget: { host: safeLanHost, token: tvTokenParam },
       };
     }
 
@@ -104,7 +108,7 @@ function parseTvLoginQrUrl(
     if (
       parsed.protocol === 'http:' &&
       tvTokenParam &&
-      /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(parsed.hostname)
+      isPrivateLanHostPort(parsed.host)
     ) {
       return {
         code: null,
@@ -493,6 +497,7 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
       };
 
       const encryptedBlob = await encryptQrAuthPayload(payload, activeKey);
+      const keyHash = await hashQrEphemeralKey(activeKey);
       const localBody = {
         workerUrl: activeWorker,
         appUrl: window.location.origin,
@@ -504,14 +509,17 @@ export const TvLoginApproveModal: React.FC<TvLoginApproveModalProps> = ({
       let delivered = false;
       if (activeCode) {
         try {
-          await approveTvQrLogin(activeCode, encryptedBlob);
+          await approveTvQrLogin(activeCode, encryptedBlob, keyHash);
           delivered = true;
         } catch (relayErr) {
-          if (!activeLan) throw relayErr;
+          if (!activeLan || !isPrivateLanHostPort(activeLan.host)) throw relayErr;
         }
       }
 
       if (!delivered && activeLan) {
+        if (!isPrivateLanHostPort(activeLan.host)) {
+          throw new Error('Blocked unsafe TV address. Only local Wi-Fi addresses are allowed.');
+        }
         try {
           await pushDirectToLocalTv(activeLan.host, activeLan.token, localBody);
           delivered = true;

@@ -17,9 +17,23 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Fullscreen, Icon, WindowBuilder};
+use url::Url;
 use wry::{WebContext, WebViewBuilder};
 
 use mpv::MpvController;
+
+fn url_origin(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    match parsed.port() {
+        Some(p) => Some(format!("{scheme}://{host}:{p}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
 
 const ICON_PNG: &[u8] = include_bytes!("../../apps/web/public/icons/icon-192.png");
 
@@ -224,7 +238,8 @@ fn main() {
         log_error(&format!("Initial embedded MPV start note: {e}"));
     }
 
-    let thumb_url = thumb::start_thumb_server();
+    let allowed_origin = url_origin(&start_url).unwrap_or_else(|| "http://localhost:5173".to_string());
+    let thumb_url = thumb::start_thumb_server(allowed_origin.clone());
 
     let overlay_window = match WindowBuilder::new()
         .with_title("Citadel TV UI")
@@ -260,12 +275,21 @@ fn main() {
 
     let mpv_for_ipc = Arc::clone(&mpv);
     let proxy_for_ipc = proxy.clone();
+    let allowed_origin_for_ipc = allowed_origin.clone();
 
     let webview = match WebViewBuilder::with_web_context(&mut web_context)
         .with_transparent(true)
-        .with_devtools(true)
-        .with_initialization_script_for_main_only(&bridge_js, false)
+        .with_devtools(cfg!(debug_assertions))
+        .with_initialization_script_for_main_only(&bridge_js, true)
         .with_ipc_handler(move |req| {
+            let req_uri = req.uri().to_string();
+            let source_origin = url_origin(&req_uri);
+            if source_origin.as_deref() != Some(allowed_origin_for_ipc.as_str()) {
+                log_error(&format!(
+                    "Blocked IPC call from untrusted origin: {req_uri}"
+                ));
+                return;
+            }
             let body = req.body().to_string();
             let Ok(parsed) = serde_json::from_str::<Value>(&body) else {
                 return;

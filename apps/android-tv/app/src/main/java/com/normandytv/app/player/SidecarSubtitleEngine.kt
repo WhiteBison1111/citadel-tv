@@ -68,8 +68,22 @@ object SidecarSubtitleEngine {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
                 val body = resp.body ?: return@use emptyList()
-                val rawBytes = body.bytes()
-                if (rawBytes.isEmpty() || rawBytes.size > MAX_SUBTITLE_BYTES) return@use emptyList()
+                val contentLen = body.contentLength()
+                if (contentLen > MAX_SUBTITLE_BYTES) return@use emptyList()
+                val out = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                body.byteStream().use { ins ->
+                    var total = 0
+                    while (true) {
+                        val n = ins.read(chunk)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_SUBTITLE_BYTES) return@use emptyList()
+                        out.write(chunk, 0, n)
+                    }
+                }
+                val rawBytes = out.toByteArray()
+                if (rawBytes.isEmpty()) return@use emptyList()
                 val decoded = decodeSubtitleBytes(rawBytes)
                 parseSidecarSubtitles(decoded)
             }

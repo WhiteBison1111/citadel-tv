@@ -59,14 +59,25 @@ function isBlockedIpv6(host: string): boolean {
   if ((first & 0xffc0) === 0xfe80) return true; // Link-local fe80::/10
   if ((first & 0xff00) === 0xff00) return true; // Multicast
   if (first === 0x2001 && second === 0x0db8) return true; // Documentation
+  if (first === 0x2001 && second === 0x0000) return true; // Teredo 2001::/32
+  if (first === 0x0100 && nums.slice(1, 4).every((n) => n === 0)) return true; // Discard 100::/64
+  if (first === 0x2002) {
+    // 6to4 2002::/16 embeds IPv4 in groups 1..2
+    if (isBlockedIpv4Octets([nums[1] >> 8, nums[1] & 0xff, nums[2] >> 8, nums[2] & 0xff])) return true;
+  }
   if (nums.slice(0, 5).every((n) => n === 0) && nums[5] === 0xffff) {
     if (isBlockedIpv4Octets(embeddedTail())) return true; // IPv4-mapped ::ffff:0:0/96
+  }
+  if (nums.slice(0, 4).every((n) => n === 0) && nums[4] === 0xffff && nums[5] === 0) {
+    if (isBlockedIpv4Octets(embeddedTail())) return true; // IPv4-translated ::ffff:0:0:0/96
   }
   if (nums.slice(0, 6).every((n) => n === 0) && (nums[6] !== 0 || nums[7] > 1)) {
     if (isBlockedIpv4Octets(embeddedTail())) return true; // IPv4-compatible ::/96
   }
-  if (first === 0x0064 && second === 0xff9b && nums.slice(2, 6).every((n) => n === 0)) {
-    if (isBlockedIpv4Octets(embeddedTail())) return true; // NAT64 64:ff9b::/96
+  if (first === 0x0064 && second === 0xff9b && (nums[2] === 0 || nums[2] === 1)) {
+    if (nums[2] === 1 || nums.slice(2, 6).every((n) => n === 0)) {
+      if (isBlockedIpv4Octets(embeddedTail())) return true; // NAT64 64:ff9b::/96 & 64:ff9b:1::/48
+    }
   }
   return false;
 }
@@ -79,7 +90,8 @@ export function isSafeExternalUrl(rawUrl: string): boolean {
     }
 
     const host = parsed.hostname.toLowerCase();
-    const bareHost = host.replace(/^\[|\]$/g, '');
+    // Strip brackets and trailing DNS root dots (e.g. "localhost.", "metadata.google.internal.")
+    const bareHost = host.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
     if (
       !bareHost ||
       bareHost === 'localhost' ||
@@ -148,18 +160,50 @@ export async function fetchSafeExternal(
   throw new Error('Too many redirects');
 }
 
+export async function readBoundedBytes(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!body) return new Uint8Array(new ArrayBuffer(0));
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Upstream payload exceeds ${maxBytes} byte limit`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 export function rewriteHlsPlaylist(
   playlistText: string,
   baseUrl: string,
   proxyEndpointBase: string,
 ): string {
-  const wrapProxy = (target: string): string => {
+  const wrapProxy = (target: string): string | null => {
     try {
       const resolved = new URL(target, baseUrl).toString();
-      if (!isSafeExternalUrl(resolved)) return target;
+      if (!isSafeExternalUrl(resolved)) return null;
       return `${proxyEndpointBase}?url=${encodeURIComponent(resolved)}`;
     } catch {
-      return target;
+      return null;
     }
   };
 
@@ -171,10 +215,14 @@ export function rewriteHlsPlaylist(
 
       // Rewrite URI="..." inside #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA, etc.
       if (trimmed.startsWith('#')) {
-        return line.replace(/URI="([^"]+)"/g, (_m, uri: string) => `URI="${wrapProxy(uri)}"`);
+        return line.replace(/URI="([^"]+)"/g, (_m, uri: string) => {
+          const proxied = wrapProxy(uri);
+          return proxied ? `URI="${proxied}"` : 'URI=""';
+        });
       }
 
-      return wrapProxy(trimmed);
+      const proxied = wrapProxy(trimmed);
+      return proxied ?? '# blocked-unsafe-uri';
     })
     .join('\n');
 }
@@ -374,8 +422,23 @@ proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
     const upstreamUrl = upstreamResult.finalUrl;
 
     const rawContentType = (upstream.headers.get('content-type') ?? '').trim();
+    const targetPath = (() => {
+      try {
+        return new URL(targetUrl).pathname.toLowerCase();
+      } catch {
+        return '';
+      }
+    })();
+    const finalPath = (() => {
+      try {
+        return new URL(upstreamUrl).pathname.toLowerCase();
+      } catch {
+        return '';
+      }
+    })();
     const isHls =
-      targetUrl.toLowerCase().includes('.m3u8') ||
+      targetPath.endsWith('.m3u8') ||
+      finalPath.endsWith('.m3u8') ||
       rawContentType.toLowerCase().includes('mpegurl') ||
       rawContentType.toLowerCase().includes('x-mpegurl');
 
@@ -399,7 +462,8 @@ proxyRoutes.on(['GET', 'HEAD'], '/', async (c) => {
     responseHeaders.set('Content-Type', isHls ? 'application/vnd.apple.mpegurl; charset=utf-8' : contentType);
 
     if (isHls && c.req.method !== 'HEAD') {
-      const text = await upstream.text();
+      const playlistBytes = await readBoundedBytes(upstream.body, 4 * 1024 * 1024);
+      const text = new TextDecoder('utf-8', { fatal: false }).decode(playlistBytes);
       const requestUrl = new URL(c.req.url);
       const proxyEndpointBase = `${requestUrl.origin}/api/proxy`;
       const rewritten = rewriteHlsPlaylist(text, upstreamUrl, proxyEndpointBase);
@@ -503,13 +567,13 @@ proxyRoutes.get('/vtt', async (c) => {
       signal: AbortSignal.timeout(9000),
     });
     if (!res.ok) return c.json({ error: `Subtitle upstream HTTP ${res.status}` }, 502);
-    const buf = await res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
+    const bytes = await readBoundedBytes(res.body, 4 * 1024 * 1024);
     let text: string;
     if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
       const stream = new Response(bytes).body?.pipeThrough(new DecompressionStream('gzip'));
       if (!stream) return c.json({ error: 'Gzip decompression unavailable' }, 502);
-      text = await new Response(stream).text();
+      const inflated = await readBoundedBytes(stream, 8 * 1024 * 1024);
+      text = new TextDecoder('utf-8', { fatal: false }).decode(inflated);
     } else {
       text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     }

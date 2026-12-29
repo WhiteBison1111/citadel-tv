@@ -42,8 +42,24 @@ async function fetchReleaseMetadata(
     }
 
     const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : '';
+    const isTrustedAssetUrl = (candidate: string): boolean => {
+      try {
+        const u = new URL(candidate);
+        if (u.protocol !== 'https:') return false;
+        const h = u.hostname.toLowerCase();
+        if (h === 'github.com') {
+          return u.pathname.toLowerCase().startsWith(`/${repo.toLowerCase()}/releases/`);
+        }
+        return (
+          h === 'objects.githubusercontent.com' ||
+          h === 'release-assets.githubusercontent.com'
+        );
+      } catch {
+        return false;
+      }
+    };
     const assetUrl =
-      rawUrl && /^https:\/\//i.test(rawUrl)
+      rawUrl && isTrustedAssetUrl(rawUrl)
         ? rawUrl
         : `https://github.com/${repo}/releases/download/latest/${encodeURIComponent(fileName)}`;
 
@@ -82,10 +98,11 @@ configRoutes.get('/public-iptv-presets', async (c) => {
 });
 
 configRoutes.get('/app-update', async (c) => {
+  const configuredRepo = (c.env.GITHUB_UPDATE_REPO || '').trim() || DEFAULT_UPDATE_REPO;
   const requestedRepo = (c.req.query('repo') || '').trim();
-  const repo = requestedRepo || (c.env.GITHUB_UPDATE_REPO || '').trim() || DEFAULT_UPDATE_REPO;
-  if (!REPO_PATTERN.test(repo) || repo.includes('..')) {
-    return c.json({ error: 'Invalid repository format. Expected owner/repo.' }, 400);
+  const repo = requestedRepo || configuredRepo;
+  if (!REPO_PATTERN.test(repo) || repo.includes('..') || repo.toLowerCase() !== configuredRepo.toLowerCase()) {
+    return c.json({ error: 'Invalid repository format. Expected configured owner/repo.' }, 400);
   }
 
   const fresh = c.req.query('fresh') === '1';
@@ -128,6 +145,7 @@ configRoutes.get('/app-update', async (c) => {
 interface TvLoginEntry {
   status: 'pending' | 'approved';
   pollSecret: string;
+  keyHash?: string;
   deviceName?: string;
   encryptedBlob?: EncryptedQrAuthBlob;
   createdAt: number;
@@ -137,6 +155,17 @@ interface TvLoginEntry {
 const TV_LOGIN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const TV_LOGIN_PREFIX = 'tv_login:v1:';
 const TV_LOGIN_MAX_BLOB_BYTES = 16384;
+const TV_LOGIN_MAX_MEM_ENTRIES = 256;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
+function constantTimeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 const memoryTvLoginStore = new Map<string, { expiresAt: number; entry: TvLoginEntry }>();
 
@@ -205,8 +234,19 @@ async function tvStoreSet(
     await setCachedJson(env, key, entry, ttlSeconds);
     return;
   }
+  const now = Date.now();
+  if (memoryTvLoginStore.size >= TV_LOGIN_MAX_MEM_ENTRIES) {
+    for (const [k, v] of memoryTvLoginStore.entries()) {
+      if (v.expiresAt <= now) memoryTvLoginStore.delete(k);
+    }
+    while (memoryTvLoginStore.size >= TV_LOGIN_MAX_MEM_ENTRIES) {
+      const oldest = memoryTvLoginStore.keys().next().value;
+      if (!oldest) break;
+      memoryTvLoginStore.delete(oldest);
+    }
+  }
   memoryTvLoginStore.set(key, {
-    expiresAt: Date.now() + ttlSeconds * 1000,
+    expiresAt: now + ttlSeconds * 1000,
     entry,
   });
 }
@@ -226,10 +266,14 @@ async function tvStoreDelete(env: WorkerEnv, code: string): Promise<void> {
 
 configRoutes.post('/tv-login/start', async (c) => {
   let deviceName: string | undefined;
+  let keyHash: string | undefined;
   try {
-    const body = (await c.req.json()) as { deviceName?: string };
+    const body = (await c.req.json()) as { deviceName?: string; keyHash?: string };
     if (typeof body?.deviceName === 'string' && body.deviceName.trim()) {
       deviceName = body.deviceName.trim().slice(0, 60);
+    }
+    if (typeof body?.keyHash === 'string' && SHA256_HEX_RE.test(body.keyHash.trim())) {
+      keyHash = body.keyHash.trim().toLowerCase();
     }
   } catch {
     // Optional body
@@ -244,6 +288,7 @@ configRoutes.post('/tv-login/start', async (c) => {
   const entry: TvLoginEntry = {
     status: 'pending',
     pollSecret,
+    keyHash,
     deviceName,
     createdAt: Date.now(),
   };
@@ -274,9 +319,9 @@ configRoutes.get('/tv-login/status/:code', async (c) => {
 });
 
 configRoutes.post('/tv-login/approve', async (c) => {
-  let body: { code?: string; encryptedBlob?: unknown } = {};
+  let body: { code?: string; encryptedBlob?: unknown; keyHash?: string } = {};
   try {
-    body = (await c.req.json()) as { code?: string; encryptedBlob?: unknown };
+    body = (await c.req.json()) as { code?: string; encryptedBlob?: unknown; keyHash?: string };
   } catch {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
@@ -295,6 +340,12 @@ configRoutes.post('/tv-login/approve', async (c) => {
   }
   if (existing.status !== 'pending') {
     return c.json({ error: 'This code has already been used.' }, 409);
+  }
+  if (existing.keyHash) {
+    const providedHash = typeof body.keyHash === 'string' ? body.keyHash.trim().toLowerCase() : '';
+    if (!SHA256_HEX_RE.test(providedHash) || !constantTimeEquals(existing.keyHash, providedHash)) {
+      return c.json({ error: 'Pairing key mismatch — please re-scan the QR code directly on your TV.' }, 403);
+    }
   }
 
   await tvStoreSet(
@@ -363,7 +414,7 @@ configRoutes.post('/tv-login/poll', async (c) => {
   if (!entry) {
     return c.json({ status: 'expired' as const });
   }
-  if (entry.pollSecret !== pollSecret) {
+  if (!constantTimeEquals(entry.pollSecret, pollSecret)) {
     return c.json({ error: 'Invalid poll secret' }, 403);
   }
   if (entry.status === 'pending') {

@@ -20,7 +20,7 @@ import {
   type TitleOptimizerConfig,
 } from '@normandy/shared';
 import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
-import { isSafeExternalUrl } from './proxy.js';
+import { fetchSafeExternal, isSafeExternalUrl } from './proxy.js';
 
 export const addonRoutes = new Hono<{ Bindings: WorkerEnv }>();
 
@@ -71,7 +71,7 @@ addonRoutes.post('/addons/manifest', async (c) => {
   }
 
   try {
-    const res = await fetch(body.manifestUrl, {
+    const { response: res } = await fetchSafeExternal(body.manifestUrl, {
       headers: {
         Accept: 'application/json',
         'User-Agent':

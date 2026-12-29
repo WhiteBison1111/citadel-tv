@@ -650,7 +650,7 @@ sportsRoutes.post('/m3u/parse', async (c) => {
   }
 
   try {
-    const res = await fetch(targetUrl, { signal: AbortSignal.timeout(12000) });
+    const { response: res } = await fetchSafeExternal(targetUrl, { signal: AbortSignal.timeout(12000) });
     if (!res.ok) return c.json({ error: `Playlist fetch returned HTTP ${res.status}` }, 502);
     const text = await res.text();
     const channels = parseM3U(
@@ -1582,7 +1582,7 @@ async function probeSingleStreamUrl(
       detectedHeight !== undefined && result.height === undefined
         ? { ...result, height: detectedHeight, detectedResolution }
         : result;
-    await setCachedJson(env, cacheKey, withRes, withRes.status === 'ok' ? 60 : 45);
+    await setCachedJson(env, cacheKey, withRes, 60);
     return withRes;
   };
 

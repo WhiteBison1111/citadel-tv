@@ -29,6 +29,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (
     url.origin !== self.location.origin ||
+    url.search.length > 0 ||
     url.pathname.startsWith('/api/') ||
     url.hostname.includes('supabase.co') ||
     /\.(m3u8|ts|mp4|mkv|webm|mpd)(\?|$)/i.test(url.pathname)
@@ -47,7 +48,8 @@ self.addEventListener('fetch', (event) => {
         if (isHtmlFallbackForAsset) {
           return new Response('Stale asset', { status: 404, statusText: 'Not Found' });
         }
-        if (res.ok && res.type === 'basic') {
+        const cacheControl = (res.headers.get('cache-control') || '').toLowerCase();
+        if (res.ok && res.type === 'basic' && !cacheControl.includes('no-store')) {
           const copy = res.clone();
           void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }

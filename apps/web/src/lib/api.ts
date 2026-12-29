@@ -2073,7 +2073,10 @@ export async function fetchAppUpdateManifest(fresh = false): Promise<AppUpdateMa
   );
 }
 
-export async function startTvQrLogin(deviceName?: string): Promise<{
+export async function startTvQrLogin(
+  deviceName?: string,
+  keyHash?: string,
+): Promise<{
   code: string;
   pollSecret: string;
   expiresInSec: number;
@@ -2081,7 +2084,10 @@ export async function startTvQrLogin(deviceName?: string): Promise<{
 }> {
   return postJson(
     '/api/config/tv-login/start',
-    { deviceName: deviceName || 'Citadel TV Device' },
+    {
+      deviceName: deviceName || 'Citadel TV Device',
+      ...(keyHash ? { keyHash } : {}),
+    },
     undefined,
     { timeoutMs: 10000 },
   );
@@ -2102,10 +2108,16 @@ export async function getTvQrLoginStatus(code: string): Promise<{
 export async function approveTvQrLogin(
   code: string,
   encryptedBlob: EncryptedQrAuthBlob,
+  keyHash?: string,
 ): Promise<{ ok: boolean }> {
-  return postJson('/api/config/tv-login/approve', { code, encryptedBlob }, undefined, {
-    timeoutMs: 10000,
-  });
+  return postJson(
+    '/api/config/tv-login/approve',
+    { code, encryptedBlob, ...(keyHash ? { keyHash } : {}) },
+    undefined,
+    {
+      timeoutMs: 10000,
+    },
+  );
 }
 
 export async function createQrHandoff(
@@ -2173,6 +2185,20 @@ export class LocalTvPushError extends Error {
   }
 }
 
+export function isPrivateLanHostPort(rawHost: string): boolean {
+  const clean = rawHost.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const m = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?$/);
+  if (!m) return false;
+  const octets = m.slice(1, 5).map(Number);
+  if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return false;
+  if (m[5] !== undefined) {
+    const port = Number(m[5]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
+  const [a, b] = octets;
+  return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
 export async function pushDirectToLocalTv(
   tvHost: string,
   token: string,
@@ -2186,10 +2212,13 @@ export async function pushDirectToLocalTv(
   },
 ): Promise<{ ok: boolean }> {
   const cleanHost = tvHost.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!isPrivateLanHostPort(cleanHost)) {
+    throw new LocalTvPushError('rejected', 'Blocked non-private TV host address');
+  }
   const isHttpsPage =
     typeof window !== 'undefined' && window.location.protocol === 'https:';
   // Detect HTTPS -> HTTP mixed content cleanly (Safari/Chrome block private HTTP fetches from HTTPS pages).
-  const isPrivateIp = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(cleanHost);
+  const isPrivateIp = true;
   if (isHttpsPage && isPrivateIp) {
     try {
       const res = await fetch(

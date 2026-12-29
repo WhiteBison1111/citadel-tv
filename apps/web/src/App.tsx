@@ -307,7 +307,14 @@ export const App: React.FC = () => {
 
         const tvCode = params.get('tv-login')?.trim() || null;
         const tvSetup = params.get('tv-setup')?.trim() || null;
-        const tvHost = params.get('tv')?.trim() || null;
+        const tvHostRaw = params.get('tv')?.trim() || null;
+        const tvHost =
+          tvHostRaw &&
+          /^(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d{1,5})?$/.test(
+            tvHostRaw,
+          )
+            ? tvHostRaw
+            : null;
         const tvToken = params.get('t')?.trim() || tvSetup || null;
 
         if (ephKey && (tvCode || (tvHost && tvToken))) {
@@ -316,6 +323,9 @@ export const App: React.FC = () => {
             key: ephKey,
             lanTarget: tvHost && tvToken ? { host: tvHost, token: tvToken } : null,
           });
+          if (mutateHistory) {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
           return;
         }
 

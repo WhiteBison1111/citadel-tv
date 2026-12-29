@@ -72,6 +72,19 @@ export function generateEphemeralQrKey(): string {
   return bytesToBase64Url(keyBytes);
 }
 
+/**
+ * Returns the lowercase 64-hex SHA-256 hash of the base64url ephemeral key.
+ * Sent to the Worker at /tv-login/start and verified at /tv-login/approve so
+ * an attacker cannot substitute their own key for a victim's pairing code.
+ */
+export async function hashQrEphemeralKey(keyB64Url: string): Promise<string> {
+  const bytes = new TextEncoder().encode(keyB64Url.trim());
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', toArrayBuffer(bytes));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export async function encryptQrAuthPayload(
   payload: QrAuthHandoffPayload,
   keyB64Url: string,
@@ -110,6 +123,12 @@ export async function decryptQrAuthPayload(
   const parsed = JSON.parse(new TextDecoder().decode(pt)) as QrAuthHandoffPayload;
   if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) {
     throw new Error('Decrypted QR auth payload has unexpected format');
+  }
+  if (typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)) {
+    const ageMs = Date.now() - parsed.createdAt;
+    if (ageMs > 15 * 60 * 1000 || ageMs < -5 * 60 * 1000) {
+      throw new Error('QR sign-in payload has expired. Please generate a fresh QR code.');
+    }
   }
   return parsed;
 }

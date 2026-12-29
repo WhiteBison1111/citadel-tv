@@ -11,7 +11,7 @@ import {
   type TasteSeedTitle,
 } from '@normandy/shared';
 import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
-import { isSafeExternalUrl } from './proxy.js';
+import { fetchSafeExternal, isSafeExternalUrl } from './proxy.js';
 
 export const recommendationsRoutes = new Hono<{ Bindings: WorkerEnv }>();
 
@@ -721,7 +721,7 @@ async function callCustomOpenAiText(
     : `${cleanBase}/chat/completions`;
   if (!isSafeExternalUrl(endpoint)) return null;
   try {
-    const res = await fetch(endpoint, {
+    const { response: res } = await fetchSafeExternal(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

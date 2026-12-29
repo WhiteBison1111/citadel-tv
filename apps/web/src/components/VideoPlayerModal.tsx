@@ -1098,6 +1098,13 @@ export const VideoPlayerModal: React.FC = () => {
     setIosBypassExternalOnce(false);
     setActiveTransmuxServerUrl('');
     setActiveEncoderLabel('');
+    setExternalSubs([]);
+    setExternalSubSources([]);
+    setEmbeddedTracks({ audio: [], subtitles: [] });
+    setActiveExternalSubId(null);
+    setActiveEmbeddedSubId(null);
+    setActiveAudioTrackId(null);
+    userManualSubChoiceRef.current = false;
     setControlsVisible(true);
     setZoomPickMode(false);
     setZoomReticle(null);
@@ -2420,6 +2427,7 @@ export const VideoPlayerModal: React.FC = () => {
   // MPV / Movi end-of-episode autoplay fallback (since canvas/IPC engines don't fire <video> onEnded)
   useEffect(() => {
     if (
+      (!nativeMpvActive && !moviActive) ||
       !activePlayback ||
       activePlayback.isLive ||
       !nextEpisode ||
@@ -2434,6 +2442,8 @@ export const VideoPlayerModal: React.FC = () => {
       void handlePlayEpisode(nextEpisode.idx);
     }
   }, [
+    nativeMpvActive,
+    moviActive,
     activePlayback,
     nextEpisode,
     playback.autoPlayNextEpisode,

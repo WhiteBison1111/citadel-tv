@@ -49,7 +49,7 @@ class AppUpdater(private val context: Context, private val workerApi: WorkerApiC
 
     suspend fun checkForUpdate(): UpdateCheckResult = withContext(Dispatchers.IO) {
         val fromWorker = runCatching { workerApi.fetchAppUpdateManifest(fresh = true) }.getOrNull()
-        val asset = fromWorker?.androidTv ?: fromWorker?.android ?: fetchDirectGitHubMeta()
+        val asset = fromWorker?.androidTv ?: fetchDirectGitHubMeta()
         if (asset == null) {
             return@withContext UpdateCheckResult(error = "Could not reach release metadata.")
         }
@@ -84,6 +84,19 @@ class AppUpdater(private val context: Context, private val workerApi: WorkerApiC
             dir.listFiles()?.filter { it.extension == "apk" }?.forEach { it.delete() }
             val safeName = asset.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             apkFile = File(dir, if (safeName.endsWith(".apk")) safeName else "$safeName.apk")
+
+            val expectedSha = asset.sha256?.trim()?.lowercase()
+            if (expectedSha.isNullOrBlank() || !Regex("^[0-9a-f]{64}$").matches(expectedSha)) {
+                error("Update metadata is missing a valid SHA-256 checksum")
+            }
+            val parsedAssetUri = runCatching { Uri.parse(asset.url) }.getOrNull()
+            val assetHost = parsedAssetUri?.host?.lowercase().orEmpty()
+            val trustedHost = assetHost == "github.com" ||
+                assetHost == "objects.githubusercontent.com" ||
+                assetHost == "release-assets.githubusercontent.com"
+            if (parsedAssetUri?.scheme?.equals("https", true) != true || !trustedHost) {
+                error("Untrusted update download URL")
+            }
 
             onProgress(2, "Downloading ${asset.version}...")
             val req = Request.Builder()
@@ -122,11 +135,9 @@ class AppUpdater(private val context: Context, private val workerApi: WorkerApiC
                 if (magic[0] != 0x50.toByte() || magic[1] != 0x4B.toByte() || magic[2] != 0x03.toByte() || magic[3] != 0x04.toByte()) {
                     error("Downloaded file is not a valid APK")
                 }
-                if (!asset.sha256.isNullOrBlank()) {
-                    val actual = sha.digest().joinToString("") { "%02x".format(it) }
-                    if (!actual.equals(asset.sha256.trim(), ignoreCase = true)) {
-                        error("SHA-256 verification failed")
-                    }
+                val actual = sha.digest().joinToString("") { "%02x".format(it) }
+                if (!actual.equals(expectedSha, ignoreCase = true)) {
+                    error("SHA-256 verification failed")
                 }
             }
 

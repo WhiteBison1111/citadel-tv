@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -24,6 +25,12 @@ object QrAuthCrypto {
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    }
+
+    fun hashEphemeralKey(keyB64Url: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(keyB64Url.trim().toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun decodeBase64Url(input: String): ByteArray {
@@ -40,7 +47,14 @@ object QrAuthCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
         val plaintext = cipher.doFinal(ct).toString(Charsets.UTF_8)
-        return AppJson.decodeFromString<QrAuthHandoffPayload>(plaintext)
+        val payload = AppJson.decodeFromString<QrAuthHandoffPayload>(plaintext)
+        if (payload.createdAt > 0L) {
+            val ageMs = System.currentTimeMillis() - payload.createdAt
+            require(ageMs <= 15L * 60_000L && ageMs >= -5L * 60_000L) {
+                "QR sign-in payload expired. Please generate a fresh QR code."
+            }
+        }
+        return payload
     }
 
     fun decodeDevicePairingCode(raw: String): DevicePairingPayload? {
@@ -50,17 +64,19 @@ object QrAuthCrypto {
         if (candidate.startsWith("http://", true) || candidate.startsWith("https://", true)) {
             val hashIdx = candidate.indexOf("#citadel-pair=")
             val queryIdx = candidate.indexOf("pair=")
-            candidate = when {
-                hashIdx >= 0 -> URLDecoder.decode(
-                    candidate.substring(hashIdx + "#citadel-pair=".length).substringBefore('&'),
-                    "UTF-8",
-                )
-                queryIdx >= 0 -> URLDecoder.decode(
-                    candidate.substring(queryIdx + "pair=".length).substringBefore('&').substringBefore('#'),
-                    "UTF-8",
-                )
-                else -> return null
-            }
+            candidate = runCatching {
+                when {
+                    hashIdx >= 0 -> URLDecoder.decode(
+                        candidate.substring(hashIdx + "#citadel-pair=".length).substringBefore('&'),
+                        "UTF-8",
+                    )
+                    queryIdx >= 0 -> URLDecoder.decode(
+                        candidate.substring(queryIdx + "pair=".length).substringBefore('&').substringBefore('#'),
+                        "UTF-8",
+                    )
+                    else -> null
+                }
+            }.getOrNull() ?: return null
         }
 
         if (candidate.startsWith(PAIR_PREFIX, ignoreCase = true)) {

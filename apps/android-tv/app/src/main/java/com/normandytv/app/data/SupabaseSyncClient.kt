@@ -530,7 +530,9 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 ProfileTasteState(seedFavorites = seedFavs, ratings = ratings, likedTitles = liked, dismissedShelfIds = dismissed)
             }.getOrNull()
         }
-        store.saveTasteProfile(tasteProfile ?: ProfileTasteState(), activeId)
+        if (tasteProfile != null) {
+            store.saveTasteProfile(tasteProfile, activeId)
+        }
 
         val curApp = store.getAppearance(activeId)
         val appearanceObj = settingsRow?.appearance
@@ -612,8 +614,12 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         if (favSports.isNotEmpty()) store.saveFavoriteSports(favSports, activeId)
         if (favLeagues.isNotEmpty()) store.saveFavoriteLeagues(favLeagues, activeId)
         if (catalogs != null) {
-            store.saveFavoriteChannels(favChannels, activeId)
-            store.saveEnabledPublicPresets(livePresets, activeId)
+            if (catalogs.containsKey("favoriteChannels")) {
+                store.saveFavoriteChannels(favChannels, activeId)
+            }
+            if (catalogs.containsKey("enabledPublicLivePresets")) {
+                store.saveEnabledPublicPresets(livePresets, activeId)
+            }
         }
 
         CloudSnapshot(

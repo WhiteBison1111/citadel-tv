@@ -6,7 +6,7 @@ import type {
   XRayVisibility,
 } from '@normandy/shared';
 import { getCachedJson, setCachedJson, type WorkerEnv } from '../env.js';
-import { isSafeExternalUrl } from './proxy.js';
+import { fetchSafeExternal, isSafeExternalUrl } from './proxy.js';
 
 export const xrayRoutes = new Hono<{ Bindings: WorkerEnv }>();
 
@@ -604,13 +604,17 @@ async function resolveUnmatchedActors(
   return actors;
 }
 
+const MAX_BASE64_IMAGE_CHARS = 2_600_000;
+
 function cleanBase64Image(frameBase64?: string): { mimeType: string; data: string } | null {
-  if (!frameBase64 || frameBase64.trim().length < 64) return null;
-  const dataUrlMatch = frameBase64.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
+  if (!frameBase64) return null;
+  const trimmed = frameBase64.trim();
+  if (trimmed.length < 64 || trimmed.length > MAX_BASE64_IMAGE_CHARS) return null;
+  const dataUrlMatch = trimmed.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
   if (dataUrlMatch && dataUrlMatch[2].length >= 64) {
     return { mimeType: dataUrlMatch[1], data: dataUrlMatch[2] };
   }
-  return { mimeType: 'image/jpeg', data: frameBase64.trim() };
+  return { mimeType: 'image/jpeg', data: trimmed };
 }
 
 function resolveEffectiveVisionMode(c: {
@@ -1474,7 +1478,7 @@ async function runOpenAiCompatVision(
     const jsonModeAttempts = /qwen/i.test(cleanModel) ? [false] : [true, false];
     for (const withJsonMode of jsonModeAttempts) {
       try {
-        const res = await fetch(url, {
+        const { response: res } = await fetchSafeExternal(url, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -1761,13 +1765,16 @@ xrayRoutes.post('/analyze', async (c) => {
     return c.json({ error: 'Unsafe custom AI endpoint URL blocked' }, 400);
   }
 
-  const body = await c.req.json<AnalyzeBody>();
-  const cast = body.cast ?? [];
+  const body = await c.req.json<AnalyzeBody>().catch(() => null);
+  if (!body || typeof body.mediaId !== 'string' || typeof body.title !== 'string') {
+    return c.json({ error: 'Invalid X-Ray request payload' }, 400);
+  }
+  const cast = Array.isArray(body.cast) ? body.cast.slice(0, 60) : [];
   const image = cleanBase64Image(body.frameBase64);
   const previousImage = cleanBase64Image(body.previousFrameBase64);
   const zoomImage = cleanBase64Image(body.zoomCropBase64);
   const castSheetImage = cleanBase64Image(body.castSheetBase64);
-  const dialogueContext = sanitizeDialogueContext(body.dialogueContext);
+  const dialogueContext = sanitizeDialogueContext(body.dialogueContext?.slice(0, 1500));
   const skipCache = Boolean(body.forceRescan || zoomImage);
 
   // If no frame could be captured (e.g. direct stream CORS tainted canvas), DO NOT hallucinate via blind LLM call
@@ -1792,7 +1799,17 @@ xrayRoutes.post('/analyze', async (c) => {
 
   const { mode: requestedMode } = resolveEffectiveVisionMode(c);
   const bucket = Math.floor(Math.max(0, body.timestampSec || 0) / 2) * 2;
-  const cacheKey = `${XRAY_CACHE_KEY_PREFIX}${body.mediaId}:${body.season ?? 0}:${body.episode ?? 0}:${bucket}${dialogueContext ? ':dlg' : ''}${XRAY_CACHE_KEY_VERSION_SUFFIX}`;
+  // Bind cache key to a digest of prompt-shaping inputs (title, cast, dialogue) to prevent cache poisoning
+  const inputFingerprintRaw = `${body.title.trim().toLowerCase()}|${cast
+    .slice(0, 20)
+    .map((m) => `${m.id}:${(m.name || '').toLowerCase()}`)
+    .join(',')}|${dialogueContext || ''}`;
+  const fpBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(inputFingerprintRaw));
+  const fpHex = Array.from(new Uint8Array(fpBuf))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const cacheKey = `${XRAY_CACHE_KEY_PREFIX}${body.mediaId}:${body.season ?? 0}:${body.episode ?? 0}:${bucket}:${fpHex}${XRAY_CACHE_KEY_VERSION_SUFFIX}`;
 
   if (!skipCache) {
     const kvHit = await getCachedJson<XRayResponse>(c.env, cacheKey);

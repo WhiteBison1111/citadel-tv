@@ -379,6 +379,8 @@ fun CitadelPlayerScreen(
     val activeStreamMeta = remember(currentUrl, request.streams) {
         request.streams.firstOrNull { it.url == currentUrl }
     }
+    val latestActiveStreamMeta by rememberUpdatedState(activeStreamMeta)
+    val latestHdrMode by rememberUpdatedState(hdrMode)
     val nativeDv7Supported = remember(context) { supportsNativeDvProfile7(context) }
     var liveReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
     var vodReconnectAttempts by remember(currentUrl) { mutableIntStateOf(0) }
@@ -928,14 +930,14 @@ fun CitadelPlayerScreen(
         val isDv = vf.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
         val isPq = transfer == C.COLOR_TRANSFER_ST2084
         val isHlg = transfer == C.COLOR_TRANSFER_HLG
-        val metaText = "${activeStreamMeta?.rawTitle.orEmpty()} ${activeStreamMeta?.subtitle.orEmpty()}"
+        val metaText = "${latestActiveStreamMeta?.rawTitle.orEmpty()} ${latestActiveStreamMeta?.subtitle.orEmpty()}"
         val metaHdr = Regex("\\b(hdr10\\+?|hdr|dv|dolby[.\\s_-]?vision)\\b", RegexOption.IGNORE_CASE).containsMatchIn(metaText)
         if (isDv || isPq || isHlg || metaHdr) {
             isHdrContent = true
         }
         val rangeLabel = when {
             isDv -> "Dolby Vision"
-            isPq -> when (hdrMode) {
+            isPq -> when (latestHdrMode) {
                 HdrPlaybackMode.SDR_TONEMAP -> "SDR Bright"
                 HdrPlaybackMode.HDR10_BRIGHT -> "HDR Bright"
                 HdrPlaybackMode.HDR10_AUTO -> "HDR10"
@@ -1417,6 +1419,7 @@ fun CitadelPlayerScreen(
             sidecarLoadJob?.cancel()
             sidecarLoadJob = null
             audioSyncEngine.reset(clearEnabled = true)
+            pinnedHttpFactory.clear()
             val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
             val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
             if (!currentRequest.isLive && !transitioningToNext && hasRenderedFirstFrame && posSec > 3) {

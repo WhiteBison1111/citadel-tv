@@ -97,6 +97,16 @@ internal fun isDolbyVisionProfile7Codec(codecs: String?): Boolean {
     }
 }
 
+internal fun isDolbyVisionProfile5Codec(codecs: String?): Boolean {
+    if (codecs.isNullOrBlank()) return false
+    return codecs.split(',').any { raw ->
+        val token = raw.trim().lowercase(Locale.US)
+        if (!token.startsWith("dvhe.") && !token.startsWith("dvh1.")) return@any false
+        val parts = token.split('.')
+        parts.size >= 2 && parts[1].toIntOrNull() == 5
+    }
+}
+
 /**
  * Rewrites Dolby Vision Profile 7 video tracks (`dvhe.07` / `dvh1.07`) to standard HDR10 HEVC
  * (`video/hevc`, `hvc1.2.4.L153.B0`, explicit BT.2020 + ST.2084 `ColorInfo`) at the extractor
@@ -174,7 +184,9 @@ private class Dv7FormatTrackOutput(
     override fun format(format: Format) {
         val mode = hdrMode()
         val isDv = format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
-        val shouldRewriteDv = isDv && (
+        // Never rewrite DV Profile 5 to HEVC — Profile 5 uses proprietary IPTPQc2 with no HDR10 base layer.
+        val isDvProfile5 = isDv && isDolbyVisionProfile5Codec(format.codecs)
+        val shouldRewriteDv = isDv && !isDvProfile5 && (
             forceStripAllDv() ||
                 mode == HdrPlaybackMode.SDR_TONEMAP ||
                 (stripDv7ToHevc() && isDolbyVisionProfile7Codec(format.codecs))

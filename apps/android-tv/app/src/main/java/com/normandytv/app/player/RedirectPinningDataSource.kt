@@ -25,6 +25,10 @@ class RedirectPinningDataSourceFactory(
         pinnedUris.remove(url)
     }
 
+    fun clear() {
+        pinnedUris.clear()
+    }
+
     override fun createDataSource(): DataSource =
         RedirectPinningDataSource(upstreamFactory.createDataSource(), pinnedUris)
 }
@@ -72,6 +76,7 @@ private class RedirectPinningDataSource(
         val len = upstream.open(dataSpec)
         val resolved = upstream.uri
         if (resolved != null && resolved != origUri) {
+            if (pinnedUris.size >= 32) pinnedUris.clear()
             pinnedUris[origKey] = resolved
             activeUri = resolved
         } else {

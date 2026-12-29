@@ -102,16 +102,25 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         })
     }
 
+    private fun isAllowedWorkerBase(base: String): Boolean {
+        if (base.startsWith("https://", ignoreCase = true)) return true
+        if (!base.startsWith("http://", ignoreCase = true)) return false
+        val host = runCatching { java.net.URI(base).host?.lowercase().orEmpty() }.getOrDefault("")
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            Regex("^(192\\.168\\.|10\\.|172\\.(1[6-9]|2\\d|3[01])\\.)").containsMatchIn(host)
+    }
+
     private suspend fun getJson(path: String): JsonObject {
         val base = baseUrl()
-        require(base.startsWith("http://") || base.startsWith("https://")) { "Worker URL not configured" }
+        require(isAllowedWorkerBase(base)) { "Worker URL must use HTTPS (or local LAN HTTP)" }
         val req = applyHeaders(Request.Builder().url("$base$path").get()).build()
         return executeJson(req)
     }
 
     private suspend fun postJson(path: String, payload: String): JsonObject {
         val base = baseUrl()
-        require(base.startsWith("http://") || base.startsWith("https://")) { "Worker URL not configured" }
+        require(isAllowedWorkerBase(base)) { "Worker URL must use HTTPS (or local LAN HTTP)" }
         val req = applyHeaders(
             Request.Builder().url("$base$path").post(payload.toRequestBody(jsonMedia)),
         ).build()
@@ -1528,8 +1537,14 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         AppJson.decodeFromJsonElement<WeTubeStreamResponse>(obj)
     }.getOrNull()
 
-    suspend fun startTvQrLogin(deviceName: String = "Android TV"): TvLoginStartResponse {
-        val body = buildJsonObject { put("deviceName", deviceName) }.toString()
+    suspend fun startTvQrLogin(
+        deviceName: String = "Android TV",
+        keyHash: String? = null,
+    ): TvLoginStartResponse {
+        val body = buildJsonObject {
+            put("deviceName", deviceName)
+            if (!keyHash.isNullOrBlank()) put("keyHash", keyHash)
+        }.toString()
         val obj = postJson("/api/config/tv-login/start", body)
         return AppJson.decodeFromJsonElement<TvLoginStartResponse>(obj)
     }

@@ -13,6 +13,7 @@ import {
   decodeDevicePairingCode,
   decryptQrAuthPayload,
   generateEphemeralQrKey,
+  hashQrEphemeralKey,
 } from '@normandy/shared';
 import { isWorkerUnconfigured, pollTvQrLogin, startTvQrLogin } from '../lib/api';
 import {
@@ -275,10 +276,11 @@ export const TvQrLoginModal: React.FC<TvQrLoginModalProps> = ({
 
     const start = async () => {
       try {
-        const res = await startTvQrLogin(detectDeviceLabel());
+        const ephemeralKey = generateEphemeralQrKey();
+        const keyHash = await hashQrEphemeralKey(ephemeralKey);
+        const res = await startTvQrLogin(detectDeviceLabel(), keyHash);
         if (cancelled) return;
 
-        const ephemeralKey = generateEphemeralQrKey();
         const approveBase = (
           res.approveUrlBase ||
           getSavedAppWebUrl() ||
