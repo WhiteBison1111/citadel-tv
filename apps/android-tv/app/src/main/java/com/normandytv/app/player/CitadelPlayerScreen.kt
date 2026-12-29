@@ -1564,30 +1564,59 @@ fun CitadelPlayerScreen(
                     currentOnPrefetchNext()
                 }
             }
-            // Autoplay Up Next countdown at credits start (or scaled early-credits fallback when no IntroDB outro exists).
+            // Autoplay Up Next countdown at credits start (anchored to actual stream duration when release cuts
+            // differ from IntroDB's file length, or learned from sibling episodes / scaled fallback).
             // Never trigger Up Next before an indexed post-credits scene finishes.
-            if (liveApp.autoPlayNextEpisode && !liveReq.isLive && liveReq.nextEpisode != null && !upNextDismissed && !transitioningToNext && upNextCountdown == null) {
+            if (!liveReq.isLive && liveReq.nextEpisode != null && durMs > 120_000L) {
                 val durSecD = durMs / 1000.0
                 val isSeries = liveReq.mediaType.equals("series", true) || liveReq.mediaType.equals("tv", true)
                 val outroSeg = liveReq.segments?.outro
                 val postCreditsSeg = liveReq.segments?.postCredits
                 val waitingForPostCredits = postCreditsSeg != null && posSec < postCreditsSeg.endSec - 1.0
+                val maxSeriesOutro = if (durSecD <= 32.0 * 60.0) 150.0 else 240.0
+                val minSeriesFrac = if (durSecD <= 32.0 * 60.0) 0.82 else 0.80
                 val validOutro = outroSeg != null && durSecD > 0.0 &&
                     (outroSeg.confidence == null || outroSeg.confidence >= 0.6) &&
-                    (outroSeg.endSec - outroSeg.startSec) in 5.0..(if (isSeries) 360.0 else 900.0) &&
-                    outroSeg.startSec >= durSecD * (if (isSeries) 0.68 else 0.65)
-                val inCredits = !waitingForPostCredits && validOutro && posSec >= outroSeg!!.startSec && posSec < durSecD - 1.0
-                // Without IntroDB outro: surface Play Next when typical TV credits begin (55s left for <=35m episodes,
-                // 75s left for longer dramas) with a safe countdown that doesn't auto-cut late dialogue.
-                val fallbackWindowMs = if (durMs <= 35L * 60_000L) 55_000L else 75_000L
-                val nearEndFallback = !waitingForPostCredits && !validOutro && durMs > 120_000L && posMs > 30_000L && (durMs - posMs) <= fallbackWindowMs
-                val afterPostCredits = postCreditsSeg != null && posSec >= postCreditsSeg.endSec - 1.0 && posSec < durSecD - 1.0
-                if (inCredits || afterPostCredits) {
-                    upNextCountdown = liveApp.autoPlayCountdownSec.coerceIn(5, 30)
-                } else if (nearEndFallback) {
-                    val remSec = ((durMs - posMs) / 1000L).toInt().coerceAtLeast(5)
-                    val baseCd = liveApp.autoPlayCountdownSec.coerceIn(5, 30)
-                    upNextCountdown = (remSec - 15).coerceAtLeast(baseCd).coerceAtMost(remSec)
+                    (outroSeg.endSec - outroSeg.startSec) in 5.0..(if (isSeries) maxSeriesOutro else 900.0) &&
+                    outroSeg.startSec >= durSecD * (if (isSeries) minSeriesFrac else 0.65)
+                // Release-cut drift alignment: when a TV stream is slightly longer (3–45s, e.g. Disney+ bumper/recap)
+                // or shorter (outro.endSec > durSec + 3s) than the IntroDB submitter's file and has no post-credits,
+                // anchor credits start from our stream's real end using IntroDB's outro duration so it never fires
+                // too early during the final scene or too late at the very end.
+                val effectiveOutroStart = if (validOutro && isSeries && postCreditsSeg == null) {
+                    val outroDur = outroSeg!!.endSec - outroSeg.startSec
+                    val endDiff = durSecD - outroSeg.endSec
+                    if ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0)) {
+                        (durSecD - outroDur).coerceIn(durSecD * minSeriesFrac, durSecD - 10.0)
+                    } else {
+                        outroSeg.startSec
+                    }
+                } else {
+                    outroSeg?.startSec ?: durSecD
+                }
+                val learnedOutroSec = liveReq.segments?.estimatedOutroDurationSec?.takeIf { it in 18.0..120.0 }
+                val fallbackWindowSec = learnedOutroSec ?: when {
+                    durSecD <= 32.0 * 60.0 -> 38.0
+                    durSecD <= 55.0 * 60.0 -> 50.0
+                    else -> 65.0
+                }
+                val creditsTriggerSec = if (validOutro) effectiveOutroStart else (durSecD - fallbackWindowSec)
+                // If the user sought back well before credits, cancel any active Up Next countdown cleanly.
+                if (upNextCountdown != null && posSec < creditsTriggerSec - 10.0 && (postCreditsSeg == null || posSec < postCreditsSeg.endSec - 10.0)) {
+                    upNextCountdown = null
+                    upNextDismissed = false
+                }
+                if (liveApp.autoPlayNextEpisode && !upNextDismissed && !transitioningToNext && upNextCountdown == null) {
+                    val inCredits = !waitingForPostCredits && validOutro && posSec >= effectiveOutroStart && posSec < durSecD - 1.0
+                    val nearEndFallback = !waitingForPostCredits && !validOutro && posSec > 30.0 && (durSecD - posSec) <= fallbackWindowSec
+                    val afterPostCredits = postCreditsSeg != null && posSec >= postCreditsSeg.endSec - 1.0 && posSec < durSecD - 1.0
+                    if (inCredits || afterPostCredits) {
+                        upNextCountdown = liveApp.autoPlayCountdownSec.coerceIn(5, 30)
+                    } else if (nearEndFallback) {
+                        val remSec = ((durMs - posMs) / 1000L).toInt().coerceAtLeast(5)
+                        val baseCd = liveApp.autoPlayCountdownSec.coerceIn(5, 30)
+                        upNextCountdown = (remSec - 15).coerceAtLeast(baseCd).coerceAtMost(remSec)
+                    }
                 }
             }
             if (controlsVisible && isPlaying && !showTracksDrawer && !showSourcesDrawer && !showXRayDrawer && !isScrubFocused && errorMsg == null) {
@@ -1615,11 +1644,13 @@ fun CitadelPlayerScreen(
             if (durSec > 0.0 && (seg.startSec >= durSec * 0.38 || seg.endSec >= durSec * 0.5)) return false
             return true
         }
+        val maxSeriesOutro = if (durSec <= 32.0 * 60.0) 150.0 else 240.0
+        val minSeriesFrac = if (durSec <= 32.0 * 60.0) 0.82 else 0.80
         fun isSafeOutro(seg: MediaSegment?): Boolean {
             if (seg == null) return false
             val d = seg.endSec - seg.startSec
-            val maxOutro = if (isSeries) 360.0 else 900.0
-            val minFrac = if (isSeries) 0.68 else 0.65
+            val maxOutro = if (isSeries) maxSeriesOutro else 900.0
+            val minFrac = if (isSeries) minSeriesFrac else 0.65
             if (d < 5.0 || d > maxOutro) return false
             if (seg.confidence != null && seg.confidence < 0.6) return false
             if (durSec > 0.0 && seg.startSec < durSec * minFrac) return false
@@ -1629,7 +1660,29 @@ fun CitadelPlayerScreen(
         val outro = request.segments?.outro
         val postCredits = request.segments?.postCredits
         val hasSafeOutro = isSafeOutro(outro)
-        val fallbackCreditsWindowSec = if (durSec <= 35.0 * 60.0) 55.0 else 75.0
+        val effectiveSeriesOutroStart = if (hasSafeOutro && isSeries && postCredits == null && durSec > 0.0) {
+            val outroDur = outro!!.endSec - outro.startSec
+            val endDiff = durSec - outro.endSec
+            if ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0)) {
+                (durSec - outroDur).coerceIn(durSec * minSeriesFrac, durSec - 10.0)
+            } else {
+                outro.startSec
+            }
+        } else {
+            outro?.startSec ?: durSec
+        }
+        val effectiveSeriesOutroEnd = if (hasSafeOutro && isSeries && postCredits == null && durSec > 0.0) {
+            val endDiff = durSec - outro!!.endSec
+            if ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0)) durSec else outro.endSec
+        } else {
+            outro?.endSec ?: durSec
+        }
+        val learnedOutroSec = request.segments?.estimatedOutroDurationSec?.takeIf { it in 18.0..120.0 }
+        val fallbackCreditsWindowSec = learnedOutroSec ?: when {
+            durSec <= 32.0 * 60.0 -> 38.0
+            durSec <= 55.0 * 60.0 -> 50.0
+            else -> 65.0
+        }
         val candidate = when {
             isSafeIntro(intro) && sec >= intro!!.startSec && sec < intro.endSec - 1.0 -> {
                 val target = if (durSec > 0.0) minOf(intro.endSec, durSec - 1.0) else intro.endSec
@@ -1657,9 +1710,9 @@ fun CitadelPlayerScreen(
                 )
             }
             // Series outro when autoplay is disabled (or next episode not available): allow skipping credits
-            isSeries && hasSafeOutro && sec >= outro!!.startSec && sec < outro.endSec - 1.0 -> {
-                if (durSec > 0.0 && outro.endSec < durSec - 15.0) {
-                    Triple("outro", "Skip Credits · → ${formatMs((outro.endSec * 1000.0).toLong())}", outro.endSec)
+            isSeries && hasSafeOutro && sec >= effectiveSeriesOutroStart && sec < effectiveSeriesOutroEnd - 1.0 -> {
+                if (durSec > 0.0 && effectiveSeriesOutroEnd < durSec - 15.0) {
+                    Triple("outro", "Skip Credits · → ${formatMs((effectiveSeriesOutroEnd * 1000.0).toLong())}", effectiveSeriesOutroEnd)
                 } else if (request.nextEpisode != null) {
                     Triple("outro-next", "Skip Credits · Next Episode", -1.0)
                 } else {

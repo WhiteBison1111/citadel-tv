@@ -1301,4 +1301,41 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(data.hasMidCredits).toBe(true);
     expect(data.hasPostCredits).toBe(true);
   });
+
+  it('learns season estimatedOutroDurationSec from sibling episode when an episode has no IntroDB outro', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('season=4&episode=16')) {
+          return new Response(
+            JSON.stringify({ intro: null, recap: null, outro: null, post_credits: null, no_outro: false }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('season=4&episode=15')) {
+          return new Response(
+            JSON.stringify({
+              intro: null,
+              recap: null,
+              outro: { start_sec: 1223.22, end_sec: 1263.22, confidence: 1 },
+              post_credits: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/segments?id=tt0103584&type=series&season=4&episode=16',
+      {},
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { outro: unknown; estimatedOutroDurationSec?: number };
+    expect(data.outro).toBeNull();
+    expect(data.estimatedOutroDurationSec).toBe(40);
+  });
 });

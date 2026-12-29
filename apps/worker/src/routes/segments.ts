@@ -63,6 +63,48 @@ interface TmdbStingerHints {
   hasPostCredits: boolean;
 }
 
+async function fetchSeasonOutroDurationSec(
+  imdbId: string,
+  seasonNum: number,
+  episodeNum: number,
+  env: WorkerEnv,
+): Promise<number | null> {
+  const seasonCacheKey = `segments:season-outro:v1:${imdbId}:s${seasonNum}`;
+  const cached = await getCachedJson<{ durationSec: number | null }>(env, seasonCacheKey);
+  if (cached) return cached.durationSec;
+
+  // Probe at most 2 sibling episodes in the same season to learn the show's standard credits length.
+  const candidates = Array.from(
+    new Set([episodeNum > 1 ? episodeNum - 1 : 2, episodeNum === 1 ? 3 : 1]),
+  ).filter((ep) => ep >= 1 && ep !== episodeNum);
+
+  for (const ep of candidates) {
+    try {
+      const res = await fetch(
+        `https://api.introdb.app/segments?imdb_id=${encodeURIComponent(imdbId)}&season=${seasonNum}&episode=${ep}`,
+        {
+          headers: { 'User-Agent': 'CitadelTV/1.0' },
+          signal: AbortSignal.timeout(2500),
+        },
+      );
+      if (!res.ok) continue;
+      const raw = (await res.json()) as { outro?: unknown };
+      const parsed = parseSeg(raw.outro, 'outro', false);
+      if (parsed) {
+        const dur = Math.round(parsed.endSec - parsed.startSec);
+        if (dur >= 18 && dur <= 120) {
+          await setCachedJson(env, seasonCacheKey, { durationSec: dur }, 86400);
+          return dur;
+        }
+      }
+    } catch {
+      // Ignore sibling lookup timeout
+    }
+  }
+  await setCachedJson(env, seasonCacheKey, { durationSec: null }, 3600);
+  return null;
+}
+
 async function fetchMovieStingerHints(
   rawId: string,
   imdbId: string,
@@ -173,7 +215,7 @@ segmentRoutes.get('/', async (c) => {
     return c.json(EMPTY_SEGMENTS);
   }
 
-  const cacheKey = `segments:v3:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
+  const cacheKey = `segments:v4:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
   const cached = await getCachedJson<MediaSegments>(c.env, cacheKey);
   if (cached) {
     return c.json(cached);
@@ -214,12 +256,24 @@ segmentRoutes.get('/', async (c) => {
       no_outro?: boolean;
     };
 
+    const parsedOutro = parseSeg(raw.outro, 'outro', isMovie);
+    // If this series episode has no exact outro timestamp yet, learn the season's credits duration
+    // from a sibling episode so Play Next pops up at the show's actual credits length (e.g. 40s).
+    let estimatedOutroDurationSec: number | undefined;
+    if (!isMovie && !parsedOutro && raw.no_outro !== true) {
+      const learned = await fetchSeasonOutroDurationSec(imdbId, seasonNum, episodeNum, c.env);
+      if (learned !== null) {
+        estimatedOutroDurationSec = learned;
+      }
+    }
+
     const normalized: MediaSegments = {
       imdbId,
       intro: parseSeg(raw.intro, 'intro', isMovie),
       recap: parseSeg(raw.recap, 'recap', isMovie),
-      outro: parseSeg(raw.outro, 'outro', isMovie),
+      outro: parsedOutro,
       postCredits: parseSeg(raw.post_credits, 'postCredits', isMovie),
+      estimatedOutroDurationSec,
       hasMidCredits: stingerHints?.hasMidCredits || undefined,
       hasPostCredits: stingerHints?.hasPostCredits || undefined,
       noIntro: raw.no_intro === true,
@@ -232,6 +286,7 @@ segmentRoutes.get('/', async (c) => {
         normalized.recap ||
         normalized.outro ||
         normalized.postCredits ||
+        normalized.estimatedOutroDurationSec ||
         normalized.hasMidCredits ||
         normalized.hasPostCredits,
     );

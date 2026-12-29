@@ -361,6 +361,7 @@ data class MediaSegments(
     val recap: MediaSegment? = null,
     val outro: MediaSegment? = null,
     val postCredits: MediaSegment? = null,
+    val estimatedOutroDurationSec: Double? = null,
     val hasMidCredits: Boolean = false,
     val hasPostCredits: Boolean = false,
 )

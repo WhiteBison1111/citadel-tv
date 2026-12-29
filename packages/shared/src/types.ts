@@ -901,6 +901,8 @@ export interface MediaSegments {
   recap: MediaTimeSegment | null;
   outro: MediaTimeSegment | null;
   postCredits: MediaTimeSegment | null;
+  /** Learned credits duration (seconds) from a sibling episode in the same season when this episode has no exact outro timestamp. */
+  estimatedOutroDurationSec?: number;
   hasMidCredits?: boolean;
   hasPostCredits?: boolean;
   noIntro?: boolean;

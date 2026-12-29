@@ -2275,34 +2275,66 @@ export const VideoPlayerModal: React.FC = () => {
     destroyPreloadVideo,
   ]);
 
-  // Up Next trigger at exact credits start (or scaled early-credits fallback when no IntroDB outro exists).
-  // Never trigger before an indexed post-credits scene finishes.
+  // Up Next trigger at credits start (end-anchored when stream cut differs from IntroDB's file length,
+  // or learned from sibling episodes / refined duration fallback). Never trigger before post-credits finishes.
   useEffect(() => {
-    if (
-      !activePlayback ||
-      !nextEpisode ||
-      playback.autoPlayNextEpisode === false ||
-      upNextDismissed ||
-      upNextCountdown !== null
-    ) {
+    if (!activePlayback || !nextEpisode || duration <= 120) {
       return;
     }
-    const waitingForPostCredits =
-      segments?.postCredits != null && currentTime < segments.postCredits.endSec - 1;
+    const maxSeriesOutro = duration <= 32 * 60 ? 150 : 240;
+    const minSeriesFrac = duration <= 32 * 60 ? 0.82 : 0.8;
+    const outroSeg = segments?.outro;
+    const postCreditsSeg = segments?.postCredits;
+    const validOutro =
+      outroSeg != null &&
+      (outroSeg.confidence === undefined || outroSeg.confidence >= 0.6) &&
+      outroSeg.endSec - outroSeg.startSec >= 5 &&
+      outroSeg.endSec - outroSeg.startSec <= maxSeriesOutro &&
+      outroSeg.startSec >= duration * minSeriesFrac;
+    let effectiveOutroStart = outroSeg?.startSec ?? duration;
+    if (validOutro && outroSeg && !postCreditsSeg) {
+      const outroDur = outroSeg.endSec - outroSeg.startSec;
+      const endDiff = duration - outroSeg.endSec;
+      if ((endDiff >= 3 && endDiff <= 45) || (endDiff <= -3 && endDiff >= -120)) {
+        effectiveOutroStart = Math.min(duration - 10, Math.max(duration * minSeriesFrac, duration - outroDur));
+      }
+    }
+    const learnedOutroSec =
+      typeof segments?.estimatedOutroDurationSec === 'number' &&
+      segments.estimatedOutroDurationSec >= 18 &&
+      segments.estimatedOutroDurationSec <= 120
+        ? segments.estimatedOutroDurationSec
+        : null;
+    const fallbackWindowSec =
+      learnedOutroSec ?? (duration <= 32 * 60 ? 38 : duration <= 55 * 60 ? 50 : 65);
+    const creditsTriggerSec = validOutro ? effectiveOutroStart : duration - fallbackWindowSec;
+
+    if (
+      upNextCountdown !== null &&
+      currentTime < creditsTriggerSec - 10 &&
+      (!postCreditsSeg || currentTime < postCreditsSeg.endSec - 10)
+    ) {
+      setUpNextCountdown(null);
+      setUpNextDismissed(false);
+      return;
+    }
+
+    if (playback.autoPlayNextEpisode === false || upNextDismissed || upNextCountdown !== null) {
+      return;
+    }
+    const waitingForPostCredits = postCreditsSeg != null && currentTime < postCreditsSeg.endSec - 1;
     const inCreditsOutro =
       !waitingForPostCredits &&
-      segments?.outro != null &&
-      currentTime >= segments.outro.startSec &&
-      currentTime < (duration || segments.outro.endSec) - 1;
+      validOutro &&
+      currentTime >= effectiveOutroStart &&
+      currentTime < duration - 1;
     const afterPostCredits =
-      segments?.postCredits != null &&
-      currentTime >= segments.postCredits.endSec - 1 &&
-      currentTime < (duration || segments.postCredits.endSec + 10) - 1;
-    const fallbackWindowSec = duration <= 35 * 60 ? 55 : 75;
+      postCreditsSeg != null &&
+      currentTime >= postCreditsSeg.endSec - 1 &&
+      currentTime < duration - 1;
     const nearEndFallback =
       !waitingForPostCredits &&
-      !segments?.outro &&
-      duration > 120 &&
+      !validOutro &&
       currentTime > 30 &&
       duration - currentTime <= fallbackWindowSec;
     if (inCreditsOutro || afterPostCredits) {
@@ -2319,6 +2351,7 @@ export const VideoPlayerModal: React.FC = () => {
     playback.autoPlayCountdownSec,
     segments?.outro,
     segments?.postCredits,
+    segments?.estimatedOutroDurationSec,
     duration,
     currentTime,
     upNextDismissed,
@@ -4406,11 +4439,13 @@ export const VideoPlayerModal: React.FC = () => {
           if (duration > 0 && (seg.startSec >= duration * 0.38 || seg.endSec >= duration * 0.5)) return false;
           return true;
         };
+        const maxSeriesOutro = duration > 0 && duration <= 32 * 60 ? 150 : 240;
+        const minSeriesFrac = duration > 0 && duration <= 32 * 60 ? 0.82 : 0.8;
         const isSafeOutro = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
           if (!seg) return false;
           const segDur = seg.endSec - seg.startSec;
-          const maxOutro = isSeries ? 360 : 900;
-          const minFrac = isSeries ? 0.68 : 0.65;
+          const maxOutro = isSeries ? maxSeriesOutro : 900;
+          const minFrac = isSeries ? minSeriesFrac : 0.65;
           if (segDur < 5 || segDur > maxOutro) return false;
           if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
           if (duration > 0 && seg.startSec < duration * minFrac) return false;
@@ -4426,7 +4461,27 @@ export const VideoPlayerModal: React.FC = () => {
         };
 
         const hasSafeOutro = isSafeOutro(segments?.outro);
-        const fallbackCreditsWindowSec = duration <= 35 * 60 ? 55 : 75;
+        let effectiveSeriesOutroStart = segments?.outro?.startSec ?? duration;
+        let effectiveSeriesOutroEnd = segments?.outro?.endSec ?? duration;
+        if (hasSafeOutro && isSeries && !segments?.postCredits && duration > 0 && segments?.outro) {
+          const outroDur = segments.outro.endSec - segments.outro.startSec;
+          const endDiff = duration - segments.outro.endSec;
+          if ((endDiff >= 3 && endDiff <= 45) || (endDiff <= -3 && endDiff >= -120)) {
+            effectiveSeriesOutroStart = Math.min(
+              duration - 10,
+              Math.max(duration * minSeriesFrac, duration - outroDur),
+            );
+            effectiveSeriesOutroEnd = duration;
+          }
+        }
+        const learnedOutroSec =
+          typeof segments?.estimatedOutroDurationSec === 'number' &&
+          segments.estimatedOutroDurationSec >= 18 &&
+          segments.estimatedOutroDurationSec <= 120
+            ? segments.estimatedOutroDurationSec
+            : null;
+        const fallbackCreditsWindowSec =
+          learnedOutroSec ?? (duration <= 32 * 60 ? 38 : duration <= 55 * 60 ? 50 : 65);
         let action: { key: string; label: string; onAction: () => void } | null = null;
         if (
           isSafeRecap(segments?.recap) &&
@@ -4479,11 +4534,11 @@ export const VideoPlayerModal: React.FC = () => {
         } else if (
           isSeries &&
           hasSafeOutro &&
-          currentTime >= segments!.outro!.startSec &&
-          currentTime < segments!.outro!.endSec - 1
+          currentTime >= effectiveSeriesOutroStart &&
+          currentTime < effectiveSeriesOutroEnd - 1
         ) {
-          if (duration > 0 && segments!.outro!.endSec < duration - 15) {
-            const outroEnd = Math.min(segments!.outro!.endSec, duration - 1);
+          if (duration > 0 && effectiveSeriesOutroEnd < duration - 15) {
+            const outroEnd = Math.min(effectiveSeriesOutroEnd, duration - 1);
             action = {
               key: 'outro',
               label: `Skip Credits → ${formatTime(outroEnd)}`,
