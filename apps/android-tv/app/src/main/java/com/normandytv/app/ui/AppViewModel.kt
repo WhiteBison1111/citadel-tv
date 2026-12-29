@@ -1443,7 +1443,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         addons = _state.value.addons,
                         type = req.mediaType,
                         id = streamId,
-                        filename = chosen.rawTitle,
+                        filename = chosen.filename ?: chosen.rawTitle,
                         title = req.title,
                         season = nextEp.season,
                         episode = nextEp.episode,
@@ -1496,9 +1496,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefetchedNextRequest = null
         prefetchingKey = null
         if (cached != null) {
-            _state.update { it.copy(activePlayback = cached, statusBanner = null) }
-            saveWatchProgress(cached, 1, 0)
-            attachNextEpisodeAsync(cached.mediaId, nextEp.season, nextEp.episode)
+            playMediaJob?.cancel()
+            val reqId = ++activePlayRequestId
+            val nextSub = cached.subtitle ?: "S${"%02d".format(nextEp.season)}E${"%02d".format(nextEp.episode)}"
+            playMediaJob = viewModelScope.launch {
+                // Tear down the outgoing ExoPlayer + SurfaceView + MediaCodec completely BEFORE
+                // composing the next episode so two 4K hardware decoders/buffers never coexist in TV RAM.
+                _state.update {
+                    it.copy(
+                        activePlayback = null,
+                        statusBanner = null,
+                        streamConnecting = StreamConnectingState(
+                            title = req.title,
+                            subtitle = nextSub,
+                            backdrop = cached.backdrop ?: req.backdrop ?: req.poster,
+                            stage = "Starting next episode...",
+                        ),
+                    )
+                }
+                delay(240L)
+                if (reqId != activePlayRequestId) return@launch
+                _state.update {
+                    it.copy(
+                        activePlayback = cached,
+                        streamConnecting = null,
+                        statusBanner = null,
+                    )
+                }
+                saveWatchProgress(cached, 1, 0)
+                attachNextEpisodeAsync(cached.mediaId, nextEp.season, nextEp.episode)
+            }
         } else {
             val item = MediaItem(
                 id = req.mediaId,
@@ -1545,8 +1572,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val epSubtitle = if (resolvedSeason != null && resolvedEpisode != null) {
                 "S${"%02d".format(resolvedSeason)}E${"%02d".format(resolvedEpisode)}${if (!resolvedEpisodeTitle.isNullOrBlank()) " · $resolvedEpisodeTitle" else ""}"
             } else null
+            val hadActivePlayback = _state.value.activePlayback != null
             _state.update {
                 it.copy(
+                    activePlayback = null,
                     statusBanner = null,
                     streamConnecting = StreamConnectingState(
                         title = item.name,
@@ -1555,6 +1584,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         stage = "Searching for streams...",
                     ),
                 )
+            }
+            if (hadActivePlayback) {
+                delay(240L)
+                if (reqId != activePlayRequestId) return@launch
             }
             try {
                 var details = _state.value.selectedDetails?.takeIf {

@@ -92,22 +92,47 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure fast TV-friendly Coil cache (RGB_565 cuts GPU texture RAM in half).
+        // Record any uncaught exception to filesDir/last_crash.txt before handing off to Android's default handler.
+        val crashFile = filesDir.resolve("last_crash.txt")
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val trace = throwable.stackTrace.take(16).joinToString("\n") { "  at $it" }
+                val cause = throwable.cause?.let { c -> "\nCaused by: ${c.javaClass.name}: ${c.message}" }.orEmpty()
+                crashFile.writeText(
+                    "${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}$cause\nThread: ${thread.name}\n$trace",
+                )
+            }
+            previousHandler?.uncaughtException(thread, throwable)
+        }
+
+        // Configure TV-friendly Coil cache (RGB_565 + 15% heap cap so 4K ExoPlayer buffers have ample RAM headroom).
         Coil.setImageLoader(
             ImageLoader.Builder(this)
                 .bitmapConfig(Bitmap.Config.RGB_565)
                 .memoryCache {
-                    MemoryCache.Builder(this).maxSizePercent(0.25).build()
+                    MemoryCache.Builder(this).maxSizePercent(0.15).build()
                 }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(cacheDir.resolve("coil_images"))
-                        .maxSizeBytes(128L * 1024L * 1024L)
+                        .maxSizeBytes(96L * 1024L * 1024L)
                         .build()
                 }
                 .crossfade(false)
                 .build(),
         )
+
+        // Surface any recorded crash summary briefly on next launch so device-specific issues are immediately visible.
+        runCatching {
+            if (crashFile.exists()) {
+                val firstLine = crashFile.readLines().firstOrNull()?.take(140).orEmpty()
+                crashFile.delete()
+                if (firstLine.isNotBlank()) {
+                    Toast.makeText(this, "Recovered from crash: $firstLine", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)

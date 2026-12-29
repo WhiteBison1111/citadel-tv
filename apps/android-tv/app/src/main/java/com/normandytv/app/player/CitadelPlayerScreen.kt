@@ -127,6 +127,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import coil.Coil
 import coil.compose.AsyncImage
 import com.normandytv.app.data.ActorProfile
 import com.normandytv.app.data.AppearancePrefs
@@ -163,6 +164,24 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
+
+private val SharedPlaybackOkHttpClient: OkHttpClient by lazy {
+    val dispatcher = Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 16
+    }
+    OkHttpClient.Builder()
+        .dispatcher(dispatcher)
+        .dns(ResilientDns)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .build()
+}
 
 private data class TrackChoice(
     val id: String,
@@ -472,7 +491,13 @@ fun CitadelPlayerScreen(
 
     val supportsXRay = !request.isLive && request.mediaType != "sports" && request.mediaType != "channel" && request.mediaType != "wetube"
 
+    val playerDisposedRef = remember { AtomicBoolean(false) }
+
     val (player, pinnedHttpFactory) = remember {
+        // Free home-screen poster bitmaps from Coil memory cache while fullscreen video plays
+        // so 4K/REMUX ExoPlayer buffers and MediaCodec have maximum RAM headroom on TV devices.
+        runCatching { Coil.imageLoader(context).memoryCache?.clear() }
+
         val videoMimes = setOf(
             MimeTypes.VIDEO_H264,
             MimeTypes.VIDEO_H265,
@@ -512,6 +537,12 @@ fun CitadelPlayerScreen(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+        val maxHeapMb = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).toInt()
+        val vodTargetBufferBytes = when {
+            maxHeapMb <= 256 -> 28 * 1024 * 1024
+            maxHeapMb <= 384 -> 40 * 1024 * 1024
+            else -> 56 * 1024 * 1024
+        }
         val loadControl = if (request.isLive) {
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(2_500, 15_000, 1_000, 1_500)
@@ -519,27 +550,12 @@ fun CitadelPlayerScreen(
         } else {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-                .setBufferDurationsMs(10_000, 25_000, 1_500, 3_000)
-                .setTargetBufferBytes(96 * 1024 * 1024)
+                .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
+                .setTargetBufferBytes(vodTargetBufferBytes)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
         }
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 32
-        }
-        val okHttpClient = OkHttpClient.Builder()
-            .dispatcher(dispatcher)
-            .dns(ResilientDns)
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
-            .build()
-        val httpFactory = OkHttpDataSource.Factory(okHttpClient)
+        val httpFactory = OkHttpDataSource.Factory(SharedPlaybackOkHttpClient)
             .setUserAgent("Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         val retryPolicy = object : DefaultLoadErrorHandlingPolicy() {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int =
@@ -705,10 +721,11 @@ fun CitadelPlayerScreen(
         seekCommitJob?.cancel()
         seekCommitJob = scope.launch {
             delay(120L)
+            if (playerDisposedRef.get()) return@launch
             val finalTarget = if (pendingSeekTargetMs >= 0L) pendingSeekTargetMs else target
             seekHoldUntilMs = System.currentTimeMillis() + 2_500L
             pendingSeekTargetMs = -1L
-            player.seekTo(finalTarget)
+            runCatching { player.seekTo(finalTarget) }
         }
     }
 
@@ -1026,9 +1043,9 @@ fun CitadelPlayerScreen(
         }
         try {
             delay(16_000L)
-            while (!sidecarAutoSynced && activeExternalSub != null) {
+            while (!playerDisposedRef.get() && !sidecarAutoSynced && activeExternalSub != null) {
                 val res = withContext(Dispatchers.Default) {
-                    audioSyncEngine.analyzeOffset(sidecarCues, sidecarSpeedScale)
+                    runCatching { audioSyncEngine.analyzeOffset(sidecarCues, sidecarSpeedScale) }.getOrNull()
                 }
                 if (res != null && res.locked) {
                     sidecarAutoSynced = true
@@ -1055,10 +1072,10 @@ fun CitadelPlayerScreen(
             sidecarSubtitleViewRef?.setCues(emptyList())
             return@LaunchedEffect
         }
-        while (true) {
-            val cur = player.currentPosition.coerceAtLeast(0L)
+        while (!playerDisposedRef.get()) {
+            val cur = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(posMs)
             val cues = SidecarSubtitleEngine.activeCuesAt(sidecarCues, cur, sidecarOffsetMs, sidecarSpeedScale)
-            sidecarSubtitleViewRef?.setCues(cues)
+            runCatching { sidecarSubtitleViewRef?.setCues(cues) }
             delay(100L)
         }
     }
@@ -1327,9 +1344,12 @@ fun CitadelPlayerScreen(
                     reconnectJob?.cancel()
                     reconnectJob = scope.launch {
                         delay(if (isBehindLive) 400L else attempt * 1_500L)
-                        player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
-                        player.playWhenReady = true
-                        player.prepare()
+                        if (playerDisposedRef.get()) return@launch
+                        runCatching {
+                            player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
+                            player.playWhenReady = true
+                            player.prepare()
+                        }
                     }
                     return
                 }
@@ -1346,12 +1366,15 @@ fun CitadelPlayerScreen(
                     reconnectJob?.cancel()
                     reconnectJob = scope.launch {
                         delay(800L)
-                        player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
-                        if (resumeOverrideMs > 3_000L) {
-                            player.seekTo(resumeOverrideMs)
+                        if (playerDisposedRef.get()) return@launch
+                        runCatching {
+                            player.setMediaItem(buildMediaItem(currentUrl, liveLowLatency))
+                            if (resumeOverrideMs > 3_000L) {
+                                player.seekTo(resumeOverrideMs)
+                            }
+                            player.playWhenReady = true
+                            player.prepare()
                         }
-                        player.playWhenReady = true
-                        player.prepare()
                     }
                     return
                 }
@@ -1391,6 +1414,7 @@ fun CitadelPlayerScreen(
         }
         player.addListener(listener)
         onDispose {
+            playerDisposedRef.set(true)
             seekCommitJob?.cancel()
             seekCommitJob = null
             reconnectJob?.cancel()
@@ -1399,15 +1423,22 @@ fun CitadelPlayerScreen(
             sidecarLoadJob = null
             audioSyncEngine.reset(clearEnabled = true)
             pinnedHttpFactory.clear()
-            val posSec = (player.currentPosition / 1000L).toInt().coerceAtLeast(0)
-            val durSec = (player.duration / 1000L).toInt().coerceAtLeast(0)
+            runCatching { thumbCache.evictAll() }
+            val posSec = runCatching { (player.currentPosition / 1000L).toInt().coerceAtLeast(0) }.getOrDefault(0)
+            val durSec = runCatching { (player.duration / 1000L).toInt().coerceAtLeast(0) }.getOrDefault(0)
             if (!currentRequest.isLive && !transitioningToNext && hasRenderedFirstFrame && posSec > 3) {
                 onProgressSave(posSec, durSec)
             }
             runCatching { enhancerRef?.release() }
             enhancerRef = null
-            player.removeListener(listener)
-            player.release()
+            runCatching { sidecarSubtitleViewRef?.setCues(emptyList()) }
+            sidecarSubtitleViewRef = null
+            runCatching { playerViewRef?.player = null }
+            playerViewRef = null
+            runCatching { player.removeListener(listener) }
+            runCatching { player.stop() }
+            runCatching { player.clearVideoSurface() }
+            runCatching { player.release() }
         }
     }
 
@@ -1421,8 +1452,9 @@ fun CitadelPlayerScreen(
 
     LaunchedEffect(player) {
         var tick = 0
-        while (true) {
+        while (!playerDisposedRef.get()) {
             delay(500L)
+            if (playerDisposedRef.get()) break
             if (reconnectJob?.isActive != true && errorMsg == null) {
                 val st = player.playbackState
                 if (st == Player.STATE_READY || player.isPlaying) {
@@ -2190,7 +2222,7 @@ fun CitadelPlayerScreen(
                                                 scrubMs = -1L
                                                 scrubLoading = false
                                                 liveScrubMoved = false
-                                                playPauseFocusRequester.requestFocus()
+                                                runCatching { playPauseFocusRequester.requestFocus() }
                                                 return@onPreviewKeyEvent true
                                             }
                                         }
@@ -2283,7 +2315,7 @@ fun CitadelPlayerScreen(
                                             }
                                             AndroidKeyEvent.KEYCODE_BACK -> {
                                                 scrubMs = -1L
-                                                playPauseFocusRequester.requestFocus()
+                                                runCatching { playPauseFocusRequester.requestFocus() }
                                                 return@onPreviewKeyEvent true
                                             }
                                         }

@@ -177,6 +177,7 @@ class AudioSubtitleSyncEngine {
      */
     fun analyzeOffset(cues: List<SidecarCue>, speedScale: Double = 1.0): AudioSyncResult? {
         if (cues.size < 10) return null
+        val safeScale = if (speedScale.isFinite() && speedScale in 0.8..1.25) speedScale else 1.0
 
         val times: LongArray
         val energies: FloatArray
@@ -235,15 +236,15 @@ class AudioSubtitleSyncEngine {
         val subOnset = FloatArray(subLen)
 
         var spokenCueCount = 0
-        val windowMinSubMs = ((subStartMs) * speedScale).roundToLong() - 5_000L
-        val windowMaxSubMs = ((tEndMs + MAX_LAG_MS) * speedScale).roundToLong() + 5_000L
+        val windowMinSubMs = ((subStartMs) * safeScale).roundToLong() - 5_000L
+        val windowMaxSubMs = ((tEndMs + MAX_LAG_MS) * safeScale).roundToLong() + 5_000L
         for (cue in cues) {
             if (cue.endMs < windowMinSubMs) continue
             if (cue.startMs > windowMaxSubMs) break
             if (isNonSpeechSdhCue(cue.text)) continue
 
-            val sMs = (cue.startMs / speedScale).roundToLong()
-            val eMs = (cue.endMs / speedScale).roundToLong()
+            val sMs = (cue.startMs / safeScale).roundToLong()
+            val eMs = (cue.endMs / safeScale).roundToLong()
             val sIdx = ((sMs - subStartMs) / FRAME_MS).toInt().coerceIn(0, subLen - 1)
             val eIdx = ((eMs - subStartMs) / FRAME_MS).toInt().coerceIn(0, subLen - 1)
             if (eIdx <= sIdx) continue
