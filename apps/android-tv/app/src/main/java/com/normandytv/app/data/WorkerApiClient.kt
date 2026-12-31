@@ -400,6 +400,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
             releaseDate = d["releaseDate"].str(),
             runtime = d["runtime"].intVal(),
             voteAverage = d["voteAverage"].doubleVal(),
+            status = d["status"].str(),
             certification = d["certification"].str(),
             genres = genres,
             originalLanguage = d["originalLanguage"].str() ?: d["spokenLanguages"].arrOrNull()?.firstOrNull()?.str(),

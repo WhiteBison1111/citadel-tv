@@ -1471,6 +1471,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     imdbId = baseImdb,
                     originalLanguage = req.originalLanguage,
                     isAnime = req.isAnime,
+                    showStatus = req.showStatus,
+                    isSeriesFinale = false,
                     cast = req.cast,
                 )
                 prefetchedNextRequest = built
@@ -1719,6 +1721,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     effectiveGenres.contains("anime") ||
                     ((effectiveOrigLang == "ja" || effectiveOrigLang == "jpn" || effectiveOrigLang == "japanese") && effectiveGenres.contains("animation")) ||
                     (Regex("\\[(?:subsplease|erai-raws|judas|ember|thora|horriblesubs|mtbb|commie|tsundere-raws|asw|golumpa|bakedfish)\\]", RegexOption.IGNORE_CASE).containsMatchIn(streamNameHint) && (effectiveGenres.contains("animation") || effectiveOrigLang == "ja" || effectiveGenres.isEmpty()))
+                val validSeasons = details?.seasons.orEmpty().filter { it.seasonNumber > 0 }
+                val lastSeasonSummary = validSeasons.maxByOrNull { it.seasonNumber }
+                val isFinale = item.isSeries &&
+                    lastSeasonSummary != null &&
+                    resolvedSeason != null &&
+                    resolvedEpisode != null &&
+                    resolvedSeason >= lastSeasonSummary.seasonNumber &&
+                    lastSeasonSummary.episodeCount > 0 &&
+                    resolvedEpisode >= lastSeasonSummary.episodeCount
                 _state.update {
                     it.copy(
                         statusBanner = null,
@@ -1742,6 +1753,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             imdbId = baseImdb,
                             originalLanguage = details?.originalLanguage,
                             isAnime = isAnimeTitle,
+                            showStatus = details?.status,
+                            isSeriesFinale = isFinale,
                             cast = initialCast,
                         ),
                     )
@@ -1839,6 +1852,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveWatchProgress(req: PlaybackRequest, positionSec: Int, durationSec: Int) {
         if (req.isLive || req.mediaType == "wetube" || req.mediaType == "sports") return
+        val isSeries = req.mediaType.equals("series", ignoreCase = true) || req.mediaType.equals("tv", ignoreCase = true)
         val entry = WatchHistoryEntry(
             mediaId = req.mediaId,
             mediaType = req.mediaType,
@@ -1852,6 +1866,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             durationSec = durationSec,
             updatedAt = Instant.now().toString(),
         )
+        if (durationSec > 60 && positionSec.toFloat() / durationSec.toFloat() >= 0.85f) {
+            markEpisodeWatched(req.mediaId, req.imdbId, req.season, req.episode)
+        }
+        val finishedMovie = !isSeries && durationSec >= 300 &&
+            (positionSec.toFloat() / durationSec.toFloat() >= 0.90f || (durationSec - positionSec) <= 180)
+        val endedOrCanceledShow = req.showStatus?.trim()?.lowercase() in setOf("ended", "canceled", "cancelled")
+        val finishedEndedSeries = isSeries && req.isSeriesFinale && endedOrCanceledShow &&
+            durationSec >= 120 && positionSec.toFloat() / durationSec.toFloat() >= 0.90f
+        // Finished movies (and finished finales of Ended/Canceled shows) auto-remove from Continue Watching.
+        // Active / returning TV shows ALWAYS stay on Continue Watching.
+        if (finishedMovie || finishedEndedSeries) {
+            removeWatchHistory(entry)
+            return
+        }
         val superseded = _state.value.watchHistory.filter { isSameWatchShow(it, entry) }
         val filtered = _state.value.watchHistory.filterNot { isSameWatchShow(it, entry) }
         val next = (listOf(entry) + filtered).take(60)
@@ -1864,9 +1892,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { supabaseSync.deleteWatchProgress(old.mediaId, old.season, old.episode) }
                 }
             }
-        }
-        if (durationSec > 60 && positionSec.toFloat() / durationSec.toFloat() >= 0.85f) {
-            markEpisodeWatched(req.mediaId, req.imdbId, req.season, req.episode)
         }
     }
 

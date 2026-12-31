@@ -59,6 +59,44 @@ export function isSeriesMediaType(mediaType: string | undefined): boolean {
   return t === 'series' || t === 'tv';
 }
 
+/**
+ * True when a movie has been watched to completion (>= 90% or within the last 3 minutes of credits).
+ * TV shows are NEVER auto-removed by this helper alone — active/returning shows stay on Continue Watching.
+ */
+export function isFinishedMovieEntry(entry: Pick<WatchHistoryEntry, 'mediaType' | 'positionSec' | 'durationSec'>): boolean {
+  if (isSeriesMediaType(entry.mediaType)) return false;
+  if (!Number.isFinite(entry.durationSec) || entry.durationSec < 300) return false;
+  if (!Number.isFinite(entry.positionSec) || entry.positionSec <= 0) return false;
+  const ratio = entry.positionSec / entry.durationSec;
+  const remaining = entry.durationSec - entry.positionSec;
+  return ratio >= 0.9 || remaining <= 180;
+}
+
+/**
+ * True ONLY when a TV series is explicitly Ended or Canceled/Cancelled on TMDB.
+ * Active/ongoing statuses ("Returning Series", "In Production", "Planned", or unknown) return false.
+ */
+export function isEndedOrCanceledSeriesStatus(status: string | null | undefined): boolean {
+  const norm = (status ?? '').trim().toLowerCase();
+  return norm === 'ended' || norm === 'canceled' || norm === 'cancelled';
+}
+
+/**
+ * True when a TV series should be auto-removed from Continue Watching:
+ * ONLY if the show is Ended/Canceled AND the viewer finished the series finale (>= 90%).
+ * Active/returning shows ALWAYS stay on Continue Watching.
+ */
+export function shouldRemoveFinishedSeries(opts: {
+  showStatus?: string | null;
+  isSeriesFinale?: boolean;
+  positionSec: number;
+  durationSec: number;
+}): boolean {
+  if (!opts.isSeriesFinale || !isEndedOrCanceledSeriesStatus(opts.showStatus)) return false;
+  if (!Number.isFinite(opts.durationSec) || opts.durationSec < 120) return false;
+  return opts.positionSec / opts.durationSec >= 0.9;
+}
+
 export function isSameWatchShow(a: WatchHistoryEntry, b: WatchHistoryEntry): boolean {
   const aSeries = isSeriesMediaType(a.mediaType);
   const bSeries = isSeriesMediaType(b.mediaType);
@@ -186,8 +224,12 @@ export function mergeWatchHistoryWithTombstones(
   const remoteDeleteKeys: Array<{ mediaId: string; season?: number; episode?: number }> = [];
 
   for (const r of remoteList) {
-    if (isTombstoned(r)) {
+    if (isTombstoned(r) || isFinishedMovieEntry(r)) {
       remoteDeleteKeys.push({ mediaId: r.mediaId, season: r.season, episode: r.episode });
+      if (isFinishedMovieEntry(r)) {
+        const key = watchEntryKey(r.mediaId, r.season, r.episode);
+        mergedTombstones[key] = r.updatedAt || new Date().toISOString();
+      }
       continue;
     }
     const key = watchEntryKey(r.mediaId, r.season, r.episode);
@@ -197,7 +239,7 @@ export function mergeWatchHistoryWithTombstones(
 
   const rawUploadCandidates: WatchHistoryEntry[] = [];
   for (const l of localList) {
-    if (isTombstoned(l)) continue;
+    if (isTombstoned(l) || isFinishedMovieEntry(l)) continue;
     const key = watchEntryKey(l.mediaId, l.season, l.episode);
     const lTime = Date.parse(l.updatedAt) || 0;
     const rTime = remoteTimes.get(key) ?? -1;

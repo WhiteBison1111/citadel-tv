@@ -65,6 +65,7 @@ object SidecarSubtitleEngine {
                     "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 )
                 .header("Accept", "text/vtt, text/plain, application/x-subrip, */*")
+                .header("Accept-Encoding", "gzip")
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
@@ -90,6 +91,10 @@ object SidecarSubtitleEngine {
                 if (exceeded) return@use emptyList()
                 val rawBytes = out.toByteArray()
                 if (rawBytes.isEmpty()) return@use emptyList()
+                // Reject binary bitmap subtitles (e.g. Blu-ray PGS .sup magic bytes "PG" = 0x50 0x47)
+                if (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x47.toByte() && rawBytes[2] == 0x00.toByte()) {
+                    return@use emptyList()
+                }
                 val decoded = decodeSubtitleBytes(rawBytes)
                 parseSidecarSubtitles(decoded)
             }

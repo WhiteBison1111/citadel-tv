@@ -3,10 +3,13 @@ import {
   WATCH_HISTORY_CLEAR_ALL_KEY,
   dedupeWatchHistory,
   episodeWatchedKeys,
+  isEndedOrCanceledSeriesStatus,
   isEpisodeWatched,
+  isFinishedMovieEntry,
   mergeWatchHistoryWithTombstones,
   mergeWatchlistWithTombstones,
   pruneWatchTombstones,
+  shouldRemoveFinishedSeries,
   watchEntryKey,
 } from '../watchHistorySync.js';
 import type { WatchHistoryEntry } from '../types.js';
@@ -221,5 +224,72 @@ describe('watchHistorySync', () => {
       { 'tmdb:100': '2026-12-21T10:00:00.000Z' },
     );
     expect(res2.merged.map((x) => x.id)).toContain('tmdb:100');
+  });
+
+  it('auto-removes finished movies from Continue Watching while keeping active TV shows', () => {
+    const finishedMovie: WatchHistoryEntry = {
+      mediaId: 'tt0347149',
+      mediaType: 'movie',
+      title: "Howl's Moving Castle",
+      positionSec: 7119,
+      durationSec: 7149,
+      updatedAt: '2026-12-31T17:11:57.000Z',
+    };
+    const inProgressMovie: WatchHistoryEntry = {
+      mediaId: 'tmdb:129',
+      mediaType: 'movie',
+      title: 'Spirited Away',
+      positionSec: 2231,
+      durationSec: 7472,
+      updatedAt: '2026-12-31T18:13:45.000Z',
+    };
+    const activeShow: WatchHistoryEntry = {
+      mediaId: 'tmdb:224377',
+      mediaType: 'series',
+      title: 'Harry Potter',
+      season: 1,
+      episode: 2,
+      positionSec: 3628,
+      durationSec: 3765,
+      updatedAt: '2026-12-26T21:08:55.000Z',
+    };
+
+    expect(isFinishedMovieEntry(finishedMovie)).toBe(true);
+    expect(isFinishedMovieEntry(inProgressMovie)).toBe(false);
+    expect(isFinishedMovieEntry(activeShow)).toBe(false);
+
+    expect(isEndedOrCanceledSeriesStatus('Returning Series')).toBe(false);
+    expect(isEndedOrCanceledSeriesStatus('In Production')).toBe(false);
+    expect(isEndedOrCanceledSeriesStatus('Ended')).toBe(true);
+    expect(isEndedOrCanceledSeriesStatus('Canceled')).toBe(true);
+
+    expect(
+      shouldRemoveFinishedSeries({
+        showStatus: 'Returning Series',
+        isSeriesFinale: true,
+        positionSec: 2650,
+        durationSec: 2700,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRemoveFinishedSeries({
+        showStatus: 'Ended',
+        isSeriesFinale: false,
+        positionSec: 1240,
+        durationSec: 1246,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRemoveFinishedSeries({
+        showStatus: 'Ended',
+        isSeriesFinale: true,
+        positionSec: 1240,
+        durationSec: 1246,
+      }),
+    ).toBe(true);
+
+    const merged = mergeWatchHistoryWithTombstones([], [finishedMovie, inProgressMovie, activeShow]);
+    expect(merged.merged.map((e) => e.mediaId)).toEqual(['tmdb:129', 'tmdb:224377']);
+    expect(merged.remoteDeleteKeys.map((k) => k.mediaId)).toContain('tt0347149');
   });
 });

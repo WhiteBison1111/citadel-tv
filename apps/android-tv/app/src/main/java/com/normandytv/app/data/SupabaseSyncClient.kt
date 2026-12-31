@@ -303,9 +303,24 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             return tombMs > 0L && entryMs <= tombMs
         }
 
-        val liveRemote = remoteList.filterNot(::isTombstoned)
-        val liveLocal = localList.filterNot(::isTombstoned)
-        val tombDeletedRemote = remoteList.filter(::isTombstoned)
+        fun isFinishedMovie(e: WatchHistoryEntry): Boolean {
+            val isSeries = e.mediaType.equals("series", ignoreCase = true) || e.mediaType.equals("tv", ignoreCase = true)
+            if (isSeries || e.durationSec < 300 || e.positionSec <= 0) return false
+            val ratio = e.positionSec.toFloat() / e.durationSec.toFloat()
+            return ratio >= 0.90f || (e.durationSec - e.positionSec) <= 180
+        }
+
+        val finishedMovieTombs = mergedTombs.toMutableMap()
+        val liveRemote = remoteList.filterNot { isTombstoned(it) || isFinishedMovie(it) }
+        val liveLocal = localList.filterNot { isTombstoned(it) || isFinishedMovie(it) }
+        val tombDeletedRemote = remoteList.filter { e ->
+            if (isFinishedMovie(e)) {
+                finishedMovieTombs[watchEntryKey(e.mediaId, e.season, e.episode)] = e.updatedAt.ifBlank { Instant.now().toString() }
+                true
+            } else {
+                isTombstoned(e)
+            }
+        }
 
         val (merged, superseded) = dedupeWatchHistory(liveRemote + liveLocal)
         val remoteByKey = remoteList.associateBy { watchEntryKey(it.mediaId, it.season, it.episode) }
@@ -321,7 +336,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             k in remoteByKey && k !in winningKeys
         }).distinctBy { watchEntryKey(it.mediaId, it.season, it.episode) }
 
-        return MergeResult(merged, uploadCandidates, remoteDeleteKeys, mergedTombs)
+        return MergeResult(merged, uploadCandidates, remoteDeleteKeys, pruneTombstones(finishedMovieTombs))
     }
 
     private fun parseRemoteTombstones(catalogs: JsonObject?): Map<String, String> =

@@ -736,6 +736,8 @@ const PROVIDER_RE = /\b(amzn|nf|netflix|dsnp|atvp|hmax|hulu|pcok|pmtp)\b/i;
 const FORCED_SUB_RE = /\b(forced|signs\s*(?:&|and|\/)?\s*songs|signs\s+only|songs\s+only|non[- ]?english\s+parts?)\b/i;
 const SDH_SUB_RE = /\b(sdh|hearing\s*impaired|\[hi\]|\(hi\)|·\s*hi\b)/i;
 const SPLIT_DISC_SUB_RE = /\b(?:cd|disc|disk)[\s._-]*[1-9]\b/i;
+const BITMAP_SUB_RE =
+  /\[(?:pgs|sup|vobsub|dvdsub|dvb|bitmap|sub\/idx|idx\/sub)\]|\.(?:sup|idx)(?:\.(?:xz|gz|bz2|zip))?(?:[?#\s"']|$)/i;
 const MACHINE_TRANSLATED_SUB_RE = /\b(?:subtitlecat|machine[\s._-]*translat|google[\s._-]*translat)\b|(?:^|[·|]\s*)ai(?:\s*[·|]|$)/i;
 const ANIMETOSHO_RE = /\banimetosho\b/i;
 const SUBDL_RE = /\bsubdl\b/i;
@@ -863,9 +865,22 @@ function isValidSubtitleForTarget(
   }
   const inspect = `${detail} ${decodedUrlTail}`.trim();
 
-  // Reject junk sample/trailer/teaser and split multi-CD (CD1/CD2/CD3) partial subtitle files
+  // Reject junk sample/trailer/teaser, split multi-CD (CD1/CD2/CD3) partial files, and
+  // binary image-based subtitles ([PGS]/Blu-ray .sup, VobSub .idx) that cannot render as text.
   if (/\b(sample|trailer|teaser)\b/i.test(inspect)) return false;
   if (SPLIT_DISC_SUB_RE.test(inspect)) return false;
+  if (BITMAP_SUB_RE.test(`${inspect} ${url}`)) return false;
+  // Decode base64 AnimeTosho proxy payloads (e.g. /proxy/<b64>) to catch binary .sup.xz files
+  const proxyB64Match = url.match(/\/proxy\/([A-Za-z0-9_-]{16,})/);
+  if (proxyB64Match) {
+    try {
+      const padded = proxyB64Match[1].replace(/-/g, '+').replace(/_/g, '/');
+      const decodedProxy = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+      if (BITMAP_SUB_RE.test(decodedProxy)) return false;
+    } catch {
+      // Ignore invalid base64
+    }
+  }
 
   // 1. Explicit IMDb ID mismatch -> hard reject
   if (target.imdbId) {

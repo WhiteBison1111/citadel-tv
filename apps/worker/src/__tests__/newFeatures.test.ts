@@ -1375,6 +1375,13 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
                 label: "AnimeTosho · [SRT] · Howl's Moving Castle (2004) 1080p BD.mkv · Signs/Songs",
               },
               {
+                id: 'pgs-binary',
+                url: 'https://subsense.nepiraw.com/api/animetosho-xyz/proxy/eyJpIjoxNzExOTAwLCJwIjoiYXR0YWNobWVudHMvMDAxNDQvYzY0Lnh6P2ZpbGVuYW1lPVNwaXJpdGVkLkF3YXkuMjAwMS5zdXAueHoifQ?fmt=vtt',
+                lang: 'eng',
+                source: 'animetosho-xyz',
+                label: 'AnimeTosho · [PGS] · Spirited.Away.2001.1080p.BluRay.mkv · English',
+              },
+              {
                 id: 'at-full',
                 url: 'https://subs.example/howl-full.srt',
                 lang: 'eng',
@@ -1410,6 +1417,7 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(res.status).toBe(200);
     const data = (await res.json()) as { subtitles: Array<{ url: string; isForced?: boolean }> };
     expect(data.subtitles.some((s) => s.url.includes('howl-cd1'))).toBe(false);
+    expect(data.subtitles.some((s) => s.url.includes('animetosho-xyz/proxy'))).toBe(false);
     expect(data.subtitles[0]?.url).toBe('https://subs.example/howl-full.srt');
     expect(data.subtitles[0]?.isForced).toBe(false);
     const signsTrack = data.subtitles.find((s) => s.url.includes('howl-signs'));

@@ -1789,11 +1789,20 @@ export const HomePage: React.FC = () => {
         (meta.id.startsWith('tt') ? meta.id.split(':')[0] : undefined);
 
       // Resolve TMDB IDs -> IMDb ID + details so Stremio/AIOStreams/Debrid addons can stream TMDB Discover items
+      let resolvedShowStatus: string | undefined;
+      let resolvedLastSeason: { seasonNumber: number; episodeCount: number } | undefined;
       if (!resolvedImdb && meta.id.startsWith('tmdb:')) {
         const tmdbDetails = await fetchTitleDetails(meta.type, meta.id).catch(() => null);
         if (tmdbDetails) {
           resolvedImdb = tmdbDetails.imdbId;
           resolvedOriginalLanguage = tmdbDetails.originalLanguage;
+          resolvedShowStatus = tmdbDetails.status;
+          const validSeasons = (tmdbDetails.seasons ?? []).filter((s) => s.seasonNumber > 0);
+          if (validSeasons.length > 0) {
+            resolvedLastSeason = validSeasons.reduce((a, b) =>
+              b.seasonNumber > a.seasonNumber ? b : a,
+            );
+          }
           resolvedMeta = {
             ...resolvedMeta,
             name: tmdbDetails.title || resolvedMeta.name,
@@ -1982,6 +1991,24 @@ export const HomePage: React.FC = () => {
             (!ep || (h.season === ep.season && h.episode === ep.episode)),
         );
 
+      const resolvedSeasonNum =
+        resolvedMeta.type === 'series'
+          ? (ep?.season ?? resumeEntry?.season ?? 1)
+          : undefined;
+      const resolvedEpisodeNum =
+        resolvedMeta.type === 'series'
+          ? (ep?.episode ?? resumeEntry?.episode ?? 1)
+          : undefined;
+      const isSeriesFinale = Boolean(
+        resolvedMeta.type === 'series' &&
+          resolvedLastSeason &&
+          resolvedSeasonNum !== undefined &&
+          resolvedEpisodeNum !== undefined &&
+          resolvedSeasonNum >= resolvedLastSeason.seasonNumber &&
+          resolvedLastSeason.episodeCount > 0 &&
+          resolvedEpisodeNum >= resolvedLastSeason.episodeCount,
+      );
+
       startPlayback({
         mediaId: resolvedMeta.id,
         imdbId: resolvedImdb,
@@ -1995,17 +2022,13 @@ export const HomePage: React.FC = () => {
           mediaId: resolvedMeta.id,
           streamText: `${chosen.rawTitle} ${chosen.filename ?? ''}`,
         }),
+        showStatus: resolvedShowStatus,
+        isSeriesFinale,
         releaseYear: resolvedMeta.releaseInfo,
         poster: resolvedMeta.poster,
         backdrop: ep?.thumbnail || resolvedMeta.background || resolvedMeta.poster,
-        season:
-          resolvedMeta.type === 'series'
-            ? (ep?.season ?? resumeEntry?.season ?? 1)
-            : undefined,
-        episode:
-          resolvedMeta.type === 'series'
-            ? (ep?.episode ?? resumeEntry?.episode ?? 1)
-            : undefined,
+        season: resolvedSeasonNum,
+        episode: resolvedEpisodeNum,
         episodeTitle:
           resolvedMeta.type === 'series'
             ? (ep?.title ?? resumeEntry?.episodeTitle)

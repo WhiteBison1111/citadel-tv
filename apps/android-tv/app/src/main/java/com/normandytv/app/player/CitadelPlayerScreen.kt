@@ -1012,20 +1012,22 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
+    val latestSubChoices by rememberUpdatedState(subChoices)
+    val latestExternalSubsLoading by rememberUpdatedState(request.externalSubsLoading)
+    val autoExternalInFlightRef = remember(currentUrl) { AtomicBoolean(false) }
+
     // Auto-select an external addon subtitle via sidecar overlay when:
     // 1) The stream has no matching embedded subtitle track (e.g. MP4/HLS or foreign-only embedded subs), OR
     // 2) This is anime content and the user configured a preferred external anime source (default: AnimeTosho).
+    // IMPORTANT: Never include `autoExternalAttempted`, `activeExternalSub`, or volatile `subChoices` in
+    // the LaunchedEffect keys — mutating them would cancel the in-flight subtitle download coroutine!
     LaunchedEffect(
         currentUrl,
         request.externalSubtitles,
         request.externalSubsLoading,
         request.isAnime,
         appearance.animeSubtitleSource,
-        subChoices,
         hasRenderedFirstFrame,
-        userManuallyPickedSub,
-        activeExternalSub,
-        autoExternalAttempted,
     ) {
         if (request.isLive || !hasRenderedFirstFrame || userManuallyPickedSub || activeExternalSub != null || autoExternalAttempted) {
             return@LaunchedEffect
@@ -1043,75 +1045,84 @@ fun CitadelPlayerScreen(
             }
             return@LaunchedEffect
         }
-        delay(450L)
-        val hasEmbeddedMatch = subChoices.any {
-            !it.isOff && !it.isForced && matchesLang(it.lang, it.label, appearance.preferredSubLang)
-        }
-        if (hasEmbeddedMatch && !preferExternalForAnime) return@LaunchedEffect
-
-        // STRICT language match: never auto-load a wrong-language external subtitle either.
-        val forcedRe = Regex("\\b(forced|signs\\s*(?:&|and|/)?\\s*songs|signs|songs)\\b", RegexOption.IGNORE_CASE)
-        val matchingExt = request.externalSubtitles.filter {
-            matchesLang(it.lang, it.label, appearance.preferredSubLang)
-        }
-        if (matchingExt.isEmpty()) {
-            if (!request.externalSubsLoading) {
-                autoExternalAttempted = true
-                if (preferExternalForAnime) refreshTrackLists(player.currentTracks)
+        if (!autoExternalInFlightRef.compareAndSet(false, true)) return@LaunchedEffect
+        try {
+            delay(350L)
+            if (userManuallyPickedSub || activeExternalSub != null) return@LaunchedEffect
+            val hasEmbeddedMatch = latestSubChoices.any {
+                !it.isOff && !it.isForced && matchesLang(it.lang, it.label, appearance.preferredSubLang)
             }
-            return@LaunchedEffect
-        }
-        fun matchesAnimeSource(label: String): Boolean = when (animeSrc) {
-            "animetosho" -> Regex("\\banimetosho\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
-            "subsense" -> Regex("\\bsubsense\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
-            "subdl" -> Regex("\\bsubdl\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
-            "opensubtitles" -> Regex("\\bopensubtitles\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
-            else -> false
-        }
-        val orderedCandidates = if (preferExternalForAnime) {
-            val fullOnly = matchingExt.filter { !forcedRe.containsMatchIn(it.label) }
-            val forcedOnly = matchingExt.filter { forcedRe.containsMatchIn(it.label) }
-            val sourceFull = fullOnly.filter { matchesAnimeSource(it.label) }
-            val otherFull = fullOnly.filterNot { matchesAnimeSource(it.label) }
-            val sourceForced = forcedOnly.filter { matchesAnimeSource(it.label) }
-            val otherForced = forcedOnly.filterNot { matchesAnimeSource(it.label) }
-            (sourceFull + otherFull + sourceForced + otherForced).distinctBy { it.url }
-        } else {
-            matchingExt.filter { !forcedRe.containsMatchIn(it.label) }.ifEmpty { matchingExt }
-        }
+            if (hasEmbeddedMatch && !preferExternalForAnime) return@LaunchedEffect
 
-        autoExternalAttempted = true
-        var loadedAny = false
-        for (candidate in orderedCandidates.take(5)) {
-            val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(candidate.url)
-            if (cues.isNotEmpty()) {
-                if (!userManuallyPickedSub && activeExternalSub == null) {
-                    activeExternalSub = candidate
-                    sidecarCues = cues
-                    sidecarOffsetMs = 0L
-                    sidecarAutoSynced = false
-                    sidecarSyncMethod = "Listening to dialogue..."
-                    sidecarAutoSync.reset()
-                    audioSyncEngine.reset()
-                    sidecarSyncTrigger++
-                    sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
-                    // Keep embedded text disabled while external sidecar runs
-                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                        .build()
-                    skipToast = if (preferExternalForAnime && matchesAnimeSource(candidate.label)) {
-                        "Anime Subtitles (${animeSrc.replaceFirstChar { it.uppercase() }}): ${candidate.label}"
-                    } else {
-                        "Subtitles: ${candidate.label}"
-                    }
-                    loadedAny = true
+            // STRICT language match + skip binary bitmap formats ([PGS]/[SUP]/[VOBSUB]) client-side too.
+            val forcedRe = Regex("\\b(forced|signs\\s*(?:&|and|/)?\\s*songs|signs|songs)\\b", RegexOption.IGNORE_CASE)
+            val bitmapRe = Regex("\\[(?:pgs|sup|vobsub|dvdsub|dvb|bitmap)\\]|\\.(?:sup|idx)(?:\\.(?:xz|gz))?(?:\\?|$)", RegexOption.IGNORE_CASE)
+            val matchingExt = request.externalSubtitles.filter {
+                matchesLang(it.lang, it.label, appearance.preferredSubLang) &&
+                    !bitmapRe.containsMatchIn("${it.label} ${it.url}")
+            }
+            if (matchingExt.isEmpty()) {
+                if (!latestExternalSubsLoading) {
+                    autoExternalAttempted = true
+                    if (preferExternalForAnime) refreshTrackLists(player.currentTracks)
                 }
-                break
+                return@LaunchedEffect
             }
-        }
-        if (!loadedAny && preferExternalForAnime) {
-            refreshTrackLists(player.currentTracks)
+            fun matchesAnimeSource(label: String): Boolean = when (animeSrc) {
+                "animetosho" -> Regex("\\banimetosho\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+                "subsense" -> Regex("\\bsubsense\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+                "subdl" -> Regex("\\bsubdl\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+                "opensubtitles" -> Regex("\\bopensubtitles\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+                else -> false
+            }
+            val orderedCandidates = if (preferExternalForAnime) {
+                val fullOnly = matchingExt.filter { !forcedRe.containsMatchIn(it.label) }
+                val forcedOnly = matchingExt.filter { forcedRe.containsMatchIn(it.label) }
+                val sourceFull = fullOnly.filter { matchesAnimeSource(it.label) }
+                val otherFull = fullOnly.filterNot { matchesAnimeSource(it.label) }
+                val sourceForced = forcedOnly.filter { matchesAnimeSource(it.label) }
+                val otherForced = forcedOnly.filterNot { matchesAnimeSource(it.label) }
+                (sourceFull + otherFull + sourceForced + otherForced).distinctBy { it.url }
+            } else {
+                matchingExt.filter { !forcedRe.containsMatchIn(it.label) }.ifEmpty { matchingExt }
+            }
+
+            var loadedAny = false
+            for (candidate in orderedCandidates.take(8)) {
+                val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(candidate.url)
+                if (cues.isNotEmpty()) {
+                    if (!userManuallyPickedSub && activeExternalSub == null) {
+                        activeExternalSub = candidate
+                        sidecarCues = cues
+                        sidecarOffsetMs = 0L
+                        sidecarAutoSynced = false
+                        sidecarSyncMethod = "Listening to dialogue..."
+                        sidecarAutoSync.reset()
+                        audioSyncEngine.reset()
+                        sidecarSyncTrigger++
+                        sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
+                        // Keep embedded text disabled while external sidecar runs
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                        skipToast = if (preferExternalForAnime && matchesAnimeSource(candidate.label)) {
+                            "Anime Subtitles (${animeSrc.replaceFirstChar { it.uppercase() }}): ${candidate.label}"
+                        } else {
+                            "Subtitles: ${candidate.label}"
+                        }
+                        loadedAny = true
+                    }
+                    break
+                }
+            }
+            // Mark attempted ONLY after the fetch loop finishes normally (never before, so cancellation cannot strand subs Off).
+            autoExternalAttempted = true
+            if (!loadedAny && preferExternalForAnime && !userManuallyPickedSub && activeExternalSub == null) {
+                refreshTrackLists(player.currentTracks)
+            }
+        } finally {
+            autoExternalInFlightRef.set(false)
         }
     }
 

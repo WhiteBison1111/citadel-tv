@@ -655,8 +655,11 @@ export const VideoPlayerModal: React.FC = () => {
       matchesPreferredLanguages(t.lang, t.label, preferredSubLangs, false),
     );
     if (!preferExternalForAnime && (activeEmbeddedSubId || hasMatchingEmbedded)) return;
-    const matching = externalSubs.filter((s) =>
-      matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
+    const bitmapRe = /\[(?:pgs|sup|vobsub|dvdsub|dvb|bitmap)\]|\.(?:sup|idx)(?:\.(?:xz|gz))?(?:\?|$)/i;
+    const matching = externalSubs.filter(
+      (s) =>
+        matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false) &&
+        !bitmapRe.test(`${s.label} ${s.url}`),
     );
     if (matching.length === 0) return;
     const ordered = preferExternalForAnime
@@ -2196,19 +2199,22 @@ export const VideoPlayerModal: React.FC = () => {
       const posSec = posRef.current.currentTime || (videoRef.current?.currentTime ?? 0);
       const durSec = posRef.current.duration || (videoRef.current?.duration || 0);
       if (posSec < 3) return;
-      recordWatchProgress({
-        mediaId: activePlayback.mediaId,
-        mediaType: savedMediaType,
-        title: activePlayback.title,
-        poster: activePlayback.poster,
-        backdrop: activePlayback.backdrop,
-        season: activePlayback.season,
-        episode: activePlayback.episode,
-        episodeTitle: activePlayback.episodeTitle,
-        positionSec: posSec,
-        durationSec: durSec,
-        updatedAt: new Date().toISOString(),
-      });
+      recordWatchProgress(
+        {
+          mediaId: activePlayback.mediaId,
+          mediaType: savedMediaType,
+          title: activePlayback.title,
+          poster: activePlayback.poster,
+          backdrop: activePlayback.backdrop,
+          season: activePlayback.season,
+          episode: activePlayback.episode,
+          episodeTitle: activePlayback.episodeTitle,
+          positionSec: posSec,
+          durationSec: durSec,
+          updatedAt: new Date().toISOString(),
+        },
+        { showStatus: activePlayback.showStatus, isSeriesFinale: activePlayback.isSeriesFinale },
+      );
     }, 10_000);
     return () => clearInterval(id);
   }, [activePlayback, nativeAndroid, recordWatchProgress]);
@@ -2653,19 +2659,22 @@ export const VideoPlayerModal: React.FC = () => {
     const flushPauseProgress = (posSec: number) => {
       if (activePlayback.isLive || activePlayback.mediaType === 'wetube' || posSec <= 3) return;
       const durSec = posRef.current.duration || (videoRef.current?.duration || 0);
-      recordWatchProgress({
-        mediaId: activePlayback.mediaId,
-        mediaType: activePlayback.mediaType,
-        title: activePlayback.title,
-        poster: activePlayback.poster,
-        backdrop: activePlayback.backdrop,
-        season: activePlayback.season,
-        episode: activePlayback.episode,
-        episodeTitle: activePlayback.episodeTitle,
-        positionSec: Math.round(posSec),
-        durationSec: Math.round(durSec),
-        updatedAt: new Date().toISOString(),
-      });
+      recordWatchProgress(
+        {
+          mediaId: activePlayback.mediaId,
+          mediaType: activePlayback.mediaType,
+          title: activePlayback.title,
+          poster: activePlayback.poster,
+          backdrop: activePlayback.backdrop,
+          season: activePlayback.season,
+          episode: activePlayback.episode,
+          episodeTitle: activePlayback.episodeTitle,
+          positionSec: Math.round(posSec),
+          durationSec: Math.round(durSec),
+          updatedAt: new Date().toISOString(),
+        },
+        { showStatus: activePlayback.showStatus, isSeriesFinale: activePlayback.isSeriesFinale },
+      );
     };
     if (moviActive) {
       const posSec = posRef.current.currentTime;
@@ -2994,19 +3003,22 @@ export const VideoPlayerModal: React.FC = () => {
     if (!activePlayback) return;
     const { posSec, durSec } = readCurrentPosAndDur();
     if (!activePlayback.isLive && activePlayback.mediaType !== 'wetube' && posSec > 2) {
-      recordWatchProgress({
-        mediaId: activePlayback.mediaId,
-        mediaType: activePlayback.mediaType,
-        title: activePlayback.title,
-        poster: activePlayback.poster,
-        backdrop: activePlayback.backdrop,
-        season: activePlayback.season,
-        episode: activePlayback.episode,
-        episodeTitle: activePlayback.episodeTitle,
-        positionSec: posSec,
-        durationSec: durSec,
-        updatedAt: new Date().toISOString(),
-      });
+      recordWatchProgress(
+        {
+          mediaId: activePlayback.mediaId,
+          mediaType: activePlayback.mediaType,
+          title: activePlayback.title,
+          poster: activePlayback.poster,
+          backdrop: activePlayback.backdrop,
+          season: activePlayback.season,
+          episode: activePlayback.episode,
+          episodeTitle: activePlayback.episodeTitle,
+          positionSec: posSec,
+          durationSec: durSec,
+          updatedAt: new Date().toISOString(),
+        },
+        { showStatus: activePlayback.showStatus, isSeriesFinale: activePlayback.isSeriesFinale },
+      );
     }
     destroyPreloadVideo();
     if (moviActive) {

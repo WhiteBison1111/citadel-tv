@@ -49,6 +49,8 @@ import {
   type TasteRatingValue,
   hasEnabledVodStreamAddon,
   inheritMissingProfileAddons,
+  isFinishedMovieEntry,
+  shouldRemoveFinishedSeries,
   type TasteSeedTitle,
   type TitleOptimizerConfig,
   type TransferImportCandidate,
@@ -121,6 +123,8 @@ export interface ActivePlaybackSession {
   originalLanguage?: string;
   genres?: string[];
   isAnime?: boolean;
+  showStatus?: string;
+  isSeriesFinale?: boolean;
   releaseYear?: string;
   poster?: string;
   backdrop?: string;
@@ -306,7 +310,10 @@ interface AppState {
   updateAddonManifest: (addonId: string, manifest: StremioManifest) => void;
   importWatchHistory: (entries: WatchHistoryEntry[]) => number;
 
-  recordWatchProgress: (entry: WatchHistoryEntry) => void;
+  recordWatchProgress: (
+    entry: WatchHistoryEntry,
+    opts?: { showStatus?: string; isSeriesFinale?: boolean },
+  ) => void;
   removeWatchProgress: (mediaId: string, season?: number, episode?: number) => void;
   clearWatchHistory: () => void;
   toggleFollowTeam: (teamId: string) => void;
@@ -2619,13 +2626,12 @@ export const useAppStore = create<AppState>()(
         return fresh.length;
       },
 
-      recordWatchProgress: (entry) =>
+      recordWatchProgress: (entry, opts) =>
         set((s) => {
           const pid = s.activeProfileId;
           const existing = s.watchHistory[pid] ?? [];
           const superseded = existing.filter((e) => isSameWatchShow(e, entry));
           const remaining = existing.filter((e) => !isSameWatchShow(e, entry));
-          const nextList = [entry, ...remaining].slice(0, 40);
           let nextWatchedIds = s.watchedIds;
           let watchedChanged = false;
           if (entry.durationSec > 60 && entry.positionSec / entry.durationSec >= 0.85) {
@@ -2639,6 +2645,42 @@ export const useAppStore = create<AppState>()(
               watchedChanged = true;
             }
           }
+          // Finished movies (and finished finales of Ended/Canceled shows) auto-remove from Continue Watching.
+          // Active/returning TV shows ALWAYS remain on Continue Watching.
+          const autoRemove =
+            isFinishedMovieEntry(entry) ||
+            shouldRemoveFinishedSeries({
+              showStatus: opts?.showStatus,
+              isSeriesFinale: opts?.isSeriesFinale,
+              positionSec: entry.positionSec,
+              durationSec: entry.durationSec,
+            });
+          if (autoRemove) {
+            const nowIso = new Date().toISOString();
+            const prevTombs = s.watchHistoryTombstones[pid] ?? {};
+            const nextProfileTombs: Record<string, string> = {
+              ...prevTombs,
+              [watchEntryKey(entry.mediaId, entry.season, entry.episode)]: nowIso,
+            };
+            for (const old of superseded) {
+              nextProfileTombs[watchEntryKey(old.mediaId, old.season, old.episode)] = nowIso;
+            }
+            const prunedTombs = pruneWatchTombstones(nextProfileTombs);
+            if (s.cloudUserId && isValidUuid(pid)) {
+              const delTargets = superseded.length > 0 ? superseded : [entry];
+              for (const item of delTargets) {
+                void deleteWatchHistoryFromCloud(pid, item.mediaId, item.season, item.episode).catch(() => {});
+              }
+              void deleteWatchHistoryFromCloud(pid, entry.mediaId, entry.season, entry.episode).catch(() => {});
+            }
+            setTimeout(() => triggerSettingsCloudSync(get()), 0);
+            return {
+              watchHistory: { ...s.watchHistory, [pid]: remaining },
+              watchHistoryTombstones: { ...s.watchHistoryTombstones, [pid]: prunedTombs },
+              ...(watchedChanged ? { watchedIds: nextWatchedIds } : {}),
+            };
+          }
+          const nextList = [entry, ...remaining].slice(0, 40);
           if (s.cloudUserId) {
             void syncWatchHistoryToCloud(pid, entry).catch(() => {});
             if (isValidUuid(pid)) {
