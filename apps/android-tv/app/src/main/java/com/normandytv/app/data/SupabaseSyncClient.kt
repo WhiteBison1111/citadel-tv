@@ -565,6 +565,10 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 autoPlayNextEpisode = playbackObj?.get("autoPlayNextEpisode")?.jsonPrimitive?.booleanOrNull ?: curApp.autoPlayNextEpisode,
                 autoPlayCountdownSec = playbackObj?.get("autoPlayCountdownSec")?.jsonPrimitive?.intOrNull ?: curApp.autoPlayCountdownSec,
                 audioBoostDb = playbackObj?.get("audioBoostDb")?.jsonPrimitive?.intOrNull ?: curApp.audioBoostDb,
+                animeSubtitleSource = appearanceObj?.get("animeSubtitleSource")?.jsonPrimitive?.contentOrNull
+                    ?: playbackObj?.get("animeSubtitleSource")?.jsonPrimitive?.contentOrNull
+                    ?: (catalogs?.get("subtitleStyle") as? JsonObject)?.get("animeSubtitleSource")?.jsonPrimitive?.contentOrNull
+                    ?: curApp.animeSubtitleSource,
                 onlyShowPreferredAudio = playbackObj?.get("onlyShowPreferredAudioLanguages")?.jsonPrimitive?.booleanOrNull ?: curApp.onlyShowPreferredAudio,
                 includeOriginalAudio = playbackObj?.get("includeOriginalAudio")?.jsonPrimitive?.booleanOrNull ?: curApp.includeOriginalAudio,
             ).also {
@@ -829,6 +833,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 put("wetubeKidsMode", appearance.wetubeKidsMode)
                 put("blurUnwatchedEpisodes", appearance.blurUnwatchedEpisodes)
                 put("hideUnwatchedDescriptions", appearance.hideUnwatchedDescriptions)
+                put("animeSubtitleSource", appearance.animeSubtitleSource)
             }
             val mergedPlay = buildJsonObject {
                 existingPlay?.forEach { (k, v) -> put(k, v) }
@@ -840,6 +845,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 put("includeOriginalAudio", appearance.includeOriginalAudio)
                 put("blurUnwatchedEpisodes", appearance.blurUnwatchedEpisodes)
                 put("hideUnwatchedDescriptions", appearance.hideUnwatchedDescriptions)
+                put("animeSubtitleSource", appearance.animeSubtitleSource)
             }
             val payload = buildJsonObject {
                 put("appearance_json", mergedApp)

@@ -1470,6 +1470,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     segments = segs,
                     imdbId = baseImdb,
                     originalLanguage = req.originalLanguage,
+                    isAnime = req.isAnime,
                     cast = req.cast,
                 )
                 prefetchedNextRequest = built
@@ -1711,6 +1712,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val orderedStreams = (listOf(chosen) + rankedCandidates.filter { it.id != chosen.id }).ifEmpty { streams }
+                val effectiveGenres = (details?.genres.orEmpty().ifEmpty { item.genres }).map { it.trim().lowercase() }
+                val effectiveOrigLang = details?.originalLanguage?.trim()?.lowercase().orEmpty()
+                val streamNameHint = "${chosen.rawTitle} ${chosen.filename.orEmpty()}"
+                val isAnimeTitle = Regex("^(?:kitsu|mal|anilist|anidb):", RegexOption.IGNORE_CASE).containsMatchIn(item.id) ||
+                    effectiveGenres.contains("anime") ||
+                    ((effectiveOrigLang == "ja" || effectiveOrigLang == "jpn" || effectiveOrigLang == "japanese") && effectiveGenres.contains("animation")) ||
+                    (Regex("\\[(?:subsplease|erai-raws|judas|ember|thora|horriblesubs|mtbb|commie|tsundere-raws|asw|golumpa|bakedfish)\\]", RegexOption.IGNORE_CASE).containsMatchIn(streamNameHint) && (effectiveGenres.contains("animation") || effectiveOrigLang == "ja" || effectiveGenres.isEmpty()))
                 _state.update {
                     it.copy(
                         statusBanner = null,
@@ -1733,6 +1741,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             segments = null,
                             imdbId = baseImdb,
                             originalLanguage = details?.originalLanguage,
+                            isAnime = isAnimeTitle,
                             cast = initialCast,
                         ),
                     )

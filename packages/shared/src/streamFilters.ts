@@ -464,3 +464,84 @@ export function inheritMissingProfileAddons<T extends ProfileAddonLike>(
 
   return inherited.length > 0 ? [...base, ...inherited] : base;
 }
+
+const ANIME_ID_PREFIX_RE = /^(?:kitsu|mal|anilist|anidb):/i;
+const ANIME_RELEASE_GROUP_RE =
+  /\[(?:subsplease|erai-raws|judas|ember|thora|horriblesubs|mtbb|commie|tsundere-raws|asw|golumpa|bakedfish|coalgirls|doki|fff|kawaiika-raws|reinforce)\]/i;
+
+/**
+ * Detects whether a title is anime (Japanese animation, explicit Anime genre, anime DB ID prefix,
+ * or animated release from known anime fansub/BD groups) without falsely flagging Western animation.
+ */
+export function isAnimeContent(opts: {
+  originalLanguage?: string | null;
+  genres?: readonly string[] | null;
+  mediaId?: string | null;
+  streamText?: string | null;
+}): boolean {
+  const id = (opts.mediaId ?? '').trim();
+  if (id && ANIME_ID_PREFIX_RE.test(id)) return true;
+
+  const genres = (opts.genres ?? []).map((g) => g.trim().toLowerCase());
+  if (genres.includes('anime')) return true;
+
+  const lang = (opts.originalLanguage ?? '').trim().toLowerCase();
+  const isJapanese = lang === 'ja' || lang === 'jpn' || lang === 'japanese';
+  const isAnimation = genres.includes('animation');
+  if (isJapanese && isAnimation) return true;
+
+  const text = (opts.streamText ?? '').trim();
+  if (text && ANIME_RELEASE_GROUP_RE.test(text) && (isAnimation || isJapanese || genres.length === 0)) {
+    return true;
+  }
+  return false;
+}
+
+export function matchesAnimeSubtitleSource(
+  track: { label?: string | null; addonName?: string | null },
+  source: string | undefined | null,
+): boolean {
+  const s = (source ?? 'animetosho').trim().toLowerCase();
+  if (!s || s === 'embedded') return false;
+  const hay = `${track.label ?? ''} ${track.addonName ?? ''}`;
+  switch (s) {
+    case 'animetosho':
+      return /\banimetosho\b/i.test(hay);
+    case 'subsense':
+      return /\bsubsense\b/i.test(hay);
+    case 'subdl':
+      return /\bsubdl\b/i.test(hay);
+    case 'opensubtitles':
+      return /\bopensubtitles\b/i.test(hay);
+    default:
+      return hay.toLowerCase().includes(s);
+  }
+}
+
+/**
+ * Re-orders preferred-language external subtitles for anime playback so tracks from the user's
+ * chosen anime source (e.g. AnimeTosho) rank first, preferring full dialogue over forced Signs/Songs.
+ */
+export function orderExternalSubtitlesForAnime<
+  T extends { label?: string; addonName?: string; isForced?: boolean; matchedRelease?: boolean; syncScore?: number },
+>(subs: readonly T[], source: string | undefined | null): T[] {
+  const s = (source ?? 'animetosho').trim().toLowerCase();
+  if (!s || s === 'embedded') return [...subs];
+  const forcedLabelRe = /\b(forced|signs\s*(?:&|and|\/)?\s*songs|signs\s+only|songs\s+only)\b/i;
+  return [...subs].sort((a, b) => {
+    const aForced = Boolean(a.isForced) || forcedLabelRe.test(a.label ?? '');
+    const bForced = Boolean(b.isForced) || forcedLabelRe.test(b.label ?? '');
+    if (aForced !== bForced) return aForced ? 1 : -1;
+
+    const aSrc = matchesAnimeSubtitleSource(a, s) ? 0 : 1;
+    const bSrc = matchesAnimeSubtitleSource(b, s) ? 0 : 1;
+    if (aSrc !== bSrc) return aSrc - bSrc;
+
+    // Secondary preference inside SubSense: AnimeTosho -> SubDL -> rest
+    const aAt = /\banimetosho\b/i.test(`${a.label ?? ''} ${a.addonName ?? ''}`) ? 0 : 1;
+    const bAt = /\banimetosho\b/i.test(`${b.label ?? ''} ${b.addonName ?? ''}`) ? 0 : 1;
+    if (aAt !== bAt) return aAt - bAt;
+
+    return (b.syncScore ?? 0) - (a.syncScore ?? 0);
+  });
+}

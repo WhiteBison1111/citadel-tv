@@ -4690,6 +4690,33 @@ export const SettingsPage: React.FC = () => {
                 </select>
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                <div>
+                  <div className="font-semibold text-white">Anime Subtitle Source</div>
+                  <div className="text-[11px] text-zinc-400">
+                    Auto-select from this external source on anime titles instead of embedded MKV subs (falls back to embedded only if unavailable)
+                  </div>
+                </div>
+                <select
+                  value={subtitleStyle.animeSubtitleSource ?? 'animetosho'}
+                  onChange={(e) =>
+                    setSubtitleStyle({
+                      ...subtitleStyle,
+                      animeSubtitleSource: e.target.value as NonNullable<
+                        typeof subtitleStyle.animeSubtitleSource
+                      >,
+                    })
+                  }
+                  className="rounded-xl border border-white/15 bg-zinc-950 px-3 py-1.5 text-white"
+                >
+                  <option value="animetosho">AnimeTosho (Recommended)</option>
+                  <option value="subsense">SubSense (Best Match)</option>
+                  <option value="subdl">SubDL</option>
+                  <option value="opensubtitles">OpenSubtitles</option>
+                  <option value="embedded">Embedded (Default)</option>
+                </select>
+              </div>
+
               <div className="space-y-2.5 px-5 py-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>

@@ -808,11 +808,20 @@ export interface PlaybackSettings {
   showSeekPreview?: boolean;
 }
 
+export type AnimeSubtitleSource =
+  | 'animetosho'
+  | 'subsense'
+  | 'subdl'
+  | 'opensubtitles'
+  | 'embedded';
+
 export interface SubtitleStyleSettings {
   language: string;
   preferredLanguages?: string[];
   onlyShowPreferredLanguages?: boolean;
   autoEnable?: boolean;
+  /** Preferred subtitle source automatically prioritized for anime titles instead of embedded MKV subs. */
+  animeSubtitleSource?: AnimeSubtitleSource;
   fontSize: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   textColor: string;
   backgroundOpacity: 'none' | 'semi' | 'pill' | 'solid';

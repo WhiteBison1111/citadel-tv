@@ -594,6 +594,40 @@ fun SettingsScreen(
                         }
                     }
                     item {
+                        SettingsCard("Anime Subtitle Source") {
+                            Text(
+                                "Auto-select subtitles from this external source on anime titles instead of embedded MKV subs (falls back to embedded only if unavailable).",
+                                color = CitadelColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(
+                                    listOf(
+                                        "animetosho" to "AnimeTosho (Recommended)",
+                                        "subsense" to "SubSense (Best Match)",
+                                        "subdl" to "SubDL",
+                                        "opensubtitles" to "OpenSubtitles",
+                                        "embedded" to "Embedded (Default)",
+                                    ),
+                                    key = { "anime-sub-src-${it.first}" },
+                                ) { (code, label) ->
+                                    TvPillButton(
+                                        label = label,
+                                        accentColor = accentColor,
+                                        selected = state.appearance.animeSubtitleSource.equals(code, ignoreCase = true),
+                                    ) {
+                                        onUpdateAppearance { it.copy(animeSubtitleSource = code) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
                         SettingsCard("Text Size") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("xs" to "XS", "sm" to "S", "md" to "M", "lg" to "L", "xl" to "XL").forEach { (id, label) ->

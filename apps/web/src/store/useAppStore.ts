@@ -119,6 +119,8 @@ export interface ActivePlaybackSession {
   mediaType: 'movie' | 'series' | 'sports' | 'channel' | 'wetube';
   title: string;
   originalLanguage?: string;
+  genres?: string[];
+  isAnime?: boolean;
   releaseYear?: string;
   poster?: string;
   backdrop?: string;
@@ -420,6 +422,7 @@ const DEFAULT_SUBTITLE_STYLE: SubtitleStyleSettings = {
   language: 'English',
   onlyShowPreferredLanguages: true,
   autoEnable: true,
+  animeSubtitleSource: 'animetosho',
   fontSize: 'md',
   textColor: '#ffffff',
   backgroundOpacity: 'semi',

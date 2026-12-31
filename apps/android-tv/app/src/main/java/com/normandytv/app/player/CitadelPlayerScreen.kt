@@ -832,11 +832,21 @@ fun CitadelPlayerScreen(
 
         // Auto-enable preferred embedded subtitles (100% frame-synced). External addon subtitles run as a sidecar overlay.
         // CRITICAL: Never let ExoPlayer default to a wrong-language embedded track (e.g. Spanish when English is selected).
+        // On anime content with an external animeSubtitleSource configured (default: AnimeTosho), hold off on embedded
+        // subs so the external anime subtitle auto-selects instead (embedded is used only as fallback if none load).
+        val preferExternalForAnime = currentRequest.isAnime && !currentAppearance.animeSubtitleSource.equals("embedded", ignoreCase = true)
         if (!userManuallyPickedSub && activeExternalSub == null && appearance.subtitlesEnabledByDefault && appearance.preferredSubLang != "off") {
             val matching = sList.filter { !it.isOff && matchesLang(it.lang, it.label, appearance.preferredSubLang) }
             val preferredSub = matching.firstOrNull { !it.isForced }
                 ?: matching.firstOrNull()
-            if (preferredSub != null) {
+            if (preferExternalForAnime && (!autoExternalAttempted || currentRequest.externalSubsLoading)) {
+                if (sList.any { !it.isOff && it.selected }) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                }
+            } else if (preferredSub != null) {
                 if (!autoSubApplied || !preferredSub.selected) {
                     autoSubApplied = true
                     val grp = tracks.groups.getOrNull(preferredSub.groupIndex)?.mediaTrackGroup
@@ -1002,11 +1012,15 @@ fun CitadelPlayerScreen(
         player.prepare()
     }
 
-    // Auto-select an external addon subtitle via sidecar overlay when the stream has no matching
-    // embedded subtitle track (e.g. MP4/HLS streams, or MKVs that only carry Spanish/foreign embedded subs).
+    // Auto-select an external addon subtitle via sidecar overlay when:
+    // 1) The stream has no matching embedded subtitle track (e.g. MP4/HLS or foreign-only embedded subs), OR
+    // 2) This is anime content and the user configured a preferred external anime source (default: AnimeTosho).
     LaunchedEffect(
         currentUrl,
         request.externalSubtitles,
+        request.externalSubsLoading,
+        request.isAnime,
+        appearance.animeSubtitleSource,
         subChoices,
         hasRenderedFirstFrame,
         userManuallyPickedSub,
@@ -1019,12 +1033,21 @@ fun CitadelPlayerScreen(
         if (!appearance.subtitlesEnabledByDefault || appearance.preferredSubLang == "off") {
             return@LaunchedEffect
         }
-        if (request.externalSubtitles.isEmpty()) return@LaunchedEffect
-        delay(500L)
+        val animeSrc = appearance.animeSubtitleSource.lowercase().trim()
+        val preferExternalForAnime = request.isAnime && animeSrc != "embedded"
+        if (request.externalSubtitles.isEmpty()) {
+            // If anime external subtitle fetch finished with 0 results, fall back to embedded preferred track.
+            if (preferExternalForAnime && !request.externalSubsLoading) {
+                autoExternalAttempted = true
+                refreshTrackLists(player.currentTracks)
+            }
+            return@LaunchedEffect
+        }
+        delay(450L)
         val hasEmbeddedMatch = subChoices.any {
             !it.isOff && !it.isForced && matchesLang(it.lang, it.label, appearance.preferredSubLang)
         }
-        if (hasEmbeddedMatch) return@LaunchedEffect
+        if (hasEmbeddedMatch && !preferExternalForAnime) return@LaunchedEffect
 
         // STRICT language match: never auto-load a wrong-language external subtitle either.
         val forcedRe = Regex("\\b(forced|signs\\s*(?:&|and|/)?\\s*songs|signs|songs)\\b", RegexOption.IGNORE_CASE)
@@ -1032,13 +1055,34 @@ fun CitadelPlayerScreen(
             matchesLang(it.lang, it.label, appearance.preferredSubLang)
         }
         if (matchingExt.isEmpty()) {
-            if (!request.externalSubsLoading) autoExternalAttempted = true
+            if (!request.externalSubsLoading) {
+                autoExternalAttempted = true
+                if (preferExternalForAnime) refreshTrackLists(player.currentTracks)
+            }
             return@LaunchedEffect
         }
-        val preferredExt = matchingExt.filter { !forcedRe.containsMatchIn(it.label) }.ifEmpty { matchingExt }
+        fun matchesAnimeSource(label: String): Boolean = when (animeSrc) {
+            "animetosho" -> Regex("\\banimetosho\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+            "subsense" -> Regex("\\bsubsense\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+            "subdl" -> Regex("\\bsubdl\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+            "opensubtitles" -> Regex("\\bopensubtitles\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+            else -> false
+        }
+        val orderedCandidates = if (preferExternalForAnime) {
+            val fullOnly = matchingExt.filter { !forcedRe.containsMatchIn(it.label) }
+            val forcedOnly = matchingExt.filter { forcedRe.containsMatchIn(it.label) }
+            val sourceFull = fullOnly.filter { matchesAnimeSource(it.label) }
+            val otherFull = fullOnly.filterNot { matchesAnimeSource(it.label) }
+            val sourceForced = forcedOnly.filter { matchesAnimeSource(it.label) }
+            val otherForced = forcedOnly.filterNot { matchesAnimeSource(it.label) }
+            (sourceFull + otherFull + sourceForced + otherForced).distinctBy { it.url }
+        } else {
+            matchingExt.filter { !forcedRe.containsMatchIn(it.label) }.ifEmpty { matchingExt }
+        }
 
         autoExternalAttempted = true
-        for (candidate in preferredExt.take(5)) {
+        var loadedAny = false
+        for (candidate in orderedCandidates.take(5)) {
             val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(candidate.url)
             if (cues.isNotEmpty()) {
                 if (!userManuallyPickedSub && activeExternalSub == null) {
@@ -1051,15 +1095,23 @@ fun CitadelPlayerScreen(
                     audioSyncEngine.reset()
                     sidecarSyncTrigger++
                     sidecarSpeedScale = sidecarAutoSync.detectFpsScale(cues, player.duration.coerceAtLeast(0L))
-                    // Ensure any wrong-language embedded track stays disabled while sidecar runs
+                    // Keep embedded text disabled while external sidecar runs
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                         .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
-                    skipToast = "Subtitles: ${candidate.label}"
+                    skipToast = if (preferExternalForAnime && matchesAnimeSource(candidate.label)) {
+                        "Anime Subtitles (${animeSrc.replaceFirstChar { it.uppercase() }}): ${candidate.label}"
+                    } else {
+                        "Subtitles: ${candidate.label}"
+                    }
+                    loadedAny = true
                 }
                 break
             }
+        }
+        if (!loadedAny && preferExternalForAnime) {
+            refreshTrackLists(player.currentTracks)
         }
     }
 

@@ -32,6 +32,8 @@ import {
   episodeWatchedKeys,
   formatPlaybackEndTime,
   getStreamLanguages,
+  isAnimeContent,
+  orderExternalSubtitlesForAnime,
   resolvePreferredLanguage,
   resolveSubtitleBgCss,
   resolveSubtitleBgOpacityPct,
@@ -538,9 +540,33 @@ export const VideoPlayerModal: React.FC = () => {
     userManualSubChoiceRef.current = false;
   }, [activePlayback?.mediaId, activePlayback?.season, activePlayback?.episode, activePlayback?.currentStream?.id]);
 
+  const isAnimePlayback = useMemo(
+    () =>
+      Boolean(
+        activePlayback?.isAnime ||
+          isAnimeContent({
+            originalLanguage: activePlayback?.originalLanguage,
+            genres: activePlayback?.genres,
+            mediaId: activePlayback?.mediaId,
+            streamText: `${activePlayback?.currentStream?.rawTitle ?? ''} ${activePlayback?.currentStream?.filename ?? ''}`,
+          }),
+      ),
+    [
+      activePlayback?.isAnime,
+      activePlayback?.originalLanguage,
+      activePlayback?.genres,
+      activePlayback?.mediaId,
+      activePlayback?.currentStream?.rawTitle,
+      activePlayback?.currentStream?.filename,
+    ],
+  );
+  const animeSubSource = subtitleStyle.animeSubtitleSource ?? 'animetosho';
+  const preferExternalForAnime = isAnimePlayback && animeSubSource !== 'embedded';
+
   // Prefer muxed embedded subtitle (100% frame-synced) ONLY when it matches preferred language.
   // Never default to a wrong-language embedded track (e.g. Spanish when English is selected) —
-  // disable mismatched embedded subtitles so external preferred-language subs (e.g. SubSense) take over.
+  // and on anime content with an external animeSubtitleSource configured (default: AnimeTosho),
+  // hold off on embedded subs so external anime subs auto-select first (embedded stays fallback only).
   useEffect(() => {
     if (
       userManualSubChoiceRef.current ||
@@ -549,6 +575,22 @@ export const VideoPlayerModal: React.FC = () => {
       preferredSubLangs.length === 0 ||
       embeddedTracks.subtitles.length === 0
     ) {
+      return;
+    }
+    const matchingExternalExists = externalSubs.some((s) =>
+      matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
+    );
+    if (preferExternalForAnime && (loadingExternalSubs || matchingExternalExists || activeExternalSubId)) {
+      if (activeEmbeddedSubId) {
+        setActiveEmbeddedSubId(null);
+      }
+      if (moviActive) {
+        void selectMoviSubtitleTrack(null);
+      } else if (embeddedMpv && nativeMpvActive) {
+        void getDesktopBridgeInfo()?.mpv?.setSubtitleTrack?.('no');
+      } else {
+        void selectPlayerTrack('subtitle', '-1');
+      }
       return;
     }
     const matchingEmbedded = embeddedTracks.subtitles.filter((t) =>
@@ -582,20 +624,24 @@ export const VideoPlayerModal: React.FC = () => {
     }
   }, [
     embeddedTracks.subtitles,
+    externalSubs,
+    loadingExternalSubs,
+    preferExternalForAnime,
     preferredSubLangs,
     subtitleStyle.autoEnable,
     subtitleStyle.language,
     activeEmbeddedSubId,
+    activeExternalSubId,
     moviActive,
     embeddedMpv,
     nativeMpvActive,
   ]);
 
-  // Auto-select matching external subtitle (e.g. SubSense) whenever no preferred embedded track exists
+  // Auto-select matching external subtitle when no preferred embedded track exists,
+  // OR on anime titles when an external animeSubtitleSource (e.g. AnimeTosho) is configured.
   useEffect(() => {
     if (
       userManualSubChoiceRef.current ||
-      activeEmbeddedSubId ||
       activeExternalSubId ||
       subtitleStyle.autoEnable === false ||
       subtitleStyle.language === 'Off' ||
@@ -607,25 +653,45 @@ export const VideoPlayerModal: React.FC = () => {
     const hasMatchingEmbedded = embeddedTracks.subtitles.some((t) =>
       matchesPreferredLanguages(t.lang, t.label, preferredSubLangs, false),
     );
-    if (hasMatchingEmbedded) return;
+    if (!preferExternalForAnime && (activeEmbeddedSubId || hasMatchingEmbedded)) return;
     const matching = externalSubs.filter((s) =>
       matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
     );
-    const preferredMatch =
-      matching.find((s) => !s.isForced && s.matchedRelease) ??
-      matching.find((s) => !s.isForced) ??
-      matching[0];
+    if (matching.length === 0) return;
+    const ordered = preferExternalForAnime
+      ? orderExternalSubtitlesForAnime(matching, animeSubSource)
+      : matching;
+    const preferredMatch = preferExternalForAnime
+      ? ordered[0]
+      : ordered.find((s) => !s.isForced && s.matchedRelease) ??
+        ordered.find((s) => !s.isForced) ??
+        ordered[0];
     if (preferredMatch) {
+      if (activeEmbeddedSubId) {
+        setActiveEmbeddedSubId(null);
+      }
+      if (moviActive) {
+        void selectMoviSubtitleTrack(null);
+      } else if (embeddedMpv && nativeMpvActive) {
+        void getDesktopBridgeInfo()?.mpv?.setSubtitleTrack?.('no');
+      } else {
+        void selectPlayerTrack('subtitle', '-1');
+      }
       setActiveExternalSubId(preferredMatch.id);
     }
   }, [
     externalSubs,
     embeddedTracks.subtitles,
+    preferExternalForAnime,
+    animeSubSource,
     preferredSubLangs,
     subtitleStyle.autoEnable,
     subtitleStyle.language,
     activeEmbeddedSubId,
     activeExternalSubId,
+    moviActive,
+    embeddedMpv,
+    nativeMpvActive,
   ]);
 
   const supportsXRay = Boolean(
@@ -1755,16 +1821,21 @@ export const VideoPlayerModal: React.FC = () => {
               subtitleStyle.language !== 'Off' &&
               !userManualSubChoiceRef.current
             ) {
-              // Keep embedded track if already active (100% muxed/frame-synced)
+              // Keep embedded track if already active on non-anime content (100% muxed/frame-synced).
+              // On anime titles with an external animeSubtitleSource (default: AnimeTosho), prefer the external source.
               setActiveExternalSubId((prev) => {
-                if (activeEmbeddedSubId) return null;
+                if (activeEmbeddedSubId && !preferExternalForAnime) return null;
                 const matching = subs.filter((s) =>
                   matchesPreferredLanguages(s.lang, s.label, preferredSubLangs, false),
                 );
-                const preferredMatch =
-                  matching.find((s) => !s.isForced && s.matchedRelease) ??
-                  matching.find((s) => !s.isForced) ??
-                  matching[0];
+                const ordered = preferExternalForAnime
+                  ? orderExternalSubtitlesForAnime(matching, animeSubSource)
+                  : matching;
+                const preferredMatch = preferExternalForAnime
+                  ? ordered[0]
+                  : ordered.find((s) => !s.isForced && s.matchedRelease) ??
+                    ordered.find((s) => !s.isForced) ??
+                    ordered[0];
                 return preferredMatch?.id ?? prev ?? null;
               });
             } else if (subtitleStyle.language === 'Off') {
@@ -2000,10 +2071,15 @@ export const VideoPlayerModal: React.FC = () => {
           if (selAud) setActiveAudioTrackId(selAud.id);
           const selSub = (st.subtitleTracks ?? []).find((t) => t.selected);
           if (selSub) {
+            const holdEmbeddedForAnime =
+              preferExternalForAnime &&
+              !userManualSubChoiceRef.current &&
+              (Boolean(activeExternalSubId) || loadingExternalSubs || externalSubs.length > 0);
             const subMatchesPref =
               userManualSubChoiceRef.current ||
-              preferredSubLangs.length === 0 ||
-              matchesPreferredLanguages(selSub.lang, selSub.label, preferredSubLangs, false);
+              (!holdEmbeddedForAnime &&
+                (preferredSubLangs.length === 0 ||
+                  matchesPreferredLanguages(selSub.lang, selSub.label, preferredSubLangs, false)));
             if (subMatchesPref) {
               setActiveEmbeddedSubId(selSub.id);
             } else if (!activeExternalSubId) {
@@ -2014,7 +2090,16 @@ export const VideoPlayerModal: React.FC = () => {
       });
     }, pollMs);
     return () => clearInterval(id);
-  }, [nativeMpvActive, activePlayback, embeddedMpv, preferredSubLangs, activeExternalSubId]);
+  }, [
+    nativeMpvActive,
+    activePlayback,
+    embeddedMpv,
+    preferredSubLangs,
+    activeExternalSubId,
+    preferExternalForAnime,
+    loadingExternalSubs,
+    externalSubs.length,
+  ]);
 
   // Dropped-frame watchdog: detects GPU/codec frame drops via VideoPlaybackQuality API
   useEffect(() => {

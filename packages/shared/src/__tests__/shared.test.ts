@@ -17,6 +17,7 @@ import {
   getAddonConfigureUrl,
   getGenreCategoryById,
   inheritMissingProfileAddons,
+  isAnimeContent,
   isBlockedDrmOrDashStream,
   isBrowserAudioSafe,
   isMismatchedVodStreamTitle,
@@ -24,6 +25,7 @@ import {
   matchGenreCategories,
   matchStreamsForGame,
   optimizeTitle,
+  orderExternalSubtitlesForAnime,
   parseM3U,
   parseNuvioLiveTvBackupJson,
   parseTransferPayload,
@@ -1197,5 +1199,27 @@ describe('isMismatchedVodStreamTitle', () => {
     ];
     const untouched = inheritMissingProfileAddons(customKids, homeAddons);
     expect(untouched.some((a) => a.id === 'aio-live')).toBe(false);
+  });
+
+  it('detects anime content without flagging Western animation and prioritizes preferred anime subtitle source', () => {
+    expect(isAnimeContent({ originalLanguage: 'ja', genres: ['Animation', 'Fantasy'] })).toBe(true);
+    expect(isAnimeContent({ originalLanguage: 'en', genres: ['Anime', 'Action'] })).toBe(true);
+    expect(isAnimeContent({ mediaId: 'kitsu:1234', originalLanguage: 'en', genres: [] })).toBe(true);
+    expect(isAnimeContent({ originalLanguage: 'en', genres: ['Animation', 'Action'] })).toBe(false);
+    expect(isAnimeContent({ originalLanguage: 'ja', genres: ['Drama', 'Thriller'] })).toBe(false);
+
+    const tracks = [
+      { id: 'os', label: 'English · OpenSubtitles · [SRT] · Howl.srt', addonName: 'SubSense', syncScore: 60, isForced: false },
+      { id: 'at-signs', label: 'English · AnimeTosho · [SRT] · Howl.mkv · Signs/Songs', addonName: 'SubSense', syncScore: 95, isForced: true },
+      { id: 'subdl', label: 'English · SubDL · [SRT] · Howl.srt', addonName: 'SubSense', syncScore: 70, isForced: false },
+      { id: 'at-full', label: 'English · AnimeTosho · [SRT] · Howl.mkv · Full', addonName: 'SubSense', syncScore: 80, isForced: false },
+    ];
+    expect(orderExternalSubtitlesForAnime(tracks, 'animetosho').map((t) => t.id)).toEqual([
+      'at-full',
+      'subdl',
+      'os',
+      'at-signs',
+    ]);
+    expect(orderExternalSubtitlesForAnime(tracks, 'subdl')[0]?.id).toBe('subdl');
   });
 });
