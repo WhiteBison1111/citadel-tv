@@ -519,24 +519,101 @@ function formatVttTimestamp(msTotal: number): string {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
 }
 
+function parseAssTimeToMs(raw: string): number | null {
+  const m = raw.trim().match(/^(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  const sec = Number(m[3]);
+  const fracRaw = m[4];
+  const ms =
+    fracRaw.length === 1
+      ? Number(fracRaw) * 100
+      : fracRaw.length === 2
+        ? Number(fracRaw) * 10
+        : Number(fracRaw);
+  return h * 3600000 + min * 60000 + sec * 1000 + ms;
+}
+
+function assToWebVtt(clean: string): string {
+  const cues: string[] = [];
+  let inEvents = false;
+  let startIdx = 1;
+  let endIdx = 2;
+  let textIdx = 9;
+  let formatCols = 10;
+
+  for (const rawLine of clean.split('\n')) {
+    const line = rawLine.trim();
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inEvents = line.toLowerCase() === '[events]';
+      continue;
+    }
+    if (!inEvents && !/^Dialogue:/i.test(line)) continue;
+    if (/^Format:/i.test(line)) {
+      const cols = line
+        .slice(line.indexOf(':') + 1)
+        .split(',')
+        .map((c) => c.trim().toLowerCase());
+      formatCols = Math.max(3, cols.length);
+      const sIdx = cols.indexOf('start');
+      const eIdx = cols.indexOf('end');
+      const tIdx = cols.indexOf('text');
+      if (sIdx >= 0) startIdx = sIdx;
+      if (eIdx >= 0) endIdx = eIdx;
+      if (tIdx >= 0) textIdx = tIdx;
+      continue;
+    }
+    if (!/^Dialogue:/i.test(line)) continue;
+    const payload = line.slice(line.indexOf(':') + 1).trimStart();
+    const parts: string[] = [];
+    let rest = payload;
+    for (let i = 0; i < formatCols - 1; i++) {
+      const comma = rest.indexOf(',');
+      if (comma < 0) break;
+      parts.push(rest.slice(0, comma));
+      rest = rest.slice(comma + 1);
+    }
+    parts.push(rest);
+    if (parts.length <= Math.max(startIdx, endIdx, textIdx)) continue;
+    const startMs = parseAssTimeToMs(parts[startIdx]);
+    const endMs = parseAssTimeToMs(parts[endIdx]);
+    if (startMs === null || endMs === null || endMs <= startMs) continue;
+    const rawText = parts[textIdx];
+    // Skip ASS vector drawing cues (e.g. {\p1}m 0 0 l 100 0...)
+    if (/\{\\[^}]*\\p[1-9]\b|^\{\\p[1-9]\b/i.test(rawText)) continue;
+    const cleaned = rawText
+      .replace(/\{[^}]*\}/g, '')
+      .replace(/\\N|\\n/g, '\n')
+      .replace(/\\h/g, ' ')
+      .trim();
+    if (!cleaned) continue;
+    cues.push(`${formatVttTimestamp(startMs)} --> ${formatVttTimestamp(endMs)}\n${cleaned}`);
+  }
+  return `WEBVTT\n\n${cues.join('\n\n')}\n`;
+}
+
 export function srtToWebVtt(rawText: string, offsetSec = 0): string {
   const clean = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
   const safeOffsetMs = Math.max(-10000, Math.min(10000, Math.round((offsetSec || 0) * 1000)));
+  const isAss = /^\[Script Info\]/i.test(clean) || /^Dialogue:\s*\d+,/m.test(clean);
   const normalized = /^WEBVTT/i.test(clean)
     ? clean
-    : (() => {
-        const lines = clean.split('\n').map((line) =>
-          line.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2'),
-        );
-        const converted = lines.filter((line, idx) => {
-          if (/^\d+$/.test(line.trim())) {
-            const next = lines[idx + 1] ?? '';
-            if (/\d{2}:\d{2}:\d{2}\.\d{3}\s*-->/.test(next)) return false;
-          }
-          return true;
-        });
-        return `WEBVTT\n\n${converted.join('\n')}\n`;
-      })();
+    : isAss
+      ? assToWebVtt(clean)
+      : (() => {
+          const lines = clean.split('\n').map((line) =>
+            line.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2'),
+          );
+          const converted = lines.filter((line, idx) => {
+            if (/^\d+$/.test(line.trim())) {
+              const next = lines[idx + 1] ?? '';
+              if (/\d{2}:\d{2}:\d{2}\.\d{3}\s*-->/.test(next)) return false;
+            }
+            return true;
+          });
+          return `WEBVTT\n\n${converted.join('\n')}\n`;
+        })();
 
   if (safeOffsetMs === 0) return normalized;
 

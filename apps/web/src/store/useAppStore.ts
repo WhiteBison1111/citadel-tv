@@ -47,6 +47,8 @@ import {
   type SubtitleStyleSettings,
   type SyncedByokKeys,
   type TasteRatingValue,
+  hasEnabledVodStreamAddon,
+  inheritMissingProfileAddons,
   type TasteSeedTitle,
   type TitleOptimizerConfig,
   type TransferImportCandidate,
@@ -437,6 +439,24 @@ export const DEFAULT_BYOK: ByokBackendConfig = {
   customAiModel: 'gpt-4o-mini',
   transmuxServerUrl: '',
 };
+
+function resolveProfileAddonsWithDonor(
+  addons: InstalledAddon[] | undefined,
+  activeProfileId: string,
+  profiles: UserProfile[],
+  cache: Record<string, Partial<CloudProfileSettingsPayload>>,
+  extraDonorAddons?: InstalledAddon[],
+): InstalledAddon[] | undefined {
+  if (!addons) return addons;
+  const primaryDonorProfile = profiles.find((p) => p.type !== 'kids' && p.id !== activeProfileId);
+  const donorAddons =
+    (primaryDonorProfile ? cache[primaryDonorProfile.id]?.addons : undefined) ??
+    Object.entries(cache).find(
+      ([pid, snap]) => pid !== activeProfileId && hasEnabledVodStreamAddon(snap?.addons),
+    )?.[1]?.addons ??
+    extraDonorAddons;
+  return inheritMissingProfileAddons(addons, donorAddons);
+}
 
 function createProfileScopedDefaults(profile?: UserProfile): Partial<AppState> {
   return {
@@ -1249,9 +1269,16 @@ export const useAppStore = create<AppState>()(
             });
           } else {
             const snapshotToApply = applySettingsSnapshot(mergedActiveSettings, latestLocal);
-            const resolvedAddons = protectUnstampedLocalAddons
+            const baseResolvedAddons = protectUnstampedLocalAddons
               ? latestLocal.addons
               : snapshotToApply.addons;
+            const resolvedAddons = resolveProfileAddonsWithDonor(
+              baseResolvedAddons ?? DEFAULT_ADDONS,
+              nextActiveId,
+              orderedRemoteProfiles,
+              nextSettingsCache,
+              latestLocal.addons,
+            );
             if (protectUnstampedLocalAddons && nextSettingsCache[nextActiveId]) {
               nextSettingsCache[nextActiveId] = {
                 ...nextSettingsCache[nextActiveId],
@@ -1651,6 +1678,20 @@ export const useAppStore = create<AppState>()(
             }
           }
         }
+        // Guarantee newly created Kids/secondary profiles inherit enabled VOD stream & subtitle addons
+        // from the primary profile when they would otherwise start with catalog-only defaults.
+        if (!hasEnabledVodStreamAddon(seededStatePatch.addons)) {
+          const inherited = resolveProfileAddonsWithDonor(
+            seededStatePatch.addons ?? DEFAULT_ADDONS,
+            profile.id,
+            nextProfiles,
+            nextCache,
+            s.addons,
+          );
+          if (inherited) {
+            seededStatePatch.addons = inherited;
+          }
+        }
 
         const newProfilePayload = buildSettingsPayload({
           ...s,
@@ -1840,6 +1881,15 @@ export const useAppStore = create<AppState>()(
         };
         const targetProfile = s.profiles.find((p) => p.id === activeProfileId);
         const cached = nextCache[activeProfileId];
+        const cachedDefaults = createProfileScopedDefaults(targetProfile);
+        const cachedSnap = applySettingsSnapshot(cached, s);
+        const effectiveCachedAddons = resolveProfileAddonsWithDonor(
+          cachedSnap.addons ?? cachedDefaults.addons,
+          activeProfileId,
+          s.profiles,
+          nextCache,
+          s.addons,
+        );
         set({
           activeProfileId,
           profileSettingsCache: nextCache,
@@ -1853,8 +1903,9 @@ export const useAppStore = create<AppState>()(
           lastProfileByUserId: s.cloudUserId
             ? { ...s.lastProfileByUserId, [s.cloudUserId]: activeProfileId }
             : s.lastProfileByUserId,
-          ...createProfileScopedDefaults(targetProfile),
-          ...applySettingsSnapshot(cached, s),
+          ...cachedDefaults,
+          ...cachedSnap,
+          ...(effectiveCachedAddons ? { addons: effectiveCachedAddons } : {}),
         });
         if (s.cloudUserId && isValidUuid(activeProfileId)) {
           void pullSingleProfileSettings(activeProfileId)
@@ -1866,22 +1917,32 @@ export const useAppStore = create<AppState>()(
                 ...(latest.watchHistoryTombstones[activeProfileId] ?? {}),
                 ...(remoteSettings.watchHistoryTombstones ?? {}),
               });
-              set({
-                profileSettingsCache: {
-                  ...latest.profileSettingsCache,
-                  [activeProfileId]: {
-                    ...remoteSettings,
-                    watchHistoryTombstones: mergedTombs,
-                  },
+              const updatedCache = {
+                ...latest.profileSettingsCache,
+                [activeProfileId]: {
+                  ...remoteSettings,
+                  watchHistoryTombstones: mergedTombs,
                 },
+              };
+              const remoteDefaults = createProfileScopedDefaults(target);
+              const remoteSnap = applySettingsSnapshot(remoteSettings, latest);
+              const effectiveRemoteAddons = resolveProfileAddonsWithDonor(
+                remoteSnap.addons ?? remoteDefaults.addons,
+                activeProfileId,
+                latest.profiles,
+                updatedCache,
+              );
+              set({
+                profileSettingsCache: updatedCache,
                 watchHistoryTombstones: {
                   ...latest.watchHistoryTombstones,
                   [activeProfileId]: mergedTombs,
                 },
                 ...(latest.activeProfileId === activeProfileId
                   ? {
-                      ...createProfileScopedDefaults(target),
-                      ...applySettingsSnapshot(remoteSettings, latest),
+                      ...remoteDefaults,
+                      ...remoteSnap,
+                      ...(effectiveRemoteAddons ? { addons: effectiveRemoteAddons } : {}),
                     }
                   : {}),
               });

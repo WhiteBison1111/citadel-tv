@@ -1338,4 +1338,110 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(data.outro).toBeNull();
     expect(data.estimatedOutroDurationSec).toBe(40);
   });
+
+  it('ranks AnimeTosho Full subtitles first, rejects CD1/CD2 & wrong ordinal seasons, and converts ASS to VTT', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/manifest.json')) {
+          return new Response(
+            JSON.stringify({ id: 'com.subsense.nepiraw', name: 'SubSense', resources: ['subtitles'] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            subtitles: [
+              {
+                id: 'cd1',
+                url: 'https://subs.example/howl-cd1.srt',
+                lang: 'eng',
+                source: 'opensubtitles',
+                label: 'OpenSubtitles · [SRT] · Howls.Moving.Castle.2004.XviD.CD1-WAF.srt',
+              },
+              {
+                id: 'ai-junk',
+                url: 'https://subs.example/howl-ai.srt',
+                lang: 'eng',
+                source: 'subtitlecat',
+                label: 'SubtitleCat · [SRT] · Howls Moving Castle 2004.srt',
+              },
+              {
+                id: 'at-signs',
+                url: 'https://subs.example/howl-signs.srt',
+                lang: 'eng',
+                source: 'animetosho-xyz',
+                label: "AnimeTosho · [SRT] · Howl's Moving Castle (2004) 1080p BD.mkv · Signs/Songs",
+              },
+              {
+                id: 'at-full',
+                url: 'https://subs.example/howl-full.srt',
+                lang: 'eng',
+                source: 'animetosho-xyz',
+                label: "AnimeTosho · [SRT] · [Judas] Hauru no Ugoku Shiro (2004) 1080p BD.mkv · Full",
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/addons/subtitles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'movie',
+          id: 'tt0347149',
+          title: "Howl's Moving Castle",
+          releaseYear: '2004',
+          filename: '[Judas] Howls.Moving.Castle.2004.1080p.BluRay.x265.mkv',
+          preferredLanguages: ['en'],
+          addons: [
+            { id: 'ss', name: 'SubSense', manifestUrl: 'https://subsense.nepiraw.com/cfg/manifest.json', enabled: true, kind: 'nuvio' },
+          ],
+        }),
+      },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { subtitles: Array<{ url: string; isForced?: boolean }> };
+    expect(data.subtitles.some((s) => s.url.includes('howl-cd1'))).toBe(false);
+    expect(data.subtitles[0]?.url).toBe('https://subs.example/howl-full.srt');
+    expect(data.subtitles[0]?.isForced).toBe(false);
+    const signsTrack = data.subtitles.find((s) => s.url.includes('howl-signs'));
+    expect(signsTrack?.isForced).toBe(true);
+
+    // Verify ASS/SSA to WebVTT conversion strips override tags and skips vector drawings
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          [
+            '[Script Info]',
+            'Title: Anime',
+            '[Events]',
+            'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+            'Dialogue: 0,0:00:01.20,0:00:03.50,Default,,0,0,0,,{\\i1}Hello\\NSophie!{\\i0}',
+            'Dialogue: 0,0:00:04.00,0:00:05.00,Signs,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}',
+          ].join('\n'),
+          { status: 200 },
+        ),
+      ),
+    );
+    const vttRes = await app.request(
+      'http://localhost/api/proxy/vtt?url=' + encodeURIComponent('https://subs.example/anime.ass'),
+      {},
+      {},
+    );
+    expect(vttRes.status).toBe(200);
+    const vttText = await vttRes.text();
+    expect(vttText).toContain('WEBVTT');
+    expect(vttText).toContain('00:00:01.200 --> 00:00:03.500');
+    expect(vttText).toContain('Hello\nSophie!');
+    expect(vttText).not.toContain('m 0 0 l 100');
+  });
 });

@@ -16,6 +16,7 @@ import {
   formatMediaTypeLabel,
   getAddonConfigureUrl,
   getGenreCategoryById,
+  inheritMissingProfileAddons,
   isBlockedDrmOrDashStream,
   isBrowserAudioSafe,
   isMismatchedVodStreamTitle,
@@ -1133,5 +1134,68 @@ describe('isMismatchedVodStreamTitle', () => {
         'Reacher',
       ),
     ).toBe(false);
+    // Possessive apostrophe titles like "Howl's Moving Castle" must match "Howls.Moving.Castle" & "Howl.s"
+    expect(
+      isMismatchedVodStreamTitle(
+        'Howls.Moving.Castle.2004.1080p.BluRay.x265-RARBG.mkv',
+        "Howl's Moving Castle",
+        '2004',
+      ),
+    ).toBe(false);
+    expect(
+      isMismatchedVodStreamTitle(
+        'Howl.s.Moving.Castle.2004.1080p.BluRay.mkv',
+        "Howl's Moving Castle",
+        '2004',
+      ),
+    ).toBe(false);
+  });
+
+  it('inherits enabled VOD stream and subtitle addons for Kids profiles with catalog-only defaults', () => {
+    const kidsDefaults = [
+      { id: 'cinemeta', name: 'Cinemeta', manifestUrl: 'https://v3-cinemeta.strem.io/manifest.json', enabled: true, kind: 'stremio' },
+      { id: 'aio-default', name: 'AIOStreams', manifestUrl: 'https://aiostreams.elfhosted.com/manifest.json', enabled: false, kind: 'stremio' },
+      { id: 'plavio-placeholder', name: 'PlavioHD', manifestUrl: 'https://plavio.example.com/manifest.json', enabled: false, kind: 'nuvio' },
+    ];
+    const homeAddons = [
+      { id: 'cinemeta', name: 'Cinemeta', manifestUrl: 'https://v3-cinemeta.strem.io/manifest.json', enabled: true, kind: 'stremio' },
+      { id: 'sports', name: 'Nebula Sports', manifestUrl: 'https://sports.example.net/manifest.json', enabled: true, kind: 'sports' },
+      {
+        id: 'aio-live',
+        name: 'AIOStreams',
+        manifestUrl: 'https://aio.example.net/cfg/manifest.json',
+        enabled: true,
+        kind: 'nuvio',
+        manifest: { resources: ['stream', 'subtitles', 'catalog'] },
+      },
+      {
+        id: 'subsense',
+        name: 'SubSense',
+        manifestUrl: 'https://subsense.nepiraw.com/cfg/manifest.json',
+        enabled: true,
+        kind: 'nuvio',
+        manifest: { resources: ['subtitles'] },
+      },
+    ];
+
+    const resolved = inheritMissingProfileAddons(kidsDefaults, homeAddons);
+    expect(resolved.some((a) => a.id === 'aio-live')).toBe(true);
+    expect(resolved.some((a) => a.id === 'subsense')).toBe(true);
+    expect(resolved.some((a) => a.id === 'sports')).toBe(false);
+
+    // Profile that already has its own enabled stream & subtitle addons is untouched
+    const customKids = [
+      ...kidsDefaults,
+      {
+        id: 'custom-stream',
+        name: 'Custom Stream',
+        manifestUrl: 'https://custom.example.net/manifest.json',
+        enabled: true,
+        kind: 'nuvio',
+        manifest: { resources: ['stream', 'subtitles'] },
+      },
+    ];
+    const untouched = inheritMissingProfileAddons(customKids, homeAddons);
+    expect(untouched.some((a) => a.id === 'aio-live')).toBe(false);
   });
 });

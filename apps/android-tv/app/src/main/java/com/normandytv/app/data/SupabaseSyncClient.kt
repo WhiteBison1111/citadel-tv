@@ -573,8 +573,25 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             }
         } else null
 
-        if (settingsRow != null && settingsRow.addons.isNotEmpty()) {
-            store.saveAddons(settingsRow.addons, activeId)
+        // Cache every profile's addons locally so switching to a Kids/secondary profile offline
+        // can still inherit VOD stream & subtitle addons from the primary profile when needed.
+        allRows.forEach { (pid, row) ->
+            if (row.addons.isNotEmpty()) {
+                store.saveAddons(row.addons, pid)
+            }
+        }
+        val primaryAdultId = profiles.firstOrNull { !it.isKids }?.id
+        val primaryAdultAddons = primaryAdultId?.let { allRows[it]?.addons }.orEmpty()
+        val resolvedActiveSettings = if (settingsRow != null && primaryAdultId != null && primaryAdultId != activeId && primaryAdultAddons.isNotEmpty()) {
+            val mergedAddons = store.inheritMissingProfileAddons(settingsRow.addons, primaryAdultAddons)
+            if (mergedAddons != settingsRow.addons) {
+                store.saveAddons(mergedAddons, activeId)
+                settingsRow.copy(addons = mergedAddons)
+            } else {
+                settingsRow
+            }
+        } else {
+            settingsRow
         }
         if (settingsRow != null && settingsRow.playlists.isNotEmpty()) {
             store.savePlaylists(settingsRow.playlists, activeId)
@@ -624,7 +641,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
 
         CloudSnapshot(
             profiles = profiles,
-            activeSettings = settingsRow,
+            activeSettings = resolvedActiveSettings,
             watchHistory = mergedHistory,
             syncedByokKeys = syncedKeys,
             watchlist = mergedWatchlist,

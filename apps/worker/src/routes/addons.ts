@@ -733,14 +733,19 @@ const RIP_SOURCE_GROUPS: Array<{ kind: string; re: RegExp }> = [
 ];
 
 const PROVIDER_RE = /\b(amzn|nf|netflix|dsnp|atvp|hmax|hulu|pcok|pmtp)\b/i;
-const FORCED_SUB_RE = /\b(forced|signs\s*(?:&|and)?\s*songs|non[- ]?english\s+parts?)\b/i;
-const SDH_SUB_RE = /\b(sdh|hearing\s*impaired|\[hi\]|\(hi\))\b/i;
+const FORCED_SUB_RE = /\b(forced|signs\s*(?:&|and|\/)?\s*songs|signs\s+only|songs\s+only|non[- ]?english\s+parts?)\b/i;
+const SDH_SUB_RE = /\b(sdh|hearing\s*impaired|\[hi\]|\(hi\)|·\s*hi\b)/i;
+const SPLIT_DISC_SUB_RE = /\b(?:cd|disc|disk)[\s._-]*[1-9]\b/i;
+const MACHINE_TRANSLATED_SUB_RE = /\b(?:subtitlecat|machine[\s._-]*translat|google[\s._-]*translat)\b|(?:^|[·|]\s*)ai(?:\s*[·|]|$)/i;
+const ANIMETOSHO_RE = /\banimetosho\b/i;
+const SUBDL_RE = /\bsubdl\b/i;
 
 function normalizeAlphaNum(input: string): string {
   return input
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/['’`´]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -787,7 +792,20 @@ function detectRipSource(text: string): string | null {
 
 function detectReleaseGroup(text: string): string | null {
   const withoutExt = text.replace(/\.(?:srt|vtt|ass|ssa|sub|mkv|mp4|avi|mov|m4v|webm)$/i, '').trim();
-  const m = withoutExt.match(/-([A-Za-z0-9]{2,16})(?:\s|$|\[|\()/);
+  // 1) Anime bracketed fansub/rip group prefix (e.g. [SubsPlease], [Erai-raws], [Judas], [EMBER], [THORA])
+  const cleanedPrefix = withoutExt
+    .replace(/^(?:opensubtitles|animetosho|subdl|subsource|subsense|podnapisi|addic7ed)\b[^·|\n]*[·|]\s*/gi, '')
+    .replace(/\[(?:srt|vtt|ass|ssa|hi|sdh)\]\s*[·|]?\s*/gi, '')
+    .trim();
+  const bracketMatch = cleanedPrefix.match(/^\[([A-Za-z0-9][A-Za-z0-9._-]{1,20})\]/);
+  if (bracketMatch) {
+    const bg = bracketMatch[1].toLowerCase();
+    if (!/^\d+$/.test(bg) && !SUB_TECH_TOKENS.has(bg) && !/^(?:bd|bd1080p|1080p|720p|480p|hevc|x265|x264|dual|multi|dub|sub)$/i.test(bg)) {
+      return bg;
+    }
+  }
+  // 2) Standard Western -ReleaseGroup suffix (e.g. -NTb, -SPARKS, -THORA)
+  const m = withoutExt.match(/-([A-Za-z0-9]{2,16})(?:\s|$|\[|\(|\.)/);
   if (!m) return null;
   const g = m[1].toLowerCase();
   if (/^\d+$/.test(g) || SUB_TECH_TOKENS.has(g)) return null;
@@ -810,10 +828,10 @@ function extractEpisodePairs(text: string): Array<{ s: number; e: number }> {
 
 function extractSeasonOnlyNumbers(text: string): number[] {
   const seasons: number[] = [];
-  const re = /\b(?:S(\d{1,2})|Season\s+(\d{1,2}))\b/gi;
+  const re = /\b(?:S(\d{1,2})|Season\s+(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+Season)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    const num = Number(m[1] || m[2]);
+    const num = Number(m[1] || m[2] || m[3]);
     if (Number.isFinite(num) && num >= 0 && num <= 50) seasons.push(num);
   }
   return seasons;
@@ -845,8 +863,9 @@ function isValidSubtitleForTarget(
   }
   const inspect = `${detail} ${decodedUrlTail}`.trim();
 
-  // Reject junk sample/trailer/teaser subtitle files
+  // Reject junk sample/trailer/teaser and split multi-CD (CD1/CD2/CD3) partial subtitle files
   if (/\b(sample|trailer|teaser)\b/i.test(inspect)) return false;
+  if (SPLIT_DISC_SUB_RE.test(inspect)) return false;
 
   // 1. Explicit IMDb ID mismatch -> hard reject
   if (target.imdbId) {
@@ -896,7 +915,9 @@ function isValidSubtitleForTarget(
   // Strip aggregator prefixes ("OpenSubtitles · [SRT] ·") first so episode-prefixed subtitles like
   // "OpenSubtitles · [SRT] · S04E14 - Beyond Good And Evil.srt" produce empty cleanedDetail and pass,
   // while wrong-show release names ("Completely.Different.Show.S01E03.WEB-DL.srt") are still rejected.
-  if (target.title && detail) {
+  // Skip title-word rejection for AnimeTosho entries because AnimeTosho matches by AniDB/IMDb ID
+  // and commonly names releases in Japanese romaji (e.g. "Hauru no Ugoku Shiro", "Shingeki no Kyojin").
+  if (target.title && detail && !ANIMETOSHO_RE.test(detail)) {
     // Strip leading aggregator prefixes like "OpenSubtitles · [SRT] ·" before comparing title words
     const withoutProviderPrefix = detail
       .replace(/^(?:opensubtitles|subdl|subsource|subsense|podnapisi|addic7ed|animetosho)\b[^·|\n]*[·|]\s*/gi, '')
@@ -936,15 +957,34 @@ function scoreSubtitleSync(
   streamFilename: string,
   targetSeason?: number,
   targetEpisode?: number,
+  upstreamSource?: string,
 ): { score: number; isForced: boolean } {
   const isForced = FORCED_SUB_RE.test(detail);
   const isSdh = SDH_SUB_RE.test(detail);
+  const sourceText = `${upstreamSource ?? ''} ${detail}`;
   let score = 0;
 
   if (/subsense/i.test(addonName)) {
     score += 14;
   } else if (!/opensubtitles\s*v3/i.test(addonName)) {
     score += 8;
+  }
+
+  // AnimeTosho extracts official muxed BluRay/Crunchyroll/HIDIVE subtitle tracks directly from anime
+  // releases; prioritize it strongly and demote machine-translated SubtitleCat/AI tracks.
+  if (ANIMETOSHO_RE.test(sourceText)) {
+    score += 32;
+  } else if (SUBDL_RE.test(sourceText)) {
+    score += 10;
+  }
+  if (MACHINE_TRANSLATED_SUB_RE.test(sourceText)) {
+    score -= 40;
+  }
+  if (/[·|]\s*full\b|\bfull\s+(?:dialogue|subtitles?)\b/i.test(detail)) {
+    score += 8;
+  }
+  if (/\[(?:srt|vtt)\]/i.test(detail)) {
+    score += 4;
   }
 
   if (streamFilename && detail) {
@@ -998,7 +1038,7 @@ function scoreSubtitleSync(
     }
   }
 
-  if (isForced) score -= 12;
+  if (isForced) score -= 22;
   if (isSdh) score -= 4;
 
   return { score, isForced };
@@ -1233,6 +1273,7 @@ addonRoutes.post('/addons/subtitles', async (c) => {
         streamCompareText,
         parsedSeason,
         parsedEpisode,
+        s.source,
       );
       return {
         id: `${target.name}-${s.id ?? idx}`,
@@ -1255,7 +1296,7 @@ addonRoutes.post('/addons/subtitles', async (c) => {
       return (b.syncScore ?? 0) - (a.syncScore ?? 0);
     });
 
-    // Keep up to 30 tracks per addon so OpenSubtitles can never crowd out SubSense.
+    // Keep up to 30 tracks per addon so OpenSubtitles can never crowd out SubSense / AnimeTosho.
     const tracks = mapped.slice(0, 30);
     return { name: target.name, tracks, error: tracks.length === 0 ? lastError : undefined };
   };

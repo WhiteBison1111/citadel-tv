@@ -46,6 +46,7 @@ object SidecarSubtitleEngine {
         """(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})""",
     )
     private val ASS_TAG_RE = Regex("\\{[^\\}]*\\}")
+    private val ASS_DRAWING_RE = Regex("\\{[^\\}]*\\\\p[1-9]\\b", RegexOption.IGNORE_CASE)
     private val HTML_TAG_RE = Regex("""</?[a-zA-Z][^>]*>""")
     private val AD_CUE_RE = Regex(
         """(opensubtitles|osdb\.link|synced and corrected by|subtitles by|support us and become vip|advertise your product|www\.subscene|yify\s*subtitles|subtitles downloaded from|captioning sponsored by)""",
@@ -224,7 +225,10 @@ object SidecarSubtitleEngine {
             if (parts.size <= maxOf(startIdx, endIdx, textIdx)) continue
             val startMs = parseAssTimeMs(parts[startIdx].trim()) ?: continue
             val endMs = parseAssTimeMs(parts[endIdx].trim()) ?: continue
-            val cleaned = cleanSubtitleText(parts[textIdx])
+            val rawCueText = parts[textIdx]
+            // Skip ASS vector drawing cues (e.g. {\p1}m 0 0 l 100 0...)
+            if (ASS_DRAWING_RE.containsMatchIn(rawCueText)) continue
+            val cleaned = cleanSubtitleText(rawCueText)
             if (cleaned.isNotEmpty() && endMs > startMs && !isAdCue(cleaned)) {
                 out.add(SidecarCue(startMs, endMs, cleaned))
             }

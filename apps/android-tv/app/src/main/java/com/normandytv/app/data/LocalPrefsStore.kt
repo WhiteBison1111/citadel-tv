@@ -159,13 +159,94 @@ class LocalPrefsStore(context: Context) {
     fun saveAppearance(prefsVal: AppearancePrefs, profileId: String = getActiveProfileId()) =
         encodeProfile("appearance", prefsVal, profileId)
 
+    private fun addonResourceNames(addon: InstalledAddon): List<String>? {
+        val raw = addon.manifest?.resources ?: return null
+        if (raw.isEmpty()) return null
+        val names = raw.mapNotNull { el ->
+            when (el) {
+                is kotlinx.serialization.json.JsonPrimitive -> el.content.lowercase().takeIf { it.isNotBlank() }
+                is kotlinx.serialization.json.JsonObject -> (el["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase()?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+        return names.takeIf { it.isNotEmpty() }
+    }
+
+    private fun normalizeAddonUrlKey(url: String): String =
+        url.trim()
+            .replace(Regex("^stremio://", RegexOption.IGNORE_CASE), "https://")
+            .trimEnd('/')
+            .lowercase()
+
+    private fun isPlaceholderAddonUrl(url: String): Boolean =
+        Regex("(?:^|//)(?:plavio\\.example\\.com|example\\.com)(?:/|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)
+
+    private fun isSubtitleAddon(addon: InstalledAddon): Boolean {
+        if (!addon.enabled || addon.manifestUrl.isBlank() || addon.kind.equals("sports", true)) return false
+        if (isPlaceholderAddonUrl(addon.manifestUrl)) return false
+        val resources = addonResourceNames(addon)
+        if (resources != null) return "subtitles" in resources
+        return Regex("subsense|subdl|subsource|opensub|subtitle|podnapisi|addic7ed", RegexOption.IGNORE_CASE)
+            .containsMatchIn("${addon.name} ${addon.manifestUrl}")
+    }
+
+    private fun isVodStreamAddon(addon: InstalledAddon): Boolean {
+        if (!addon.enabled || addon.manifestUrl.isBlank() || addon.kind.equals("sports", true)) return false
+        if (isPlaceholderAddonUrl(addon.manifestUrl)) return false
+        val resources = addonResourceNames(addon)
+        if (resources != null) return "stream" in resources
+        if (Regex("v3-cinemeta\\.strem\\.io|aiometadata\\.|addon-marvel\\.gonp\\.deno\\.net", RegexOption.IGNORE_CASE)
+                .containsMatchIn(addon.manifestUrl)
+        ) {
+            return false
+        }
+        if (Regex("subsense|subdl|subsource|opensub|subtitle|podnapisi|addic7ed", RegexOption.IGNORE_CASE)
+                .containsMatchIn("${addon.name} ${addon.manifestUrl}")
+        ) {
+            return false
+        }
+        return true
+    }
+
+    fun inheritMissingProfileAddons(
+        activeAddons: List<InstalledAddon>,
+        donorAddons: List<InstalledAddon>,
+    ): List<InstalledAddon> {
+        if (donorAddons.isEmpty()) return activeAddons
+        val needStreams = activeAddons.none(::isVodStreamAddon)
+        val needSubs = activeAddons.none(::isSubtitleAddon)
+        if (!needStreams && !needSubs) return activeAddons
+
+        val seenUrls = activeAddons.map { normalizeAddonUrlKey(it.manifestUrl) }.toMutableSet()
+        val extras = mutableListOf<InstalledAddon>()
+        for (donor in donorAddons) {
+            if (!donor.enabled || donor.manifestUrl.isBlank() || donor.kind.equals("sports", true)) continue
+            if (isPlaceholderAddonUrl(donor.manifestUrl)) continue
+            val providesStream = needStreams && isVodStreamAddon(donor)
+            val providesSub = needSubs && isSubtitleAddon(donor)
+            if (!providesStream && !providesSub) continue
+            val key = normalizeAddonUrlKey(donor.manifestUrl)
+            if (seenUrls.add(key)) {
+                extras.add(donor)
+            }
+        }
+        return if (extras.isNotEmpty()) activeAddons + extras else activeAddons
+    }
+
     fun getAddons(profileId: String = getActiveProfileId()): List<InstalledAddon> {
         val scoped = decodeProfile<List<InstalledAddon>>("addons", profileId)
-        if (!scoped.isNullOrEmpty()) return scoped
-        val primaryId = getProfiles().firstOrNull()?.id
-        if (!primaryId.isNullOrBlank() && primaryId != profileId) {
-            val primaryAddons = decodeProfile<List<InstalledAddon>>("addons", primaryId)
-            if (!primaryAddons.isNullOrEmpty()) return primaryAddons
+        val profiles = getProfiles()
+        val primaryId = profiles.firstOrNull { !it.isKids }?.id ?: profiles.firstOrNull()?.id
+        val primaryAddons = if (!primaryId.isNullOrBlank() && primaryId != profileId) {
+            decodeProfile<List<InstalledAddon>>("addons", primaryId).orEmpty()
+        } else {
+            emptyList()
+        }
+        if (!scoped.isNullOrEmpty()) {
+            return inheritMissingProfileAddons(scoped, primaryAddons)
+        }
+        if (primaryAddons.isNotEmpty()) {
+            return inheritMissingProfileAddons(defaultAddons(), primaryAddons)
         }
         return defaultAddons()
     }

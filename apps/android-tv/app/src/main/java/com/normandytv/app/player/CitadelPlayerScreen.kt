@@ -797,7 +797,7 @@ fun CitadelPlayerScreen(
     }
 
     fun refreshTrackLists(tracks: Tracks) {
-        val forcedRe = Regex("\\b(forced|signs|songs)\\b", RegexOption.IGNORE_CASE)
+        val forcedRe = Regex("\\b(forced|signs\\s*(?:&|and|/)?\\s*songs|signs|songs)\\b", RegexOption.IGNORE_CASE)
         val aList = mutableListOf<TrackChoice>()
         val sList = mutableListOf(
             TrackChoice(
@@ -1027,7 +1027,7 @@ fun CitadelPlayerScreen(
         if (hasEmbeddedMatch) return@LaunchedEffect
 
         // STRICT language match: never auto-load a wrong-language external subtitle either.
-        val forcedRe = Regex("\\b(forced|signs|songs)\\b", RegexOption.IGNORE_CASE)
+        val forcedRe = Regex("\\b(forced|signs\\s*(?:&|and|/)?\\s*songs|signs|songs)\\b", RegexOption.IGNORE_CASE)
         val matchingExt = request.externalSubtitles.filter {
             matchesLang(it.lang, it.label, appearance.preferredSubLang)
         }

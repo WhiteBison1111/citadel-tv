@@ -3,6 +3,7 @@ package com.normandytv.app.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 val AppJson = Json {
@@ -113,6 +114,7 @@ data class AddonManifest(
     val description: String? = null,
     val version: String? = null,
     val catalogs: List<AddonCatalogDef> = emptyList(),
+    val resources: List<JsonElement> = emptyList(),
 )
 
 @Serializable

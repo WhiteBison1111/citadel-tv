@@ -226,6 +226,7 @@ function tokenizeVodWords(raw: string): string[] {
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/['’`´]/g, '')
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
@@ -270,12 +271,21 @@ function extractDeclaredVodTitle(streamText: string): string {
   return candidate;
 }
 
+function vodTokensMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  // Handle possessive/plural splits such as "Howl's" ("howls") vs "Howl.s" ("howl")
+  if (a.length >= 3 && b.length >= 3 && (`${a}s` === b || `${b}s` === a)) {
+    return true;
+  }
+  return false;
+}
+
 function isOrderedSubsequence(needle: string[], haystack: string[]): boolean {
   let hIdx = 0;
   for (const word of needle) {
     let found = false;
     while (hIdx < haystack.length) {
-      if (haystack[hIdx] === word) {
+      if (vodTokensMatch(haystack[hIdx], word)) {
         found = true;
         hIdx++;
         break;
@@ -360,4 +370,97 @@ export function isMismatchedVodStreamTitle(
   }
 
   return true;
+}
+
+export interface ProfileAddonLike {
+  id: string;
+  name: string;
+  manifestUrl: string;
+  enabled: boolean;
+  kind?: string;
+  manifest?: {
+    resources?: Array<string | { name: string }>;
+  };
+}
+
+const SUBTITLE_ONLY_ADDON_RE = /subsense|subdl|subsource|opensub|subtitle|podnapisi|addic7ed/i;
+const CATALOG_ONLY_HOST_RE = /v3-cinemeta\.strem\.io|aiometadata\.|addon-marvel\.gonp\.deno\.net/i;
+const PLACEHOLDER_ADDON_HOST_RE = /(?:^|\/\/)(?:plavio\.example\.com|example\.com)(?:\/|$)/i;
+
+function addonResourceNames(addon: ProfileAddonLike): string[] | null {
+  const res = addon.manifest?.resources;
+  if (!Array.isArray(res) || res.length === 0) return null;
+  return res.map((r) => (typeof r === 'string' ? r : r.name).toLowerCase());
+}
+
+function normalizeAddonKey(url: string): string {
+  return (url || '')
+    .trim()
+    .replace(/^stremio:\/\//i, 'https://')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+export function isVodStreamAddon(addon: ProfileAddonLike): boolean {
+  if (!addon.enabled || !addon.manifestUrl?.trim()) return false;
+  if (addon.kind === 'sports') return false;
+  if (PLACEHOLDER_ADDON_HOST_RE.test(addon.manifestUrl)) return false;
+  const resources = addonResourceNames(addon);
+  if (resources) {
+    return resources.includes('stream');
+  }
+  if (CATALOG_ONLY_HOST_RE.test(addon.manifestUrl)) return false;
+  if (SUBTITLE_ONLY_ADDON_RE.test(`${addon.name} ${addon.manifestUrl}`)) return false;
+  return true;
+}
+
+export function isVodSubtitleAddon(addon: ProfileAddonLike): boolean {
+  if (!addon.enabled || !addon.manifestUrl?.trim()) return false;
+  if (addon.kind === 'sports') return false;
+  if (PLACEHOLDER_ADDON_HOST_RE.test(addon.manifestUrl)) return false;
+  const resources = addonResourceNames(addon);
+  if (resources) {
+    return resources.includes('subtitles');
+  }
+  return SUBTITLE_ONLY_ADDON_RE.test(`${addon.name} ${addon.manifestUrl}`);
+}
+
+export function hasEnabledVodStreamAddon(addons: readonly ProfileAddonLike[] | undefined | null): boolean {
+  return (addons ?? []).some(isVodStreamAddon);
+}
+
+/**
+ * Ensures secondary / Kids profiles that only contain default catalog-only addons (e.g. Cinemeta
+ * plus disabled placeholders) automatically inherit enabled non-sports VOD stream & subtitle addons
+ * from the primary profile so movies and shows actually pull streams and subtitles.
+ */
+export function inheritMissingProfileAddons<T extends ProfileAddonLike>(
+  activeAddons: readonly T[] | undefined | null,
+  donorAddons: readonly T[] | undefined | null,
+): T[] {
+  const base = (activeAddons ?? []).map((a) => ({ ...a }));
+  const donors = donorAddons ?? [];
+  if (donors.length === 0) return base;
+
+  const needStreams = !hasEnabledVodStreamAddon(base);
+  const needSubtitles = !base.some(isVodSubtitleAddon);
+  if (!needStreams && !needSubtitles) return base;
+
+  const existingByUrl = new Set(base.map((a) => normalizeAddonKey(a.manifestUrl)));
+  const inherited: T[] = [];
+
+  for (const donor of donors) {
+    if (!donor.enabled || !donor.manifestUrl?.trim() || donor.kind === 'sports') continue;
+    if (PLACEHOLDER_ADDON_HOST_RE.test(donor.manifestUrl)) continue;
+    const providesStream = needStreams && isVodStreamAddon(donor);
+    const providesSub = needSubtitles && isVodSubtitleAddon(donor);
+    if (!providesStream && !providesSub) continue;
+
+    const key = normalizeAddonKey(donor.manifestUrl);
+    if (existingByUrl.has(key)) continue;
+    existingByUrl.add(key);
+    inherited.push({ ...donor });
+  }
+
+  return inherited.length > 0 ? [...base, ...inherited] : base;
 }

@@ -555,7 +555,7 @@ export const VideoPlayerModal: React.FC = () => {
       matchesPreferredLanguages(t.lang, t.label, preferredSubLangs, false),
     );
     const best =
-      matchingEmbedded.find((t) => !/\b(forced|signs|songs)\b/i.test(t.label)) ??
+      matchingEmbedded.find((t) => !/\b(forced|signs\s*(?:&|and|\/)?\s*songs|signs|songs)\b/i.test(t.label)) ??
       matchingEmbedded[0];
     if (!best) {
       if (activeEmbeddedSubId) {
