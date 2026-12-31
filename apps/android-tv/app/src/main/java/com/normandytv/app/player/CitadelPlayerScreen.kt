@@ -1631,26 +1631,35 @@ fun CitadelPlayerScreen(
                     (outroSeg.confidence == null || outroSeg.confidence >= 0.6) &&
                     (outroSeg.endSec - outroSeg.startSec) in 5.0..(if (isSeries) maxSeriesOutro else 900.0) &&
                     outroSeg.startSec >= durSecD * (if (isSeries) minSeriesFrac else 0.65)
-                // Release-cut drift alignment: when a TV stream is slightly longer (3–45s, e.g. Disney+ bumper/recap)
-                // or shorter (outro.endSec > durSec + 3s) than the IntroDB submitter's file and has no post-credits,
-                // anchor credits start from our stream's real end using IntroDB's outro duration so it never fires
-                // too early during the final scene or too late at the very end.
-                val effectiveOutroStart = if (validOutro && isSeries && postCreditsSeg == null) {
+                // Release-cut drift alignment + credits entry buffer:
+                // - Anchor to our stream's real end when release cuts differ (+3..45s or -3..-120s) without post-credits.
+                // - Add a grace buffer (+8s for uncorroborated single submissions >28s like bulk 40s estimates on 30s credits,
+                //   +3s for corroborated or short <=28s outros) so Up Next slides in right after credits begin.
+                val effectiveOutroStart = if (validOutro && isSeries) {
                     val outroDur = outroSeg!!.endSec - outroSeg.startSec
                     val endDiff = durSecD - outroSeg.endSec
-                    if ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0)) {
+                    val shouldAnchor = postCreditsSeg == null && ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0))
+                    val anchoredStart = if (shouldAnchor) {
                         (durSecD - outroDur).coerceIn(durSecD * minSeriesFrac, durSecD - 10.0)
                     } else {
                         outroSeg.startSec
                     }
+                    val anchoredEnd = if (shouldAnchor) durSecD else outroSeg.endSec
+                    val subCount = outroSeg.submissionCount ?: 1
+                    val leadInSec = if (subCount <= 1) (if (outroDur > 28.0) 8.0 else 3.0) else 3.0
+                    val maxAllowedStart = maxOf(anchoredStart, anchoredEnd - minOf(18.0, outroDur * 0.6))
+                    minOf(maxAllowedStart, anchoredStart + leadInSec)
                 } else {
                     outroSeg?.startSec ?: durSecD
                 }
-                val learnedOutroSec = liveReq.segments?.estimatedOutroDurationSec?.takeIf { it in 18.0..120.0 }
+                val learnedRawSec = liveReq.segments?.estimatedOutroDurationSec?.takeIf { it in 18.0..120.0 }
+                val learnedOutroSec = learnedRawSec?.let { raw ->
+                    (if (raw > 30.0) raw - 8.0 else raw - 3.0).coerceIn(20.0, 90.0)
+                }
                 val fallbackWindowSec = learnedOutroSec ?: when {
-                    durSecD <= 32.0 * 60.0 -> 38.0
-                    durSecD <= 55.0 * 60.0 -> 50.0
-                    else -> 65.0
+                    durSecD <= 32.0 * 60.0 -> 30.0
+                    durSecD <= 55.0 * 60.0 -> 42.0
+                    else -> 55.0
                 }
                 val creditsTriggerSec = if (validOutro) effectiveOutroStart else (durSecD - fallbackWindowSec)
                 // If the user sought back well before credits, cancel any active Up Next countdown cleanly.
@@ -1712,28 +1721,36 @@ fun CitadelPlayerScreen(
         val outro = request.segments?.outro
         val postCredits = request.segments?.postCredits
         val hasSafeOutro = isSafeOutro(outro)
-        val effectiveSeriesOutroStart = if (hasSafeOutro && isSeries && postCredits == null && durSec > 0.0) {
-            val outroDur = outro!!.endSec - outro.startSec
-            val endDiff = durSec - outro.endSec
-            if ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0)) {
-                (durSec - outroDur).coerceIn(durSec * minSeriesFrac, durSec - 10.0)
-            } else {
-                outro.startSec
-            }
-        } else {
-            outro?.startSec ?: durSec
-        }
         val effectiveSeriesOutroEnd = if (hasSafeOutro && isSeries && postCredits == null && durSec > 0.0) {
             val endDiff = durSec - outro!!.endSec
             if ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0)) durSec else outro.endSec
         } else {
             outro?.endSec ?: durSec
         }
-        val learnedOutroSec = request.segments?.estimatedOutroDurationSec?.takeIf { it in 18.0..120.0 }
+        val effectiveSeriesOutroStart = if (hasSafeOutro && isSeries && durSec > 0.0) {
+            val outroDur = outro!!.endSec - outro.startSec
+            val endDiff = durSec - outro.endSec
+            val shouldAnchor = postCredits == null && ((endDiff in 3.0..45.0) || (endDiff < -3.0 && endDiff >= -120.0))
+            val anchoredStart = if (shouldAnchor) {
+                (durSec - outroDur).coerceIn(durSec * minSeriesFrac, durSec - 10.0)
+            } else {
+                outro.startSec
+            }
+            val subCount = outro.submissionCount ?: 1
+            val leadInSec = if (subCount <= 1) (if (outroDur > 28.0) 8.0 else 3.0) else 3.0
+            val maxAllowedStart = maxOf(anchoredStart, effectiveSeriesOutroEnd - minOf(18.0, outroDur * 0.6))
+            minOf(maxAllowedStart, anchoredStart + leadInSec)
+        } else {
+            outro?.startSec ?: durSec
+        }
+        val learnedRawSec = request.segments?.estimatedOutroDurationSec?.takeIf { it in 18.0..120.0 }
+        val learnedOutroSec = learnedRawSec?.let { raw ->
+            (if (raw > 30.0) raw - 8.0 else raw - 3.0).coerceIn(20.0, 90.0)
+        }
         val fallbackCreditsWindowSec = learnedOutroSec ?: when {
-            durSec <= 32.0 * 60.0 -> 38.0
-            durSec <= 55.0 * 60.0 -> 50.0
-            else -> 65.0
+            durSec <= 32.0 * 60.0 -> 30.0
+            durSec <= 55.0 * 60.0 -> 42.0
+            else -> 55.0
         }
         val candidate = when {
             isSafeIntro(intro) && sec >= intro!!.startSec && sec < intro.endSec - 1.0 -> {

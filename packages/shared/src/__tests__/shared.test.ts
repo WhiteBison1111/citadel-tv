@@ -9,6 +9,7 @@ import {
   buildXtreamM3uUrl,
   buildXtreamSeriesStreamUrl,
   buildXtreamVodStreamUrl,
+  computeSeriesCreditsTiming,
   detectAudioTag,
   detectStreamLanguages,
   euclideanDistance,
@@ -1221,5 +1222,39 @@ describe('isMismatchedVodStreamTitle', () => {
       'at-signs',
     ]);
     expect(orderExternalSubtitlesForAnime(tracks, 'subdl')[0]?.id).toBe('subdl');
+  });
+
+  it('buffers single-submission bulk IntroDB outros and aligns rip-cut drift so X-Men credits trigger on time', () => {
+    // X-Men S5E4: 1246s stream, bulk 40s single-submission outro (1207.21..1247.21) on ~30s credits
+    const s5e4 = computeSeriesCreditsTiming({
+      durationSec: 1246,
+      outro: { startSec: 1207.21, endSec: 1247.21, confidence: 1, submissionCount: 1 },
+    });
+    expect(s5e4.validOutro).toBe(true);
+    expect(Math.round(1246 - s5e4.triggerSec)).toBe(31);
+
+    // X-Men S5E5: 1246s stream, IntroDB outro from 1257s cut (1217.22..1257.22)
+    const s5e5 = computeSeriesCreditsTiming({
+      durationSec: 1246,
+      outro: { startSec: 1217.22, endSec: 1257.22, confidence: 1, submissionCount: 1 },
+    });
+    expect(s5e5.validOutro).toBe(true);
+    expect(Math.round(1246 - s5e5.triggerSec)).toBe(32);
+
+    // X-Men S5E6: no IntroDB outro, sibling learned 40s -> conservative 32s before end
+    const s5e6 = computeSeriesCreditsTiming({
+      durationSec: 1246,
+      outro: null,
+      estimatedOutroDurationSec: 40,
+    });
+    expect(s5e6.validOutro).toBe(false);
+    expect(Math.round(1246 - s5e6.triggerSec)).toBe(32);
+
+    // Corroborated drama outro (submissionCount >= 2): gentle +3s cut-in buffer
+    const drama = computeSeriesCreditsTiming({
+      durationSec: 2700,
+      outro: { startSec: 2610, endSec: 2700, confidence: 1, submissionCount: 5 },
+    });
+    expect(drama.triggerSec).toBe(2613);
   });
 });

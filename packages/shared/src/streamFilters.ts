@@ -545,3 +545,80 @@ export function orderExternalSubtitlesForAnime<
     return (b.syncScore ?? 0) - (a.syncScore ?? 0);
   });
 }
+
+export interface SeriesOutroTriggerResult {
+  validOutro: boolean;
+  triggerSec: number;
+  outroEndSec: number;
+  fallbackWindowSec: number;
+}
+
+/**
+ * Computes the exact playback timestamp (seconds) where Up Next / Skip Credits should appear
+ * for a TV episode — accounting for rip-cut drift, single-submission IntroDB over-estimates
+ * (e.g. bulk 40s entries on 30s animated credits), sibling-learned duration, and duration fallbacks.
+ */
+export function computeSeriesCreditsTiming(opts: {
+  durationSec: number;
+  outro?: { startSec: number; endSec: number; confidence?: number; submissionCount?: number } | null;
+  hasPostCredits?: boolean;
+  estimatedOutroDurationSec?: number | null;
+}): SeriesOutroTriggerResult {
+  const durSec = opts.durationSec;
+  const maxSeriesOutro = durSec > 0 && durSec <= 32 * 60 ? 150 : 240;
+  const minSeriesFrac = durSec > 0 && durSec <= 32 * 60 ? 0.82 : 0.8;
+  const outro = opts.outro;
+  const validOutro =
+    outro != null &&
+    durSec > 0 &&
+    (outro.confidence === undefined || outro.confidence >= 0.6) &&
+    outro.endSec - outro.startSec >= 5 &&
+    outro.endSec - outro.startSec <= maxSeriesOutro &&
+    outro.startSec >= durSec * minSeriesFrac;
+
+  const learnedRaw =
+    typeof opts.estimatedOutroDurationSec === 'number' &&
+    opts.estimatedOutroDurationSec >= 18 &&
+    opts.estimatedOutroDurationSec <= 120
+      ? opts.estimatedOutroDurationSec
+      : null;
+  const learnedSafe =
+    learnedRaw !== null
+      ? Math.max(20, Math.min(90, learnedRaw > 30 ? learnedRaw - 8 : learnedRaw - 3))
+      : null;
+  const fallbackWindowSec =
+    learnedSafe ?? (durSec <= 32 * 60 ? 30 : durSec <= 55 * 60 ? 42 : 55);
+
+  if (!validOutro || !outro) {
+    return {
+      validOutro: false,
+      triggerSec: Math.max(30, durSec - fallbackWindowSec),
+      outroEndSec: durSec,
+      fallbackWindowSec,
+    };
+  }
+
+  const outroDur = outro.endSec - outro.startSec;
+  const endDiff = durSec - outro.endSec;
+  const shouldEndAnchor =
+    !opts.hasPostCredits && ((endDiff >= 3 && endDiff <= 45) || (endDiff <= -3 && endDiff >= -120));
+  let baseStart = shouldEndAnchor
+    ? Math.min(durSec - 10, Math.max(durSec * minSeriesFrac, durSec - outroDur))
+    : outro.startSec;
+  const outroEndSec = shouldEndAnchor ? durSec : outro.endSec;
+
+  // Apply a credits entry buffer so Up Next slides in right after credits begin instead of over the last line:
+  // - Single uncorroborated IntroDB submissions (often bulk 40s guesses on 30s credits): +8s (or +3s if outro <= 28s)
+  // - Corroborated (submissionCount >= 2) submissions: +3s gentle cut-in buffer
+  const subCount = outro.submissionCount ?? 1;
+  const leadInSec = subCount <= 1 ? (outroDur > 28 ? 8 : 3) : 3;
+  const maxAllowedStart = Math.max(baseStart, outroEndSec - Math.min(18, outroDur * 0.6));
+  baseStart = Math.min(maxAllowedStart, baseStart + leadInSec);
+
+  return {
+    validOutro: true,
+    triggerSec: baseStart,
+    outroEndSec,
+    fallbackWindowSec,
+  };
+}

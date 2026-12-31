@@ -902,6 +902,7 @@ export interface MediaTimeSegment {
   startSec: number;
   endSec: number;
   confidence?: number;
+  submissionCount?: number;
 }
 
 export interface MediaSegments {

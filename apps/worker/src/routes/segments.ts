@@ -30,6 +30,10 @@ function parseSeg(raw: unknown, kind: SegmentKind, isMovie: boolean): MediaTimeS
         ? obj.end_ms / 1000
         : NaN;
   const confidence = typeof obj.confidence === 'number' ? obj.confidence : undefined;
+  const submissionCount =
+    typeof obj.submission_count === 'number' && Number.isFinite(obj.submission_count)
+      ? obj.submission_count
+      : undefined;
   if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec < 0) {
     return null;
   }
@@ -55,6 +59,7 @@ function parseSeg(raw: unknown, kind: SegmentKind, isMovie: boolean): MediaTimeS
     startSec,
     endSec,
     confidence,
+    submissionCount,
   };
 }
 
@@ -215,7 +220,7 @@ segmentRoutes.get('/', async (c) => {
     return c.json(EMPTY_SEGMENTS);
   }
 
-  const cacheKey = `segments:v4:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
+  const cacheKey = `segments:v5:${imdbId}:${isMovie ? 'm' : `${seasonNum}:${episodeNum}`}`;
   const cached = await getCachedJson<MediaSegments>(c.env, cacheKey);
   if (cached) {
     return c.json(cached);

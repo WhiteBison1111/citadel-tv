@@ -356,6 +356,7 @@ data class MediaSegment(
     val startSec: Double = 0.0,
     val endSec: Double = 0.0,
     val confidence: Double? = null,
+    val submissionCount: Int? = null,
 )
 
 @Serializable
