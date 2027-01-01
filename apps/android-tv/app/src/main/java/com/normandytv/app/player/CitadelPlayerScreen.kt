@@ -346,6 +346,7 @@ fun CitadelPlayerScreen(
     request: PlaybackRequest,
     appearance: AppearancePrefs,
     accentColor: Color,
+    workerBaseUrl: String = "",
     isOverlayActive: Boolean = false,
     onUpdateAppearance: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
     onProgressSave: (positionSec: Int, durationSec: Int) -> Unit,
@@ -384,6 +385,7 @@ fun CitadelPlayerScreen(
     var sidecarSyncTrigger by remember(currentUrl) { mutableIntStateOf(0) }
     var userManuallyPickedSub by remember(currentUrl) { mutableStateOf(false) }
     var autoExternalAttempted by remember(currentUrl) { mutableStateOf(false) }
+    var failedExternalSubUrls by remember(currentUrl) { mutableStateOf<Set<String>>(emptySet()) }
     var sidecarSubtitleViewRef by remember { mutableStateOf<SubtitleView?>(null) }
     val sidecarAutoSync = remember(currentUrl) { SidecarAutoSync() }
     val audioSyncEngine = remember { AudioSubtitleSyncEngine() }
@@ -875,11 +877,12 @@ fun CitadelPlayerScreen(
         }
         sidecarLoading = true
         sidecarLoadJob = scope.launch {
-            val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(sub.url)
+            val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(sub.url, workerBaseUrl)
             sidecarLoading = false
             if (cues.isEmpty()) {
+                failedExternalSubUrls = failedExternalSubUrls + sub.url
                 if (manual) {
-                    skipToast = "Subtitle unavailable — try another track"
+                    skipToast = "Subtitle unavailable — removed from list"
                 }
                 return@launch
             }
@@ -1089,7 +1092,11 @@ fun CitadelPlayerScreen(
 
             var loadedAny = false
             for (candidate in orderedCandidates.take(8)) {
-                val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(candidate.url)
+                val cues = SidecarSubtitleEngine.fetchSidecarSubtitles(candidate.url, workerBaseUrl)
+                if (cues.isEmpty()) {
+                    failedExternalSubUrls = failedExternalSubUrls + candidate.url
+                    continue
+                }
                 if (cues.isNotEmpty()) {
                     if (!userManuallyPickedSub && activeExternalSub == null) {
                         activeExternalSub = candidate
@@ -1881,11 +1888,21 @@ fun CitadelPlayerScreen(
             ch.isOff || (ch.selected && userManuallyPickedSub) || matchesLang(ch.lang, ch.label, appearance.preferredSubLang)
         }
     }
-    val filteredExternalSubs = remember(request.externalSubtitles, activeExternalSub, appearance.onlyShowPreferredSubs, appearance.preferredSubLang, showAllSubs) {
+    val filteredExternalSubs = remember(
+        request.externalSubtitles,
+        activeExternalSub,
+        failedExternalSubUrls,
+        appearance.onlyShowPreferredSubs,
+        appearance.preferredSubLang,
+        showAllSubs,
+    ) {
+        val available = request.externalSubtitles.filter { ext ->
+            ext.id == activeExternalSub?.id || ext.url !in failedExternalSubUrls
+        }
         if (!appearance.onlyShowPreferredSubs || showAllSubs || appearance.preferredSubLang == "off") {
-            request.externalSubtitles
+            available
         } else {
-            request.externalSubtitles.filter { ext ->
+            available.filter { ext ->
                 ext.id == activeExternalSub?.id || matchesLang(ext.lang, ext.label, appearance.preferredSubLang)
             }
         }

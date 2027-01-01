@@ -6,9 +6,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
+import java.util.zip.ZipInputStream
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -53,53 +61,161 @@ object SidecarSubtitleEngine {
         RegexOption.IGNORE_CASE,
     )
 
-    suspend fun fetchSidecarSubtitles(url: String): List<SidecarCue> = withContext(Dispatchers.IO) {
+    suspend fun fetchSidecarSubtitles(
+        url: String,
+        workerBaseUrl: String? = null,
+    ): List<SidecarCue> = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
             return@withContext emptyList()
         }
-        runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                )
-                .header("Accept", "text/vtt, text/plain, application/x-subrip, */*")
-                .header("Accept-Encoding", "gzip")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val body = resp.body ?: return@use emptyList()
-                val contentLen = body.contentLength()
-                if (contentLen > MAX_SUBTITLE_BYTES) return@use emptyList()
-                val out = java.io.ByteArrayOutputStream()
-                val chunk = ByteArray(8192)
-                var exceeded = false
-                body.byteStream().use { ins ->
+        val direct = fetchAndParseOnce(url)
+        if (direct.isNotEmpty()) return@withContext direct
+
+        // Fallback through the Citadel Worker /api/proxy/vtt endpoint if direct download
+        // failed (e.g. CDN TLS/UA block, unusual encoding, or transient IP rate-limit).
+        val cleanWorker = workerBaseUrl?.trim()?.trimEnd('/').orEmpty()
+        if (
+            cleanWorker.startsWith("https://", true) &&
+            !url.contains("/api/proxy/vtt", ignoreCase = true)
+        ) {
+            val encoded = runCatching { URLEncoder.encode(url, "UTF-8") }.getOrNull()
+            if (!encoded.isNullOrBlank()) {
+                val proxied = fetchAndParseOnce("$cleanWorker/api/proxy/vtt?url=$encoded")
+                if (proxied.isNotEmpty()) return@withContext proxied
+            }
+        }
+        emptyList()
+    }
+
+    private fun fetchAndParseOnce(url: String): List<SidecarCue> = runCatching {
+        // IMPORTANT: Do NOT set a manual "Accept-Encoding" header on OkHttp requests!
+        // OkHttp's BridgeInterceptor automatically negotiates gzip and transparently
+        // decompresses the stream ONLY when the caller leaves Accept-Encoding unset.
+        val req = Request.Builder()
+            .url(url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
+            .header("Accept", "text/vtt, text/plain, application/x-subrip, */*")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use emptyList()
+            val body = resp.body ?: return@use emptyList()
+            val contentLen = body.contentLength()
+            if (contentLen > MAX_SUBTITLE_BYTES) return@use emptyList()
+            val rawBytes = readBounded(body.byteStream(), MAX_SUBTITLE_BYTES) ?: return@use emptyList()
+            if (rawBytes.isEmpty()) return@use emptyList()
+
+            val contentEncoding = resp.header("Content-Encoding")?.trim()?.lowercase(Locale.US)
+            val payloadBytes = decompressIfNeeded(rawBytes, contentEncoding) ?: return@use emptyList()
+            if (payloadBytes.isEmpty()) return@use emptyList()
+
+            // Reject binary bitmap subtitles (e.g. Blu-ray PGS .sup magic bytes "PG" = 0x50 0x47)
+            if (
+                payloadBytes.size >= 4 &&
+                payloadBytes[0] == 0x50.toByte() &&
+                payloadBytes[1] == 0x47.toByte() &&
+                payloadBytes[2] == 0x00.toByte()
+            ) {
+                return@use emptyList()
+            }
+            val decoded = decodeSubtitleBytes(payloadBytes)
+            val trimmedHead = decoded.trimStart().take(64).lowercase(Locale.US)
+            if (trimmedHead.startsWith("<!doctype") || trimmedHead.startsWith("<html")) {
+                return@use emptyList()
+            }
+            parseSidecarSubtitles(decoded)
+        }
+    }.getOrDefault(emptyList())
+
+    private fun readBounded(ins: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        ins.use { stream ->
+            var total = 0
+            while (true) {
+                val n = stream.read(chunk)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(chunk, 0, n)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun decompressIfNeeded(rawBytes: ByteArray, contentEncoding: String?): ByteArray? {
+        val isGzipMagic = rawBytes.size >= 2 &&
+            (rawBytes[0].toInt() and 0xFF) == 0x1F &&
+            (rawBytes[1].toInt() and 0xFF) == 0x8B
+        if (isGzipMagic || contentEncoding == "gzip") {
+            return runCatching {
+                readBounded(GZIPInputStream(ByteArrayInputStream(rawBytes)), MAX_SUBTITLE_BYTES)
+            }.getOrNull()
+        }
+        if (contentEncoding == "deflate") {
+            val zlib = runCatching {
+                readBounded(InflaterInputStream(ByteArrayInputStream(rawBytes)), MAX_SUBTITLE_BYTES)
+            }.getOrNull()
+            if (zlib != null && zlib.isNotEmpty()) return zlib
+            return runCatching {
+                val rawInflater = Inflater(true)
+                try {
+                    readBounded(InflaterInputStream(ByteArrayInputStream(rawBytes), rawInflater), MAX_SUBTITLE_BYTES)
+                } finally {
+                    rawInflater.end()
+                }
+            }.getOrNull()
+        }
+        val isZipMagic = rawBytes.size >= 4 &&
+            (rawBytes[0].toInt() and 0xFF) == 0x50 &&
+            (rawBytes[1].toInt() and 0xFF) == 0x4B &&
+            (rawBytes[2].toInt() and 0xFF) == 0x03 &&
+            (rawBytes[3].toInt() and 0xFF) == 0x04
+        if (isZipMagic) {
+            return extractSubtitleFromZip(rawBytes)
+        }
+        return rawBytes
+    }
+
+    private fun extractSubtitleFromZip(zipBytes: ByteArray): ByteArray? = runCatching {
+        var fallbackEntry: ByteArray? = null
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val name = entry.name.lowercase(Locale.US)
+                    val isSubFile = name.endsWith(".srt") ||
+                        name.endsWith(".vtt") ||
+                        name.endsWith(".ass") ||
+                        name.endsWith(".ssa")
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
                     var total = 0
+                    var exceeded = false
                     while (true) {
-                        val n = ins.read(chunk)
+                        val n = zis.read(buf)
                         if (n <= 0) break
                         total += n
                         if (total > MAX_SUBTITLE_BYTES) {
                             exceeded = true
                             break
                         }
-                        out.write(chunk, 0, n)
+                        out.write(buf, 0, n)
+                    }
+                    if (!exceeded && out.size() > 0) {
+                        val data = out.toByteArray()
+                        if (isSubFile) return@runCatching data
+                        if (fallbackEntry == null) fallbackEntry = data
                     }
                 }
-                if (exceeded) return@use emptyList()
-                val rawBytes = out.toByteArray()
-                if (rawBytes.isEmpty()) return@use emptyList()
-                // Reject binary bitmap subtitles (e.g. Blu-ray PGS .sup magic bytes "PG" = 0x50 0x47)
-                if (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x47.toByte() && rawBytes[2] == 0x00.toByte()) {
-                    return@use emptyList()
-                }
-                val decoded = decodeSubtitleBytes(rawBytes)
-                parseSidecarSubtitles(decoded)
+                zis.closeEntry()
+                entry = zis.nextEntry
             }
-        }.getOrDefault(emptyList())
-    }
+        }
+        fallbackEntry
+    }.getOrNull()
 
     private fun decodeSubtitleBytes(bytes: ByteArray): String {
         if (bytes.size >= 2) {
@@ -112,7 +228,9 @@ object SidecarSubtitleEngine {
                 return String(bytes, 2, bytes.size - 2, Charset.forName("UTF-16BE"))
             }
         }
-        return String(bytes, Charsets.UTF_8)
+        val utf8 = String(bytes, Charsets.UTF_8)
+        if (!utf8.contains('\uFFFD')) return utf8
+        return runCatching { String(bytes, Charset.forName("windows-1252")) }.getOrDefault(utf8)
     }
 
     /**

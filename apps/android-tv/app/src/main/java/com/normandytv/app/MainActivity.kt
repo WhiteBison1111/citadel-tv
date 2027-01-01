@@ -201,6 +201,7 @@ class MainActivity : ComponentActivity() {
                                 request = activePlayback,
                                 appearance = state.appearance,
                                 accentColor = accent,
+                                workerBaseUrl = state.byok.customWorkerUrl,
                                 isOverlayActive = actorOverlayOpen,
                                 onUpdateAppearance = { vm.updateAppearance(it) },
                                 onProgressSave = { pos, dur -> vm.saveWatchProgress(activePlayback, pos, dur) },

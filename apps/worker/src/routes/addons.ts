@@ -639,6 +639,245 @@ function formatSubLang(code?: string): string {
 
 const SUBTITLE_ADDON_NAME_RE = /subsense|subdl|subsource|opensub|subtitle|podnapisi|addic7ed/i;
 
+const EXPLICIT_FILENAME_LANG_RE =
+  /(?:^|[\s._(\[-])(malay|indonesian|arabic|vietnamese|turkish|spanish|french|german|italian|portuguese|russian|polish|dutch|hindi|korean|japanese|chinese|thai|hebrew|greek|romanian|hungarian|czech|ukrainian|swedish|danish|norwegian|finnish)(?:[\s._)\]-]*\.(?:srt|vtt|ass|ssa|sub))$/i;
+
+function resolveSubtitleLangLabel(rawLang: string | undefined, detail: string): string {
+  const base = formatSubLang(rawLang);
+  if (base.toLowerCase() === 'english' && detail) {
+    const m = detail.trim().match(EXPLICIT_FILENAME_LANG_RE);
+    if (m?.[1]) {
+      return m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase();
+    }
+  }
+  return base;
+}
+
+type SubtitleProbeStatus = 'ok' | 'stub' | 'dc_blocked' | 'dead';
+interface SubtitleProbeVerdict {
+  status: SubtitleProbeStatus;
+  bytes?: number;
+}
+
+async function readBoundedPrefix(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (!body) return { bytes: new Uint8Array(0), truncated: false };
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        truncated = true;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore stream cancel errors
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { bytes: merged, truncated };
+}
+
+function decodeProbeBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder('utf-16le', { fatal: false }).decode(bytes.subarray(2));
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder('utf-16be', { fatal: false }).decode(bytes.subarray(2));
+    }
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}
+
+function looksLikeValidSubtitleText(raw: string): boolean {
+  const clean = raw.replace(/^\uFEFF/, '').trimStart();
+  if (clean.length < 20) return false;
+  const headLower = clean.slice(0, 120).toLowerCase();
+  if (
+    headLower.startsWith('<!doctype') ||
+    headLower.startsWith('<html') ||
+    headLower.startsWith('<head') ||
+    headLower.startsWith('<body') ||
+    headLower.startsWith('<?xml')
+  ) {
+    return false;
+  }
+  // Reject JSON error payloads (while keeping MicroDVD {start}{end} lines)
+  if (clean.startsWith('{') && !/^\{\d+\}\{\d+\}/.test(clean)) {
+    return false;
+  }
+  if (/^WEBVTT/i.test(clean)) return true;
+  if (clean.includes('-->')) return true;
+  if (/\[Script Info\]/i.test(clean) || /\[Events\]/i.test(clean) || /^Dialogue:\s*\d+,/m.test(clean)) {
+    return true;
+  }
+  if (/^\{\d+\}\{\d+\}/m.test(clean)) return true;
+  return false;
+}
+
+async function sha256ShortHex(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf).subarray(0, 12))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function probeSubtitleUrl(env: WorkerEnv, url: string): Promise<SubtitleProbeVerdict> {
+  const cacheKey = `sub:probe:v2:${await sha256ShortHex(url)}`;
+  const cached = await getCachedJson<SubtitleProbeVerdict>(env, cacheKey);
+  if (
+    cached &&
+    (cached.status === 'ok' ||
+      cached.status === 'stub' ||
+      cached.status === 'dc_blocked' ||
+      cached.status === 'dead')
+  ) {
+    return cached;
+  }
+
+  let verdict: SubtitleProbeVerdict = { status: 'dead' };
+  try {
+    const { response: res } = await fetchSafeExternal(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'text/vtt, text/plain, application/x-subrip, */*',
+        Range: 'bytes=0-8191',
+      },
+      signal: AbortSignal.timeout(3200),
+    });
+
+    if (res.ok) {
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const isBadMime =
+        contentType.includes('text/html') ||
+        contentType.includes('application/json') ||
+        contentType.startsWith('image/') ||
+        contentType.startsWith('video/') ||
+        contentType.startsWith('audio/');
+
+      // Determine total file size from Content-Range (206) or Content-Length (200)
+      let knownTotalBytes: number | undefined;
+      const contentRange = res.headers.get('content-range');
+      const rangeMatch = contentRange?.match(/\/(\d+)\s*$/);
+      if (rangeMatch) {
+        knownTotalBytes = Number(rangeMatch[1]);
+      } else if (res.status === 200) {
+        const cl = Number(res.headers.get('content-length'));
+        if (Number.isFinite(cl) && cl > 0) knownTotalBytes = cl;
+      }
+
+      const { bytes, truncated } = await readBoundedPrefix(res.body, 8192);
+      if (knownTotalBytes === undefined && !truncated) {
+        knownTotalBytes = bytes.length;
+      }
+
+      const isPgs = bytes.length >= 3 && bytes[0] === 0x50 && bytes[1] === 0x47 && bytes[2] === 0x00;
+      const isGzip = bytes.length >= 3 && bytes[0] === 0x1f && bytes[1] === 0x8b && bytes[2] === 0x08;
+      const isZip =
+        bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+
+      if (!isBadMime && !isPgs && bytes.length >= 24) {
+        let valid = false;
+        let effectiveTextBytes: number | undefined = knownTotalBytes;
+        if (isGzip) {
+          try {
+            const inflatedStream = new Response(new Uint8Array(bytes)).body?.pipeThrough(
+              new DecompressionStream('gzip'),
+            );
+            if (inflatedStream) {
+              const { bytes: inflated, truncated: inflatedTruncated } = await readBoundedPrefix(
+                inflatedStream,
+                8192,
+              );
+              if (inflated.length > 0) {
+                valid = looksLikeValidSubtitleText(decodeProbeBytes(inflated));
+                effectiveTextBytes = inflatedTruncated || truncated ? 8192 : inflated.length;
+              } else if (res.status === 206 || truncated) {
+                // Partial 206 range of a gzipped subtitle cannot always flush before the cut
+                valid = true;
+                effectiveTextBytes = 8192;
+              }
+            }
+          } catch {
+            // Partial 206 range truncated mid-gzip stream — valid gzip header & non-HTML MIME
+            valid = res.status === 206 || truncated;
+            effectiveTextBytes = 8192;
+          }
+        } else if (isZip) {
+          valid = true;
+          // Compressed ZIP files are much smaller than plaintext; only treat tiny <900B ZIPs as stubs.
+          effectiveTextBytes = knownTotalBytes !== undefined && knownTotalBytes >= 900 ? 8192 : knownTotalBytes;
+        } else {
+          valid = looksLikeValidSubtitleText(decodeProbeBytes(bytes));
+        }
+
+        if (valid) {
+          const isStub = effectiveTextBytes !== undefined && effectiveTextBytes < 3000;
+          verdict = { status: isStub ? 'stub' : 'ok', bytes: effectiveTextBytes };
+        }
+      }
+    } else {
+      // Detect datacenter-IP anti-bot challenges (e.g. dl.opensubtitles.org Anubis HTTP 401)
+      // that block Cloudflare Worker proxy probes but succeed from residential TV clients.
+      const host = (() => {
+        try {
+          return new URL(url).hostname.toLowerCase();
+        } catch {
+          return '';
+        }
+      })();
+      if (
+        (res.status === 401 || res.status === 403) &&
+        /(?:^|\.)opensubtitles\.org$/i.test(host)
+      ) {
+        const { bytes: errBytes } = await readBoundedPrefix(res.body, 1024);
+        const errHead = decodeProbeBytes(errBytes).toLowerCase();
+        if (errHead.includes('anubis') || errHead.includes('not a bot') || errHead.includes('<!doctype')) {
+          verdict = { status: 'dc_blocked' };
+        }
+      } else {
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore cancel error
+        }
+      }
+    }
+  } catch {
+    verdict = { status: 'dead' };
+  }
+
+  await setCachedJson(env, cacheKey, verdict, verdict.status === 'dead' ? 600 : 1800);
+  return verdict;
+}
+
+function extractOpenSubtitlesFileId(url: string): string | null {
+  const m = url.match(/(?:\/id\/|\/file\/)(\d{6,12})(?:\.srt|\.vtt|\.sub|[/?#]|$)/i);
+  return m ? m[1] : null;
+}
+
 async function resolveSubtitleAddonManifest(
   env: WorkerEnv,
   addon: InstalledAddon,
@@ -1071,6 +1310,8 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     season?: number;
     episode?: number;
     preferredLanguages?: string[];
+    verify?: boolean;
+    clientDirect?: boolean;
   }>();
 
   const rawId = (body.id ?? body.imdbId ?? '').trim();
@@ -1244,7 +1485,7 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     for (const url of urlsToTry) {
       const remainingMs = deadlineMs - Date.now();
       if (remainingMs < 1200) break;
-      const perTryTimeoutMs = Math.min(5500, remainingMs);
+      const perTryTimeoutMs = urlsToTry.length === 1 ? remainingMs : Math.min(5500, remainingMs);
       try {
         const { response: res } = await fetchSafeExternal(url, {
           headers: { Accept: 'application/json', 'User-Agent': 'CitadelTV/2.1' },
@@ -1280,8 +1521,8 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     }
 
     const mapped: ExternalSubtitleTrack[] = items.map((s, idx): ExternalSubtitleTrack => {
-      const langLabel = formatSubLang(s.lang);
       const detail = (s.label || s.releaseName || s.title || s.name || s.source || '').trim();
+      const langLabel = resolveSubtitleLangLabel(s.lang, detail);
       const { score, isForced } = scoreSubtitleSync(
         detail,
         target.name,
@@ -1357,5 +1598,80 @@ addonRoutes.post('/addons/subtitles', async (c) => {
     return (b.syncScore ?? 0) - (a.syncScore ?? 0);
   });
 
-  return c.json({ subtitles, sources });
+  // Live-verify top candidates in parallel (bounded to stay well within Workers subrequest limits,
+  // with 30-min KV caching) so broken 404/403/HTML/empty/trailer-stub links never populate the UI.
+  const shouldVerify = body.verify !== false;
+  if (!shouldVerify || subtitles.length === 0) {
+    return c.json({ subtitles, sources });
+  }
+
+  const MAX_VERIFY_CANDIDATES = 24;
+  const candidatesToProbe = subtitles.slice(0, MAX_VERIFY_CANDIDATES);
+  const verdicts = await Promise.all(
+    candidatesToProbe.map((track) => probeSubtitleUrl(c.env, track.url)),
+  );
+
+  const allowDirectResidential = body.clientDirect === true;
+  const okTracks: ExternalSubtitleTrack[] = [];
+  const dcBlockedTracks: ExternalSubtitleTrack[] = [];
+  const stubTracks: ExternalSubtitleTrack[] = [];
+  let filteredOutCount = 0;
+
+  for (let i = 0; i < candidatesToProbe.length; i++) {
+    const v = verdicts[i];
+    if (v.status === 'ok') {
+      okTracks.push(candidatesToProbe[i]);
+    } else if (v.status === 'dc_blocked' && allowDirectResidential) {
+      dcBlockedTracks.push(candidatesToProbe[i]);
+    } else if (v.status === 'stub') {
+      stubTracks.push(candidatesToProbe[i]);
+    } else {
+      filteredOutCount++;
+    }
+  }
+
+  // Prefer Worker-verified 200 OK tracks first, followed by residential-only direct tracks (on TV).
+  const fullLengthVerified = [...okTracks, ...dcBlockedTracks];
+
+  // For full-length movies, drop tiny (<3 KB) teaser/trailer stub subtitles whenever full-length
+  // verified subtitles exist; keep stubs only if they are the sole working tracks (e.g. short films).
+  const verifiedPool =
+    rawType === 'movie' && fullLengthVerified.length > 0
+      ? fullLengthVerified
+      : [...fullLengthVerified, ...stubTracks];
+  if (rawType === 'movie' && fullLengthVerified.length > 0) {
+    filteredOutCount += stubTracks.length;
+  }
+
+  // Deduplicate identical OpenSubtitles file IDs across mirrors (e.g. sub.wyzie.io + dl.opensubtitles.org)
+  // AFTER verification so if one mirror fails, the working mirror still survives.
+  const seenOsFileIds = new Set<string>();
+  const finalSubtitles: ExternalSubtitleTrack[] = [];
+  for (const track of verifiedPool) {
+    const osId = extractOpenSubtitlesFileId(track.url);
+    if (osId) {
+      const dedupeKey = `${osId}:${track.lang.toLowerCase()}`;
+      if (seenOsFileIds.has(dedupeKey)) continue;
+      seenOsFileIds.add(dedupeKey);
+    }
+    finalSubtitles.push(track);
+  }
+
+  // Reconcile per-addon source counts with the verified list.
+  const verifiedCountByAddon = new Map<string, number>();
+  for (const track of finalSubtitles) {
+    const k = track.addonName || 'Unknown';
+    verifiedCountByAddon.set(k, (verifiedCountByAddon.get(k) ?? 0) + 1);
+  }
+  const reconciledSources = sources.map((src) => ({
+    ...src,
+    count: verifiedCountByAddon.get(src.name) ?? 0,
+  }));
+
+  return c.json({
+    subtitles: finalSubtitles,
+    sources: reconciledSources,
+    verified: true,
+    filteredOutCount,
+  });
 });

@@ -627,6 +627,64 @@ export function srtToWebVtt(rawText: string, offsetSec = 0): string {
   );
 }
 
+async function extractSubtitleFromZipBytes(zipBytes: Uint8Array): Promise<Uint8Array<ArrayBuffer> | null> {
+  // Parse ZIP local file headers (PK\x03\x04) for stored (0) or deflate (8) subtitle entries.
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  let offset = 0;
+  let fallback: Uint8Array<ArrayBuffer> | null = null;
+  let entriesChecked = 0;
+  while (offset + 30 <= zipBytes.byteLength && entriesChecked < 32) {
+    if (view.getUint32(offset, true) !== 0x04034b50) break;
+    entriesChecked++;
+    const flags = view.getUint16(offset + 6, true);
+    const method = view.getUint16(offset + 8, true);
+    const compSize = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    const dataStart = offset + 30 + nameLen + extraLen;
+    if ((flags & 0x08) !== 0 || compSize === 0 || dataStart + compSize > zipBytes.byteLength) {
+      break;
+    }
+    const name = new TextDecoder('utf-8', { fatal: false })
+      .decode(zipBytes.subarray(offset + 30, offset + 30 + nameLen))
+      .toLowerCase();
+    const rawEntry = zipBytes.slice(dataStart, dataStart + compSize);
+    offset = dataStart + compSize;
+
+    if (name.endsWith('/')) continue;
+    let extracted: Uint8Array<ArrayBuffer> | null = null;
+    if (method === 0) {
+      extracted = rawEntry;
+    } else if (method === 8) {
+      try {
+        const stream = new Response(rawEntry).body?.pipeThrough(new DecompressionStream('deflate-raw'));
+        if (stream) {
+          extracted = await readBoundedBytes(stream, 8 * 1024 * 1024);
+        }
+      } catch {
+        extracted = null;
+      }
+    }
+    if (extracted && extracted.length > 0) {
+      if (/\.(?:srt|vtt|ass|ssa)$/i.test(name)) return extracted;
+      if (!fallback) fallback = extracted;
+    }
+  }
+  return fallback;
+}
+
+function decodeSubtitleTextBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder('utf-16le', { fatal: false }).decode(bytes.subarray(2));
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder('utf-16be', { fatal: false }).decode(bytes.subarray(2));
+    }
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}
+
 proxyRoutes.get('/vtt', async (c) => {
   const targetUrl = c.req.query('url');
   if (!targetUrl || !isSafeExternalUrl(targetUrl)) {
@@ -644,15 +702,29 @@ proxyRoutes.get('/vtt', async (c) => {
       signal: AbortSignal.timeout(9000),
     });
     if (!res.ok) return c.json({ error: `Subtitle upstream HTTP ${res.status}` }, 502);
-    const bytes = await readBoundedBytes(res.body, 4 * 1024 * 1024);
-    let text: string;
+    let bytes = await readBoundedBytes(res.body, 4 * 1024 * 1024);
     if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
       const stream = new Response(bytes).body?.pipeThrough(new DecompressionStream('gzip'));
       if (!stream) return c.json({ error: 'Gzip decompression unavailable' }, 502);
-      const inflated = await readBoundedBytes(stream, 8 * 1024 * 1024);
-      text = new TextDecoder('utf-8', { fatal: false }).decode(inflated);
-    } else {
-      text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      bytes = await readBoundedBytes(stream, 8 * 1024 * 1024);
+    } else if (
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      bytes[2] === 0x03 &&
+      bytes[3] === 0x04
+    ) {
+      const extracted = await extractSubtitleFromZipBytes(bytes);
+      if (!extracted) return c.json({ error: 'Subtitle ZIP extraction failed' }, 502);
+      bytes = extracted;
+    }
+    if (bytes.length >= 3 && bytes[0] === 0x50 && bytes[1] === 0x47 && bytes[2] === 0x00) {
+      return c.json({ error: 'Binary bitmap subtitles are unsupported' }, 415);
+    }
+    const text = decodeSubtitleTextBytes(bytes);
+    const headLower = text.replace(/^\uFEFF/, '').trimStart().slice(0, 120).toLowerCase();
+    if (headLower.startsWith('<!doctype') || headLower.startsWith('<html')) {
+      return c.json({ error: 'Upstream returned HTML instead of subtitles' }, 502);
     }
     const vtt = srtToWebVtt(text, offsetSec);
     return new Response(vtt, {

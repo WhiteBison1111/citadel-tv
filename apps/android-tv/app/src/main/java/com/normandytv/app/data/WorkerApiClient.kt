@@ -618,6 +618,7 @@ class WorkerApiClient(private val byokProvider: () -> ByokConfig) {
         val body = buildJsonObject {
             put("type", if (type.equals("series", true) || type.equals("tv", true)) "series" else "movie")
             put("id", id)
+            put("clientDirect", true)
             filename?.takeIf { it.isNotBlank() }?.let { put("filename", it) }
             title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
             releaseYear?.takeIf { it.isNotBlank() }?.let { put("releaseYear", it) }

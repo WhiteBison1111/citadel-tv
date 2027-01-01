@@ -277,6 +277,12 @@ describe('Vision LLM X-Ray & Sports Dual-Adapter Endpoints', () => {
       if (u.includes('api.groq.com/openai/v1/models')) {
         return new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), { status: 401 });
       }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
       return origFetch(input);
     }) as typeof fetch;
     try {
@@ -320,6 +326,12 @@ describe('Vision LLM X-Ray & Sports Dual-Adapter Endpoints', () => {
           JSON.stringify({ choices: [{ message: { content: '{"actors":[]}' } }] }),
           { status: 200 },
         );
+      }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
       }
       return origFetch(input);
     }) as typeof fetch;
@@ -417,6 +429,12 @@ describe('Vision LLM X-Ray & Sports Dual-Adapter Endpoints', () => {
           }),
           { status: 400 },
         );
+      }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
       }
       return origFetch(input);
     }) as typeof fetch;
@@ -795,6 +813,12 @@ describe('Vision LLM X-Ray & Sports Dual-Adapter Endpoints', () => {
           { status: 200 },
         );
       }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
       return origFetch(input);
     }) as typeof fetch;
 
@@ -903,6 +927,12 @@ describe('Vision LLM X-Ray & Sports Dual-Adapter Endpoints', () => {
           }),
           { status: 200 },
         );
+      }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
       }
       return origFetch(input);
     }) as typeof fetch;
@@ -1807,6 +1837,7 @@ describe('Stremio Account Transfer Endpoint', () => {
             type: 'movie',
             id: 'tmdb:438631',
             preferredLanguages: ['English'],
+            verify: false,
             addons: [
               {
                 id: 'os',
@@ -2557,6 +2588,12 @@ describe('Vision X-Ray v2 (Dialogue + Multi-Frame + Click-to-Zoom)', () => {
       if (u.includes('/sports/football/nfl/scoreboard')) {
         return new Response(JSON.stringify({ events: [] }), { status: 200 });
       }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
       return origFetch(input);
     }) as typeof fetch;
 
@@ -2604,6 +2641,12 @@ describe('VOD stream title validation & proxy range hardening', () => {
           }),
           { status: 200 },
         );
+      }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
       }
       return origFetch(input);
     }) as typeof fetch;
@@ -2758,6 +2801,12 @@ describe('VOD stream title validation & proxy range hardening', () => {
           }),
           { status: 200 },
         );
+      }
+      if (u.includes('subs.example/')) {
+        return new Response('1\n00:00:01,000 --> 00:00:03,000\nSeverance dialogue.\n'.repeat(80), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
       }
       return origFetch(input);
     }) as typeof fetch;

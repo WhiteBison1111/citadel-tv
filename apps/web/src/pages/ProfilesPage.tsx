@@ -89,6 +89,11 @@ export const ProfilesPage: React.FC = () => {
     pullActiveProfileFromCloud,
     setCloudSession,
     setActiveTab,
+    byok,
+    keySyncMode,
+    remoteKeyVault,
+    vaultUnlocked,
+    unlockKeyVaultFromCloud,
   } = useAppStore();
 
   const [supabaseReady, setSupabaseReady] = useState<boolean>(() => isSupabaseReady());
@@ -96,6 +101,10 @@ export const ProfilesPage: React.FC = () => {
   const [showTvQrModal, setShowTvQrModal] = useState(false);
   const [approveTvOpen, setApproveTvOpen] = useState(false);
   const [showCopyAddonsModal, setShowCopyAddonsModal] = useState(false);
+  const [vaultPassInput, setVaultPassInput] = useState('');
+  const [vaultUnlockBusy, setVaultUnlockBusy] = useState(false);
+  const [vaultUnlockMsg, setVaultUnlockMsg] = useState<string | null>(null);
+  const [vaultUnlockErr, setVaultUnlockErr] = useState(false);
 
   useEffect(() => {
     return onSupabaseConfigChange(() => {
@@ -404,9 +413,18 @@ export const ProfilesPage: React.FC = () => {
                   onClick={() => {
                     setAuthStatus(null);
                     void pullActiveProfileFromCloud()
-                      .then(() =>
-                        setAuthStatus('Pulled latest add-ons & settings from Cloud.'),
-                      )
+                      .then(() => {
+                        const st = useAppStore.getState();
+                        const needsVault =
+                          st.keySyncMode === 'vault' &&
+                          Boolean(st.remoteKeyVault) &&
+                          !st.vaultUnlocked;
+                        setAuthStatus(
+                          needsVault
+                            ? 'Pulled add-ons & settings. Enter your Vault Passphrase below to unlock your TMDB, Groq & Gemini API keys.'
+                            : 'Pulled latest add-ons & settings from Cloud.',
+                        );
+                      })
                       .catch((err) =>
                         setAuthStatus(err instanceof Error ? err.message : 'Pull failed.'),
                       );
@@ -418,6 +436,77 @@ export const ProfilesPage: React.FC = () => {
                 </button>
               </div>
               {authStatus && <div className="text-[11px] text-emerald-200">{authStatus}</div>}
+
+              {keySyncMode === 'vault' && remoteKeyVault && !vaultUnlocked && (
+                <div className="space-y-2 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs">
+                  <div className="flex items-start gap-2 text-amber-100">
+                    <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-amber-200">
+                        API Keys Locked in Encrypted Vault
+                      </div>
+                      <p className="text-[11px] text-amber-100/80">
+                        {!byok.tmdbApiKey || !byok.groqApiKey || !byok.geminiApiKey
+                          ? 'Your TMDB, Groq, and Gemini keys are encrypted in the cloud and are not applied until you unlock the vault on this device.'
+                          : 'Enter your Vault Passphrase to pull the latest encrypted API keys on this device.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      value={vaultPassInput}
+                      onChange={(e) => setVaultPassInput(e.target.value)}
+                      placeholder="Enter Vault Passphrase..."
+                      className="min-w-[180px] flex-1 rounded-lg border border-amber-300/30 bg-black/50 px-2.5 py-1.5 text-xs text-white placeholder-zinc-400 focus:border-amber-300 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={vaultUnlockBusy || !vaultPassInput.trim()}
+                      onClick={() => {
+                        setVaultUnlockBusy(true);
+                        setVaultUnlockMsg(null);
+                        setVaultUnlockErr(false);
+                        void unlockKeyVaultFromCloud(vaultPassInput)
+                          .then(() => {
+                            setVaultPassInput('');
+                            setVaultUnlockMsg(
+                              'Vault unlocked — TMDB, Groq, Gemini & Worker URL applied to this device.',
+                            );
+                            setVaultUnlockErr(false);
+                          })
+                          .catch((err) => {
+                            setVaultUnlockMsg(
+                              err instanceof Error ? err.message : 'Incorrect passphrase.',
+                            );
+                            setVaultUnlockErr(true);
+                          })
+                          .finally(() => setVaultUnlockBusy(false));
+                      }}
+                      className="rounded-lg bg-amber-300 px-3 py-1.5 text-xs font-semibold text-black hover:bg-amber-200 disabled:opacity-50"
+                    >
+                      {vaultUnlockBusy ? 'Unlocking...' : 'Unlock & Apply Keys'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('settings')}
+                      className="rounded-lg border border-amber-300/30 px-2.5 py-1.5 text-[11px] font-medium text-amber-100 hover:bg-amber-400/15"
+                    >
+                      Key Sync Settings
+                    </button>
+                  </div>
+                  {vaultUnlockMsg && (
+                    <div
+                      className={`text-[11px] ${
+                        vaultUnlockErr ? 'text-rose-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {vaultUnlockMsg}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Clear role-based device linking actions */}
               <div className="grid gap-2 pt-2 sm:grid-cols-2">

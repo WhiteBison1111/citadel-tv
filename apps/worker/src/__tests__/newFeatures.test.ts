@@ -700,6 +700,12 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
+        if (url.includes('/api/yify/proxy/')) {
+          return new Response('1\n00:00:01,000 --> 00:00:03,000\nDune dialogue line.\n'.repeat(80), {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain' },
+          });
+        }
         return new Response('Not found', { status: 404 });
       }),
     );
@@ -1125,16 +1131,23 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        new Response(
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('subs.example.com/en.srt')) {
+          return new Response('1\n00:00:01,000 --> 00:00:03,000\nInception dialogue.\n'.repeat(80), {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain' },
+          });
+        }
+        return new Response(
           JSON.stringify({
             subtitles: [
               { id: '1', url: 'https://subs.example.com/en.srt', lang: 'eng', title: 'Inception' },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      ),
+        );
+      }),
     );
     const okRes = await app.request(
       'http://localhost/api/addons/subtitles',
@@ -1200,6 +1213,12 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
+        }
+        if (url.includes('dl.opensubtitles.org/file/')) {
+          return new Response('1\n00:00:01,000 --> 00:00:03,000\nX-Men dialogue.\n'.repeat(80), {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain' },
+          });
         }
         // AIOStreams returns duplicate URL — SubSense must win attribution
         return new Response(
@@ -1350,6 +1369,12 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
+        if (url.includes('subs.example/howl-')) {
+          return new Response('1\n00:00:01,000 --> 00:00:03,000\nHowl dialogue.\n'.repeat(80), {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain' },
+          });
+        }
         return new Response(
           JSON.stringify({
             subtitles: [
@@ -1451,5 +1476,229 @@ describe('Public Live TV, Multi-Sport Summary, & WeTube routes', () => {
     expect(vttText).toContain('00:00:01.200 --> 00:00:03.500');
     expect(vttText).toContain('Hello\nSophie!');
     expect(vttText).not.toContain('m 0 0 l 100');
+  });
+
+  it('verifies subtitle URLs, drops dead/HTML/PGS/trailer-stub tracks, fixes mislabelled Malay subs, and deduplicates OpenSubtitles mirrors', async () => {
+    const fullSrt = '1\n00:00:05,000 --> 00:00:08,000\nWhy does the sun go on shining?\n'.repeat(120);
+    const tinyTrailerSrt = '1\n00:00:02,168 --> 00:00:04,838\nVictor was always the smartest guy.\n';
+    const gzStream = new Response(fullSrt).body!.pipeThrough(new CompressionStream('gzip'));
+    const gzBytes = new Uint8Array(await new Response(gzStream).arrayBuffer());
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/manifest.json')) {
+          return new Response(
+            JSON.stringify({ id: 'com.subsense.nepiraw', name: 'SubSense', resources: ['subtitles'] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/subtitles/movie/')) {
+          return new Response(
+            JSON.stringify({
+              subtitles: [
+                {
+                  id: 'dead-404',
+                  url: 'https://subs.example/dead-404.srt',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Avengers.Doomsday.2026.1080p.WEB-DL.srt',
+                },
+                {
+                  id: 'html-cf',
+                  url: 'https://subs.example/cf-block.srt',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Avengers.Doomsday.2026.1080p.srt',
+                },
+                {
+                  id: 'pgs-bin',
+                  url: 'https://subs.example/hidden-pgs',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Avengers.Doomsday.2026.1080p.BluRay.srt',
+                },
+                {
+                  id: 'trailer-stub',
+                  url: 'https://subs.plavio.site/file/5084.srt',
+                  lang: 'eng',
+                  label: 'Plavio · Avengers Doomsday 2026',
+                },
+                {
+                  id: 'wyzie-ok',
+                  url: 'https://sub.wyzie.io/c/19e00c5d/id/1962849391',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Avengers.Doomsday.2026.1080p.V2.CAM.x264-DKS.srt',
+                },
+                {
+                  id: 'os-mirror-dup',
+                  url: 'https://dl.opensubtitles.org/download/vrf-19e00c5d/file/1962849391.srt',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Avengers.Doomsday.2026.1080p.V2.CAM.x264-DKS.srt',
+                },
+                {
+                  id: 'malay-mislabeled',
+                  url: 'https://sub.wyzie.io/c/19c30c54/id/1962837214',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Avengers Doomsday (2026) (1080P).Malay.srt',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('dead-404.srt')) return new Response('Not Found', { status: 404 });
+        if (url.includes('cf-block.srt')) {
+          return new Response('<!DOCTYPE html><html><title>Just a moment...</title></html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        if (url.includes('hidden-pgs')) {
+          return new Response(new Uint8Array([0x50, 0x47, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/octet-stream' },
+          });
+        }
+        if (url.includes('subs.plavio.site/file/5084.srt')) {
+          return new Response(tinyTrailerSrt, {
+            status: 200,
+            headers: { 'Content-Type': 'application/x-subrip' },
+          });
+        }
+        if (url.includes('sub.wyzie.io/c/19e00c5d/id/1962849391')) {
+          return new Response(gzBytes, {
+            status: 200,
+            headers: { 'Content-Type': 'application/octet-stream' },
+          });
+        }
+        return new Response(fullSrt, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }),
+    );
+
+    const res = await app.request(
+      'http://localhost/api/addons/subtitles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'movie',
+          id: 'tt21357150',
+          title: 'Avengers: Doomsday',
+          releaseYear: 2026,
+          preferredLanguages: ['English'],
+          addons: [
+            { id: 'ss', name: 'SubSense', manifestUrl: 'https://subsense.nepiraw.com/cfg/manifest.json', enabled: true, kind: 'nuvio' },
+          ],
+        }),
+      },
+      {},
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      subtitles: Array<{ url: string; lang: string; label: string }>;
+      verified?: boolean;
+      filteredOutCount?: number;
+    };
+    expect(data.verified).toBe(true);
+    expect(data.filteredOutCount).toBe(4); // 404 + HTML + PGS + 1KB movie trailer stub
+    const urls = data.subtitles.map((s) => s.url);
+    expect(urls).not.toContain('https://subs.example/dead-404.srt');
+    expect(urls).not.toContain('https://subs.example/cf-block.srt');
+    expect(urls).not.toContain('https://subs.example/hidden-pgs');
+    expect(urls).not.toContain('https://subs.plavio.site/file/5084.srt');
+    // Only ONE of the two duplicate OpenSubtitles 1962849391 mirrors remains
+    expect(urls.filter((u) => u.includes('1962849391'))).toHaveLength(1);
+    // Mislabelled Malay track was re-tagged out of English so English ranks first
+    const malayTrack = data.subtitles.find((s) => s.url.includes('1962837214'));
+    expect(malayTrack?.lang).toBe('Malay');
+    expect(data.subtitles[0]?.lang).toBe('English');
+
+    // /api/proxy/vtt must also reject HTML error pages with HTTP 502 instead of wrapping HTML as WEBVTT
+    const htmlProxyRes = await app.request(
+      'http://localhost/api/proxy/vtt?url=' + encodeURIComponent('https://subs.example/cf-block.srt'),
+      {},
+      {},
+    );
+    expect(htmlProxyRes.status).toBe(502);
+  });
+
+  it('drops datacenter-blocked OpenSubtitles tracks on Web but keeps them for clientDirect Android TV', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/manifest.json')) {
+          return new Response(
+            JSON.stringify({ id: 'com.subsense.nepiraw', name: 'SubSense', resources: ['subtitles'] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/subtitles/movie/')) {
+          return new Response(
+            JSON.stringify({
+              subtitles: [
+                {
+                  id: 'wyzie-429',
+                  url: 'https://sub.wyzie.io/c/abc/id/1962849391',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Movie.2026.srt',
+                },
+                {
+                  id: 'os-anubis',
+                  url: 'https://dl.opensubtitles.org/en/download/src-api/vrf-abc/file/1962849391.srt',
+                  lang: 'eng',
+                  label: 'OpenSubtitles · [SRT] · Movie.2026.srt',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('sub.wyzie.io')) {
+          return new Response(JSON.stringify({ code: 429, message: 'Daily request limit reached' }), {
+            status: 429,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('<!doctype html><html><head><title>Making sure you are not a bot!</title></head></html>', {
+          status: 401,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }),
+    );
+
+    const payload = {
+      type: 'movie',
+      id: 'tt21357150',
+      title: 'Movie',
+      releaseYear: 2026,
+      preferredLanguages: ['English'],
+      addons: [
+        { id: 'ss', name: 'SubSense', manifestUrl: 'https://subsense.nepiraw.com/cfg/manifest.json', enabled: true, kind: 'nuvio' },
+      ],
+    };
+
+    const webRes = await app.request(
+      'http://localhost/api/addons/subtitles',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
+      {},
+    );
+    const webData = (await webRes.json()) as { subtitles: Array<{ url: string }> };
+    expect(webData.subtitles).toHaveLength(0);
+
+    const tvRes = await app.request(
+      'http://localhost/api/addons/subtitles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, clientDirect: true }),
+      },
+      {},
+    );
+    const tvData = (await tvRes.json()) as { subtitles: Array<{ url: string }> };
+    expect(tvData.subtitles).toHaveLength(1);
+    expect(tvData.subtitles[0]?.url).toContain('dl.opensubtitles.org');
   });
 });
