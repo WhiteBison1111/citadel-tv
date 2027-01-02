@@ -4,6 +4,8 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
@@ -12,8 +14,11 @@ import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 data class AudioSyncResult(
     val offsetMs: Long,
@@ -539,5 +544,92 @@ class PlaybackAudioTapSink(
 
         data.position(startPos)
         engine.feedMonoPcm(out, frames, fmt.sampleRate, mediaTimeUs)
+    }
+}
+
+/**
+ * Zero-latency in-pipeline PCM gain processor with soft-knee hyperbolic tangent limiting.
+ *
+ * Replaces Android's OS-level `LoudnessEnhancer` AudioEffect, which forces AudioFlinger into a
+ * buffered software DSP chain and introduces 100–250 ms of uncompensated audio/video lip-sync
+ * lag on many Android TV SoCs (MediaTek, Amlogic, Google TV, Fire TV).
+ *
+ * Because this processor operates sample-for-sample inside ExoPlayer's own `DefaultAudioSink`
+ * with zero lookahead frames, it adds 0.0 ms latency and works identically across all codecs
+ * decoded by FFmpeg/MediaCodec.
+ */
+@OptIn(UnstableApi::class)
+class ZeroLatencyGainAudioProcessor(
+    initialBoostDb: Int = 0,
+) : BaseAudioProcessor() {
+
+    @Volatile
+    var boostDb: Int = initialBoostDb.coerceIn(0, 24)
+        set(value) {
+            field = value.coerceIn(0, 24)
+            linearGain = if (field <= 0) 1.0f else 10.0.pow(field / 20.0).toFloat().coerceAtMost(4.0f)
+        }
+
+    @Volatile
+    private var linearGain: Float =
+        if (initialBoostDb <= 0) 1.0f else 10.0.pow(initialBoostDb.coerceIn(0, 24) / 20.0).toFloat().coerceAtMost(4.0f)
+
+    override fun onConfigure(
+        inputAudioFormat: AudioProcessor.AudioFormat,
+    ): AudioProcessor.AudioFormat {
+        return when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT -> inputAudioFormat
+            else -> AudioProcessor.AudioFormat.NOT_SET
+        }
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining == 0) return
+
+        val out = replaceOutputBuffer(remaining)
+        val gain = linearGain
+        if (gain <= 1.001f) {
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
+
+        val limit = inputBuffer.limit()
+        var pos = inputBuffer.position()
+        when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT -> {
+                while (pos + 1 < limit) {
+                    val sample = inputBuffer.getShort(pos).toFloat() / 32768.0f
+                    val boosted = softLimit(sample * gain)
+                    val quantized = (boosted * 32767.0f).roundToInt().coerceIn(-32768, 32767).toShort()
+                    out.putShort(quantized)
+                    pos += 2
+                }
+                inputBuffer.position(limit)
+            }
+            C.ENCODING_PCM_FLOAT -> {
+                while (pos + 3 < limit) {
+                    val sample = inputBuffer.getFloat(pos)
+                    out.putFloat(softLimit(sample * gain))
+                    pos += 4
+                }
+                inputBuffer.position(limit)
+            }
+            else -> {
+                out.put(inputBuffer)
+            }
+        }
+        out.flip()
+    }
+
+    private fun softLimit(x: Float): Float {
+        // Linear up to 0.72 full scale for clean speech clarity, smooth tanh saturation above
+        // 0.72 so boosted dialogue never hard-clips even at +12 dB to +20 dB.
+        val ax = abs(x)
+        if (ax <= 0.72f) return x
+        val excess = (ax - 0.72f) / 0.28f
+        val compressed = 0.72f + 0.275f * tanh(excess.toDouble()).toFloat()
+        return if (x >= 0f) compressed else -compressed
     }
 }

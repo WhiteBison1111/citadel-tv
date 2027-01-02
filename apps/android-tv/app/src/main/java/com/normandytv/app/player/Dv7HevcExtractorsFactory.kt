@@ -21,6 +21,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo as Media3CodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -254,13 +255,17 @@ private class Dv7FormatTrackOutput(
  * Custom [DefaultRenderersFactory] that:
  * 1) Automatically strips >1200-nit static `KEY_HDR_STATIC_INFO` at `MediaCodec` configuration
  *    time when needed (leaving SDR, HLG, native DV, and standard <=1000-nit HDR10 untouched).
- * 2) Wraps ExoPlayer's [AudioSink] with [PlaybackAudioTapSink] so the built-in real-time
- *    audio-to-subtitle auto-sync engine receives decoded PCM audio without disturbing playback.
+ * 2) Applies optional real-time A/V sync offset (`audioDelayMsProvider`) cleanly in the video
+ *    renderer clock so users can fix muxed-source or Bluetooth/soundbar lip-sync drift live.
+ * 3) Installs [ZeroLatencyGainAudioProcessor] directly in [DefaultAudioSink] (0 ms latency,
+ *    replacing OS `LoudnessEnhancer` AudioEffect DSP lag) and wraps with [PlaybackAudioTapSink].
  */
 @OptIn(UnstableApi::class)
 class CitadelRenderersFactory(
     context: Context,
     private val audioSyncEngine: AudioSubtitleSyncEngine,
+    private val gainProcessor: ZeroLatencyGainAudioProcessor,
+    private val audioDelayMsProvider: () -> Long = { 0L },
 ) : DefaultRenderersFactory(context) {
 
     override fun buildVideoRenderers(
@@ -292,6 +297,7 @@ class CitadelRenderersFactory(
             eventHandler = eventHandler,
             eventListener = eventListener,
             maxDroppedFramesToNotify = MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+            audioDelayMsProvider = audioDelayMsProvider,
         )
         val stockIdx = out.indexOfFirst { it is MediaCodecVideoRenderer }
         if (stockIdx >= 0) {
@@ -305,12 +311,12 @@ class CitadelRenderersFactory(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
-    ): AudioSink? {
-        val delegate = super.buildAudioSink(
-            context,
-            enableFloatOutput,
-            enableAudioTrackPlaybackParams,
-        ) ?: return null
+    ): AudioSink {
+        val delegate = DefaultAudioSink.Builder(context)
+            .setAudioProcessors(arrayOf(gainProcessor))
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .build()
         return PlaybackAudioTapSink(delegate, audioSyncEngine)
     }
 }
@@ -325,6 +331,7 @@ private class HdrAwareMediaCodecVideoRenderer(
     eventHandler: Handler?,
     eventListener: VideoRendererEventListener?,
     maxDroppedFramesToNotify: Int,
+    private val audioDelayMsProvider: () -> Long,
 ) : MediaCodecVideoRenderer(
     context,
     codecAdapterFactory,
@@ -335,6 +342,18 @@ private class HdrAwareMediaCodecVideoRenderer(
     eventListener,
     maxDroppedFramesToNotify,
 ) {
+
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        val delayMs = audioDelayMsProvider().coerceIn(-2_000L, 2_000L)
+        if (delayMs == 0L) {
+            super.render(positionUs, elapsedRealtimeUs)
+        } else {
+            // Positive delayMs delays audio relative to video (advances video frame clock);
+            // negative delayMs advances audio relative to video (holds video frames briefly).
+            val adjustedPosUs = (positionUs + delayMs * 1_000L).coerceAtLeast(0L)
+            super.render(adjustedPosUs, elapsedRealtimeUs)
+        }
+    }
 
     override fun getMediaCodecConfiguration(
         codecInfo: Media3CodecInfo,

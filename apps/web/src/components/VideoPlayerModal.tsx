@@ -382,19 +382,28 @@ export const VideoPlayerModal: React.FC = () => {
             (window as unknown as { webkitAudioContext?: typeof AudioContext })
               .webkitAudioContext;
           if (!AudioCtx) return;
-          const ctx = new AudioCtx();
+          const ctx = new AudioCtx({ latencyHint: 'interactive' });
           const source = ctx.createMediaElementSource(vid);
-          const comp = ctx.createDynamicsCompressor();
-          comp.threshold.value = -24;
-          comp.knee.value = 18;
-          comp.ratio.value = 4;
-          comp.attack.value = 0.005;
-          comp.release.value = 0.15;
           const gain = ctx.createGain();
           gain.gain.value = Math.min(4.0, Math.pow(10, audioBoostDb / 20));
-          source.connect(comp);
-          comp.connect(gain);
-          gain.connect(ctx.destination);
+          // Zero-latency soft-knee WaveShaper limiter (avoids lookahead DynamicsCompressorNode lag)
+          const shaper = ctx.createWaveShaper();
+          const curve = new Float32Array(1025);
+          for (let i = 0; i <= 1024; i++) {
+            const x = (i * 2) / 1024 - 1;
+            const ax = Math.abs(x);
+            if (ax <= 0.72) {
+              curve[i] = x;
+            } else {
+              const c = 0.72 + 0.275 * Math.tanh((ax - 0.72) / 0.28);
+              curve[i] = x >= 0 ? c : -c;
+            }
+          }
+          shaper.curve = curve;
+          shaper.oversample = 'none';
+          source.connect(gain);
+          gain.connect(shaper);
+          shaper.connect(ctx.destination);
           audioCtxRef.current = ctx;
           gainNodeRef.current = gain;
           audioSourceConnectedRef.current = true;
@@ -436,7 +445,7 @@ export const VideoPlayerModal: React.FC = () => {
   const [scrubSec, setScrubSec] = useState<number | null>(null);
   const [skipPreview, setSkipPreview] = useState<{ sec: number; delta: number } | null>(null);
   const [segments, setSegments] = useState<MediaSegments | null>(null);
-  const [dismissedSegmentKey, setDismissedSegmentKey] = useState<string | null>(null);
+  const [hiddenFloatingSkipKeys, setHiddenFloatingSkipKeys] = useState<string[]>([]);
   const [sponsorToast, setSponsorToast] = useState<string | null>(null);
   const skippedSponsorKeysRef = useRef<Set<string>>(new Set());
   const [nextEpisodePreloaded, setNextEpisodePreloaded] = useState(false);
@@ -449,8 +458,10 @@ export const VideoPlayerModal: React.FC = () => {
   const [sleepMinutes, setSleepMinutes] = useState<number | null>(null);
   const [subtitleOffsetSec, setSubtitleOffsetSec] = useState<number>(0);
 
-  // Autoplay Up Next overlay
-  const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+  // Autoplay Up Next overlay (pops up at credits, auto-hides after 12s into the playback controls row)
+  const [upNextTriggered, setUpNextTriggered] = useState(false);
+  const [upNextFloatingVisible, setUpNextFloatingVisible] = useState(false);
+  const [upNextAutoHidden, setUpNextAutoHidden] = useState(false);
   const [upNextDismissed, setUpNextDismissed] = useState(false);
   const [loadingNextEp, setLoadingNextEp] = useState(false);
 
@@ -1185,8 +1196,10 @@ export const VideoPlayerModal: React.FC = () => {
   useEffect(() => {
     triedStreamIdsRef.current.clear();
     autoSkipCountRef.current = 0;
+    setUpNextTriggered(false);
+    setUpNextFloatingVisible(false);
+    setUpNextAutoHidden(false);
     setUpNextDismissed(false);
-    setUpNextCountdown(null);
     setHoverSec(null);
     setIsScrubbing(false);
     isScrubbingRef.current = false;
@@ -1194,7 +1207,7 @@ export const VideoPlayerModal: React.FC = () => {
     scrubSecRef.current = null;
     setSkipPreview(null);
     setSegments(null);
-    setDismissedSegmentKey(null);
+    setHiddenFloatingSkipKeys([]);
     preloadedNextRef.current = null;
     preloadingNextRef.current = null;
     setNextEpisodePreloaded(false);
@@ -2384,18 +2397,17 @@ export const VideoPlayerModal: React.FC = () => {
     const { validOutro, triggerSec: creditsTriggerSec, fallbackWindowSec } = timing;
 
     if (
-      upNextCountdown !== null &&
+      (upNextTriggered || upNextFloatingVisible) &&
       currentTime < creditsTriggerSec - 10 &&
       (!postCreditsSeg || currentTime < postCreditsSeg.endSec - 10)
     ) {
-      setUpNextCountdown(null);
+      setUpNextTriggered(false);
+      setUpNextFloatingVisible(false);
+      setUpNextAutoHidden(false);
       setUpNextDismissed(false);
       return;
     }
 
-    if (playback.autoPlayNextEpisode === false || upNextDismissed || upNextCountdown !== null) {
-      return;
-    }
     const waitingForPostCredits = postCreditsSeg != null && currentTime < postCreditsSeg.endSec - 1;
     const inCreditsOutro =
       !waitingForPostCredits &&
@@ -2411,25 +2423,30 @@ export const VideoPlayerModal: React.FC = () => {
       !validOutro &&
       currentTime > 30 &&
       duration - currentTime <= fallbackWindowSec;
-    if (inCreditsOutro || afterPostCredits) {
-      setUpNextCountdown(playback.autoPlayCountdownSec ?? 10);
-    } else if (nearEndFallback) {
-      const remSec = Math.max(5, Math.floor(duration - currentTime));
-      const baseCd = playback.autoPlayCountdownSec ?? 10;
-      setUpNextCountdown(Math.min(remSec, Math.max(baseCd, remSec - 15)));
+    if (inCreditsOutro || afterPostCredits || nearEndFallback) {
+      if (!upNextTriggered) setUpNextTriggered(true);
+      if (
+        playback.autoPlayNextEpisode !== false &&
+        !upNextDismissed &&
+        !upNextAutoHidden &&
+        !upNextFloatingVisible
+      ) {
+        setUpNextFloatingVisible(true);
+      }
     }
   }, [
     activePlayback,
     nextEpisode,
     playback.autoPlayNextEpisode,
-    playback.autoPlayCountdownSec,
     segments?.outro,
     segments?.postCredits,
     segments?.estimatedOutroDurationSec,
     duration,
     currentTime,
+    upNextTriggered,
     upNextDismissed,
-    upNextCountdown,
+    upNextAutoHidden,
+    upNextFloatingVisible,
   ]);
 
   const markedWatchedRef = useRef<string | null>(null);
@@ -2475,7 +2492,9 @@ export const VideoPlayerModal: React.FC = () => {
       }
       const targetEp = episodesList[episodeIdx];
       setLoadingNextEp(true);
-      setUpNextCountdown(null);
+      setUpNextTriggered(false);
+      setUpNextFloatingVisible(false);
+      setUpNextAutoHidden(false);
       setUpNextDismissed(false);
 
       if (preloadedNextRef.current?.episodeIdx === episodeIdx) {
@@ -2619,8 +2638,7 @@ export const VideoPlayerModal: React.FC = () => {
       !nextEpisode ||
       playback.autoPlayNextEpisode === false ||
       upNextDismissed ||
-      loadingNextEp ||
-      upNextCountdown !== null
+      loadingNextEp
     ) {
       return;
     }
@@ -2635,24 +2653,243 @@ export const VideoPlayerModal: React.FC = () => {
     playback.autoPlayNextEpisode,
     upNextDismissed,
     loadingNextEp,
-    upNextCountdown,
     duration,
     currentTime,
     handlePlayEpisode,
   ]);
 
-  // Up Next countdown tick
+  // Auto-hide floating Up Next card after 12s if not clicked — stays accessible in the playback controls row,
+  // while actual end-of-episode autoplay still triggers cleanly when the episode finishes.
   useEffect(() => {
-    if (upNextCountdown === null) return;
-    if (upNextCountdown <= 0 && nextEpisode) {
-      void handlePlayEpisode(nextEpisode.idx);
-      return;
-    }
+    if (!upNextFloatingVisible || !nextEpisode) return;
     const id = setTimeout(() => {
-      setUpNextCountdown((c) => (c !== null ? c - 1 : null));
-    }, 1000);
+      setUpNextFloatingVisible(false);
+      setUpNextAutoHidden(true);
+    }, 12_000);
     return () => clearTimeout(id);
-  }, [upNextCountdown, nextEpisode, handlePlayEpisode]);
+  }, [upNextFloatingVisible, nextEpisode]);
+
+  // Eligible IntroDB skip action (Recap / Intro / Credits / Post-Credits), shared between the
+  // auto-hiding floating pill and the playback controls row so it remains clickable later.
+  const eligibleSkipAction = useMemo(() => {
+    if (!activePlayback || activePlayback.isLive) return null;
+    const jumpTo = (sec: number) => {
+      posRef.current.currentTime = sec;
+      setCurrentTime(sec);
+      if (moviActive) {
+        void seekMoviPlayer(sec);
+      } else if (embeddedMpv && nativeMpvActive) {
+        void getDesktopBridgeInfo()?.mpv?.seek?.(sec);
+      } else {
+        void seekActivePlayer(videoRef.current, sec);
+      }
+    };
+
+    const isSeries = activePlayback.mediaType === 'series';
+    const isSafeIntro = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
+      if (!seg) return false;
+      const segDur = seg.endSec - seg.startSec;
+      if (segDur < 5 || segDur > 210 || seg.startSec > 900) return false;
+      if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
+      if (duration > 0 && (seg.startSec >= duration * 0.38 || seg.endSec >= duration * 0.5)) return false;
+      return true;
+    };
+    const maxSeriesOutro = duration > 0 && duration <= 32 * 60 ? 150 : 240;
+    const minSeriesFrac = duration > 0 && duration <= 32 * 60 ? 0.82 : 0.8;
+    const isSafeOutro = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
+      if (!seg) return false;
+      const segDur = seg.endSec - seg.startSec;
+      const maxOutro = isSeries ? maxSeriesOutro : 900;
+      const minFrac = isSeries ? minSeriesFrac : 0.65;
+      if (segDur < 5 || segDur > maxOutro) return false;
+      if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
+      if (duration > 0 && seg.startSec < duration * minFrac) return false;
+      return true;
+    };
+    const isSafeRecap = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
+      if (!seg) return false;
+      const segDur = seg.endSec - seg.startSec;
+      if (segDur < 5 || segDur > 240 || seg.startSec > 600) return false;
+      if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
+      if (duration > 0 && seg.endSec >= duration * 0.4) return false;
+      return true;
+    };
+
+    const hasSafeOutro = isSafeOutro(segments?.outro);
+    const seriesTiming = isSeries
+      ? computeSeriesCreditsTiming({
+          durationSec: duration,
+          outro: segments?.outro,
+          hasPostCredits: Boolean(segments?.postCredits),
+          estimatedOutroDurationSec: segments?.estimatedOutroDurationSec,
+        })
+      : null;
+    const effectiveSeriesOutroStart = seriesTiming?.triggerSec ?? segments?.outro?.startSec ?? duration;
+    const effectiveSeriesOutroEnd = seriesTiming?.outroEndSec ?? segments?.outro?.endSec ?? duration;
+    const fallbackCreditsWindowSec =
+      seriesTiming?.fallbackWindowSec ?? (duration <= 32 * 60 ? 30 : duration <= 55 * 60 ? 42 : 55);
+
+    if (
+      isSafeRecap(segments?.recap) &&
+      currentTime >= segments!.recap!.startSec &&
+      currentTime < segments!.recap!.endSec - 1
+    ) {
+      const endSec = Math.min(segments!.recap!.endSec, duration > 0 ? duration - 1 : segments!.recap!.endSec);
+      return {
+        key: 'recap',
+        label: `Skip Recap → ${formatTime(endSec)}`,
+        shortLabel: 'Skip Recap',
+        onAction: () => {
+          setHiddenFloatingSkipKeys((prev) => (prev.includes('recap') ? prev : [...prev, 'recap']));
+          jumpTo(endSec);
+        },
+      };
+    }
+    if (
+      isSafeIntro(segments?.intro) &&
+      currentTime >= segments!.intro!.startSec &&
+      currentTime < segments!.intro!.endSec - 1
+    ) {
+      const endSec = Math.min(segments!.intro!.endSec, duration > 0 ? duration - 1 : segments!.intro!.endSec);
+      return {
+        key: 'intro',
+        label: `Skip Intro → ${formatTime(endSec)}`,
+        shortLabel: 'Skip Intro',
+        onAction: () => {
+          setHiddenFloatingSkipKeys((prev) => (prev.includes('intro') ? prev : [...prev, 'intro']));
+          jumpTo(endSec);
+        },
+      };
+    }
+    if (
+      segments?.postCredits &&
+      currentTime < segments.postCredits.startSec - 2 &&
+      ((hasSafeOutro && currentTime >= segments.outro!.startSec) ||
+        (!hasSafeOutro &&
+          duration > 0 &&
+          currentTime >= Math.max(segments.postCredits.startSec - 480, duration * 0.8)))
+    ) {
+      const pcStart = segments.postCredits.startSec;
+      return {
+        key: 'post-credits',
+        label: `Skip to Post-Credits → ${formatTime(pcStart)}`,
+        shortLabel: 'Skip to Post-Credits',
+        onAction: () => {
+          setHiddenFloatingSkipKeys((prev) =>
+            prev.includes('post-credits') ? prev : [...prev, 'post-credits'],
+          );
+          jumpTo(pcStart);
+        },
+      };
+    }
+    if (
+      !isSeries &&
+      hasSafeOutro &&
+      currentTime >= segments!.outro!.startSec &&
+      currentTime < segments!.outro!.endSec - 2 &&
+      duration > 0 &&
+      segments!.outro!.endSec < duration - 25
+    ) {
+      const outroEnd = segments!.outro!.endSec;
+      const segKey =
+        segments?.postCredits && currentTime >= segments.postCredits.endSec
+          ? 'post-credits-2'
+          : 'post-credits-outro';
+      return {
+        key: segKey,
+        label: `Skip to Post-Credits → ${formatTime(outroEnd)}`,
+        shortLabel: 'Skip to Post-Credits',
+        onAction: () => {
+          setHiddenFloatingSkipKeys((prev) => (prev.includes(segKey) ? prev : [...prev, segKey]));
+          jumpTo(outroEnd);
+        },
+      };
+    }
+    if (
+      isSeries &&
+      hasSafeOutro &&
+      currentTime >= effectiveSeriesOutroStart &&
+      currentTime < effectiveSeriesOutroEnd - 1
+    ) {
+      if (duration > 0 && effectiveSeriesOutroEnd < duration - 15) {
+        const outroEnd = Math.min(effectiveSeriesOutroEnd, duration - 1);
+        return {
+          key: 'outro',
+          label: `Skip Credits → ${formatTime(outroEnd)}`,
+          shortLabel: 'Skip Credits',
+          onAction: () => {
+            setHiddenFloatingSkipKeys((prev) => (prev.includes('outro') ? prev : [...prev, 'outro']));
+            jumpTo(outroEnd);
+          },
+        };
+      }
+      if (nextEpisode) {
+        return {
+          key: 'outro-next',
+          label: 'Skip Credits · Next Episode',
+          shortLabel: 'Skip Credits · Next Ep',
+          onAction: () => {
+            setHiddenFloatingSkipKeys((prev) =>
+              prev.includes('outro-next') ? prev : [...prev, 'outro-next'],
+            );
+            void handlePlayEpisode(nextEpisode.idx);
+          },
+        };
+      }
+    }
+    if (
+      isSeries &&
+      !hasSafeOutro &&
+      nextEpisode &&
+      playback.autoPlayNextEpisode === false &&
+      duration > 120 &&
+      currentTime > 30 &&
+      duration - currentTime <= fallbackCreditsWindowSec
+    ) {
+      return {
+        key: 'outro-next',
+        label: 'Skip Credits · Next Episode',
+        shortLabel: 'Skip Credits · Next Ep',
+        onAction: () => {
+          setHiddenFloatingSkipKeys((prev) =>
+            prev.includes('outro-next') ? prev : [...prev, 'outro-next'],
+          );
+          void handlePlayEpisode(nextEpisode.idx);
+        },
+      };
+    }
+    return null;
+  }, [
+    activePlayback,
+    segments,
+    currentTime,
+    duration,
+    nextEpisode,
+    playback.autoPlayNextEpisode,
+    moviActive,
+    embeddedMpv,
+    nativeMpvActive,
+    handlePlayEpisode,
+  ]);
+
+  const suppressOutroNextBecauseUpNext =
+    upNextTriggered && eligibleSkipAction?.key === 'outro-next';
+  const floatingSkipVisible =
+    Boolean(eligibleSkipAction) &&
+    !suppressOutroNextBecauseUpNext &&
+    !showXRay &&
+    !upNextFloatingVisible &&
+    !hiddenFloatingSkipKeys.includes(eligibleSkipAction!.key);
+
+  // Auto-hide floating skip pill after 12s if not clicked — remains available in the playback controls row.
+  useEffect(() => {
+    if (!floatingSkipVisible || !eligibleSkipAction) return;
+    const key = eligibleSkipAction.key;
+    const id = setTimeout(() => {
+      setHiddenFloatingSkipKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    }, 12_000);
+    return () => clearTimeout(id);
+  }, [floatingSkipVisible, eligibleSkipAction?.key]);
 
   const togglePlayPause = useCallback(() => {
     if (!activePlayback) return;
@@ -3171,9 +3408,9 @@ export const VideoPlayerModal: React.FC = () => {
             setShowVersions(false);
             setShowSubtitlesDrawer(false);
             setShowEpisodesDrawer(false);
-          } else if (upNextCountdown !== null) {
-            setUpNextCountdown(null);
-            setUpNextDismissed(true);
+          } else if (upNextFloatingVisible) {
+            setUpNextFloatingVisible(false);
+            setUpNextAutoHidden(true);
           } else if (controlsVisible && !isPaused && !playbackError) {
             setControlsVisible(false);
           } else {
@@ -3202,7 +3439,7 @@ export const VideoPlayerModal: React.FC = () => {
     showSubtitlesDrawer,
     showEpisodesDrawer,
     showXRay,
-    upNextCountdown,
+    upNextFloatingVisible,
     controlsVisible,
     isPaused,
     playbackError,
@@ -3220,7 +3457,7 @@ export const VideoPlayerModal: React.FC = () => {
     showEpisodesDrawer ||
     showXRay ||
     skipPreview !== null ||
-    upNextCountdown !== null ||
+    upNextFloatingVisible ||
     (nativeMpvActive && !embeddedMpv);
 
   useEffect(() => {
@@ -3680,7 +3917,7 @@ export const VideoPlayerModal: React.FC = () => {
     showEpisodesDrawer ||
     isScrubbing ||
     hoverSec !== null ||
-    upNextCountdown !== null ||
+    upNextFloatingVisible ||
     skipPreview !== null;
 
   return (
@@ -4495,179 +4732,39 @@ export const VideoPlayerModal: React.FC = () => {
         </div>
       )}
 
-      {/* Accurate IntroDB Floating Skip Pill (Recap / Intro / Credits / Post-Credits) */}
-      {(() => {
-        if (activePlayback.isLive || showXRay || upNextCountdown !== null) return null;
-        const jumpTo = (sec: number) => {
-          posRef.current.currentTime = sec;
-          setCurrentTime(sec);
-          if (moviActive) {
-            void seekMoviPlayer(sec);
-          } else if (embeddedMpv && nativeMpvActive) {
-            void getDesktopBridgeInfo()?.mpv?.seek?.(sec);
-          } else {
-            void seekActivePlayer(videoRef.current, sec);
-          }
-        };
+      {/* Accurate IntroDB Floating Skip Pill (auto-hides after 12s & stays in playback controls row) */}
+      {floatingSkipVisible && eligibleSkipAction && (
+        <div className="tv-glass absolute bottom-28 right-6 z-30 flex items-center gap-1.5 rounded-full border border-white/25 bg-zinc-950/90 p-1.5 shadow-glass backdrop-blur-md">
+          <button
+            data-focusable="true"
+            onClick={eligibleSkipAction.onAction}
+            className="inline-flex items-center gap-1.5 rounded-full accent-bg px-4 py-2 text-xs font-bold shadow-pill transition hover:scale-[1.02]"
+          >
+            <FastForward className="h-3.5 w-3.5" />
+            <span>{eligibleSkipAction.label}</span>
+          </button>
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() =>
+              setHiddenFloatingSkipKeys((prev) =>
+                prev.includes(eligibleSkipAction.key) ? prev : [...prev, eligibleSkipAction.key],
+              )
+            }
+            aria-label="Hide skip prompt"
+            className="rounded-full p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
-        const isSeries = activePlayback.mediaType === 'series';
-        const isSafeIntro = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
-          if (!seg) return false;
-          const segDur = seg.endSec - seg.startSec;
-          if (segDur < 5 || segDur > 210 || seg.startSec > 900) return false;
-          if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
-          if (duration > 0 && (seg.startSec >= duration * 0.38 || seg.endSec >= duration * 0.5)) return false;
-          return true;
-        };
-        const maxSeriesOutro = duration > 0 && duration <= 32 * 60 ? 150 : 240;
-        const minSeriesFrac = duration > 0 && duration <= 32 * 60 ? 0.82 : 0.8;
-        const isSafeOutro = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
-          if (!seg) return false;
-          const segDur = seg.endSec - seg.startSec;
-          const maxOutro = isSeries ? maxSeriesOutro : 900;
-          const minFrac = isSeries ? minSeriesFrac : 0.65;
-          if (segDur < 5 || segDur > maxOutro) return false;
-          if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
-          if (duration > 0 && seg.startSec < duration * minFrac) return false;
-          return true;
-        };
-        const isSafeRecap = (seg?: { startSec: number; endSec: number; confidence?: number } | null) => {
-          if (!seg) return false;
-          const segDur = seg.endSec - seg.startSec;
-          if (segDur < 5 || segDur > 240 || seg.startSec > 600) return false;
-          if (seg.confidence !== undefined && seg.confidence < 0.6) return false;
-          if (duration > 0 && seg.endSec >= duration * 0.4) return false;
-          return true;
-        };
-
-        const hasSafeOutro = isSafeOutro(segments?.outro);
-        const seriesTiming = isSeries
-          ? computeSeriesCreditsTiming({
-              durationSec: duration,
-              outro: segments?.outro,
-              hasPostCredits: Boolean(segments?.postCredits),
-              estimatedOutroDurationSec: segments?.estimatedOutroDurationSec,
-            })
-          : null;
-        const effectiveSeriesOutroStart = seriesTiming?.triggerSec ?? segments?.outro?.startSec ?? duration;
-        const effectiveSeriesOutroEnd = seriesTiming?.outroEndSec ?? segments?.outro?.endSec ?? duration;
-        const fallbackCreditsWindowSec = seriesTiming?.fallbackWindowSec ?? (duration <= 32 * 60 ? 30 : duration <= 55 * 60 ? 42 : 55);
-        let action: { key: string; label: string; onAction: () => void } | null = null;
-        if (
-          isSafeRecap(segments?.recap) &&
-          currentTime >= segments!.recap!.startSec &&
-          currentTime < segments!.recap!.endSec - 1
-        ) {
-          const endSec = Math.min(segments!.recap!.endSec, duration > 0 ? duration - 1 : segments!.recap!.endSec);
-          action = { key: 'recap', label: `Skip Recap → ${formatTime(endSec)}`, onAction: () => jumpTo(endSec) };
-        } else if (
-          isSafeIntro(segments?.intro) &&
-          currentTime >= segments!.intro!.startSec &&
-          currentTime < segments!.intro!.endSec - 1
-        ) {
-          const endSec = Math.min(segments!.intro!.endSec, duration > 0 ? duration - 1 : segments!.intro!.endSec);
-          action = { key: 'intro', label: `Skip Intro → ${formatTime(endSec)}`, onAction: () => jumpTo(endSec) };
-        } else if (
-          segments?.postCredits &&
-          currentTime < segments.postCredits.startSec - 2 &&
-          ((hasSafeOutro && currentTime >= segments.outro!.startSec) ||
-            (!hasSafeOutro &&
-              duration > 0 &&
-              currentTime >= Math.max(segments.postCredits.startSec - 480, duration * 0.8)))
-        ) {
-          const pcStart = segments.postCredits.startSec;
-          action = {
-            key: 'post-credits',
-            label: `Skip to Post-Credits → ${formatTime(pcStart)}`,
-            onAction: () => jumpTo(pcStart),
-          };
-        } else if (
-          !isSeries &&
-          hasSafeOutro &&
-          currentTime >= segments!.outro!.startSec &&
-          currentTime < segments!.outro!.endSec - 2 &&
-          duration > 0 &&
-          segments!.outro!.endSec < duration - 25
-        ) {
-          // Movies: ONLY offer Skip Credits when outro.endSec lands before a post-credits scene (well before EOF).
-          // Never skip to the end of credits or past unindexed post-credits scenes.
-          const outroEnd = segments!.outro!.endSec;
-          const segKey =
-            segments?.postCredits && currentTime >= segments.postCredits.endSec
-              ? 'post-credits-2'
-              : 'post-credits-outro';
-          action = {
-            key: segKey,
-            label: `Skip to Post-Credits → ${formatTime(outroEnd)}`,
-            onAction: () => jumpTo(outroEnd),
-          };
-        } else if (
-          isSeries &&
-          hasSafeOutro &&
-          currentTime >= effectiveSeriesOutroStart &&
-          currentTime < effectiveSeriesOutroEnd - 1
-        ) {
-          if (duration > 0 && effectiveSeriesOutroEnd < duration - 15) {
-            const outroEnd = Math.min(effectiveSeriesOutroEnd, duration - 1);
-            action = {
-              key: 'outro',
-              label: `Skip Credits → ${formatTime(outroEnd)}`,
-              onAction: () => jumpTo(outroEnd),
-            };
-          } else if (nextEpisode) {
-            action = {
-              key: 'outro-next',
-              label: 'Skip Credits · Next Episode',
-              onAction: () => void handlePlayEpisode(nextEpisode.idx),
-            };
-          }
-        } else if (
-          isSeries &&
-          !hasSafeOutro &&
-          nextEpisode &&
-          playback.autoPlayNextEpisode === false &&
-          duration > 120 &&
-          currentTime > 30 &&
-          duration - currentTime <= fallbackCreditsWindowSec
-        ) {
-          action = {
-            key: 'outro-next',
-            label: 'Skip Credits · Next Episode',
-            onAction: () => void handlePlayEpisode(nextEpisode.idx),
-          };
-        }
-
-        if (!action || dismissedSegmentKey === action.key) return null;
-        const currentAction = action;
-        return (
-          <div className="tv-glass absolute bottom-28 right-6 z-30 flex items-center gap-1.5 rounded-full border border-white/25 bg-zinc-950/90 p-1.5 shadow-glass backdrop-blur-md">
-            <button
-              data-focusable="true"
-              onClick={currentAction.onAction}
-              className="inline-flex items-center gap-1.5 rounded-full accent-bg px-4 py-2 text-xs font-bold shadow-pill transition hover:scale-[1.02]"
-            >
-              <FastForward className="h-3.5 w-3.5" />
-              <span>{currentAction.label}</span>
-            </button>
-            <button
-              type="button"
-              data-focusable="true"
-              onClick={() => setDismissedSegmentKey(currentAction.key)}
-              aria-label="Dismiss skip prompt"
-              className="rounded-full p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        );
-      })()}
-
-      {/* Autoplay Next Episode Card */}
-      {upNextCountdown !== null && nextEpisode && (
+      {/* Up Next Floating Card (pops up at credits, auto-hides after 12s into the playback controls row) */}
+      {upNextFloatingVisible && nextEpisode && (
         <div className="tv-glass absolute bottom-28 right-6 z-30 w-80 rounded-2xl p-4 shadow-glass">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-widest accent-text">
-              Up Next in {upNextCountdown}s
+              Up Next
             </span>
             {nextEpisodePreloaded && (
               <span className="rounded-full border border-emerald-400/30 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
@@ -4704,12 +4801,12 @@ export const VideoPlayerModal: React.FC = () => {
             <button
               data-focusable="true"
               onClick={() => {
-                setUpNextCountdown(null);
-                setUpNextDismissed(true);
+                setUpNextFloatingVisible(false);
+                setUpNextAutoHidden(true);
               }}
               className="rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/20"
             >
-              {segments?.outro && currentTime >= segments.outro.startSec ? 'Watch Credits' : 'Cancel'}
+              Hide
             </button>
           </div>
         </div>
@@ -6000,15 +6097,30 @@ export const VideoPlayerModal: React.FC = () => {
                 </button>
               )}
 
+            {eligibleSkipAction && !suppressOutroNextBecauseUpNext && (
+              <button
+                data-focusable="true"
+                onClick={eligibleSkipAction.onAction}
+                className="flex items-center gap-1.5 rounded-full accent-bg px-3 py-1.5 text-[11px] font-bold shadow-pill transition hover:scale-[1.02]"
+              >
+                <FastForward className="h-3.5 w-3.5" />
+                <span>{eligibleSkipAction.shortLabel}</span>
+              </button>
+            )}
+
             {nextEpisode && (
               <button
                 data-focusable="true"
                 disabled={loadingNextEp}
                 onClick={() => void handlePlayEpisode(nextEpisode.idx)}
-                className="flex items-center gap-1.5 rounded-full accent-bg px-2.5 py-1.5 text-[11px] font-bold"
+                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-bold transition ${
+                  upNextTriggered
+                    ? 'accent-bg ring-2 ring-white/30 shadow-pill'
+                    : 'accent-bg'
+                }`}
               >
                 <SkipForward className="h-3.5 w-3.5" />
-                <span>Next Ep</span>
+                <span>{upNextTriggered ? 'Play Next Ep' : 'Next Ep'}</span>
               </button>
             )}
 
