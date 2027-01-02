@@ -822,7 +822,7 @@ export interface SubtitleStyleSettings {
   autoEnable?: boolean;
   /** Preferred subtitle source automatically prioritized for anime titles instead of embedded MKV subs. */
   animeSubtitleSource?: AnimeSubtitleSource;
-  fontSize: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  fontSize: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'xxl';
   textColor: string;
   backgroundOpacity: 'none' | 'semi' | 'pill' | 'solid';
   backgroundOpacityPct?: number;

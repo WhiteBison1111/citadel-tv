@@ -243,7 +243,17 @@ private fun buildCaptionStyle(appearance: AppearancePrefs): CaptionStyleCompat {
         "rounded" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
         else -> Typeface.SANS_SERIF
     }
-    return CaptionStyleCompat(fg, bg, AndroidColor.TRANSPARENT, edgeType, AndroidColor.BLACK, typeface)
+    // Paint background via `windowColor` (single pass with clean horizontal padding) instead of
+    // `backgroundColor`, which Media3's SubtitlePainter double-paints on both edgeLayout and
+    // textLayout when drop-shadow or outline edge styles are active (making low opacities look opaque).
+    return CaptionStyleCompat(
+        fg,
+        AndroidColor.TRANSPARENT,
+        bg,
+        edgeType,
+        AndroidColor.BLACK,
+        typeface,
+    )
 }
 
 private fun subtitleSp(sizeKey: String): Float = when (sizeKey) {
@@ -251,6 +261,7 @@ private fun subtitleSp(sizeKey: String): Float = when (sizeKey) {
     "sm" -> 17f
     "lg" -> 24f
     "xl" -> 28f
+    "xxl" -> 34f
     else -> 20f
 }
 
@@ -424,6 +435,7 @@ fun CitadelPlayerScreen(
     var aspectModeIdx by remember { mutableIntStateOf(0) }
     var speedIdx by remember { mutableIntStateOf(1) }
     var showTracksDrawer by remember { mutableStateOf(false) }
+    var tracksDrawerTab by remember { mutableStateOf("subtitles") }
     var showSourcesDrawer by remember { mutableStateOf(false) }
     var showXRayDrawer by remember { mutableStateOf(false) }
     var showAllAudio by remember { mutableStateOf(false) }
@@ -2063,6 +2075,8 @@ fun CitadelPlayerScreen(
                     resizeMode = resizeModes[aspectModeIdx]
                     keepScreenOn = true
                     subtitleView?.apply {
+                        setApplyEmbeddedStyles(false)
+                        setApplyEmbeddedFontSizes(false)
                         setStyle(buildCaptionStyle(appearance))
                         setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
                         setBottomPaddingFraction(0.06f)
@@ -2073,10 +2087,13 @@ fun CitadelPlayerScreen(
             update = { view ->
                 view.resizeMode = resizeModes[aspectModeIdx]
                 view.subtitleView?.apply {
+                    setApplyEmbeddedStyles(false)
+                    setApplyEmbeddedFontSizes(false)
                     setStyle(buildCaptionStyle(appearance))
                     setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
                     setBottomPaddingFraction(0.06f)
                     visibility = if (activeExternalSub != null) View.GONE else View.VISIBLE
+                    invalidate()
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -2088,6 +2105,8 @@ fun CitadelPlayerScreen(
                 SubtitleView(ctx).apply {
                     isFocusable = false
                     isFocusableInTouchMode = false
+                    setApplyEmbeddedStyles(false)
+                    setApplyEmbeddedFontSizes(false)
                     setStyle(buildCaptionStyle(appearance))
                     setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
                     setBottomPaddingFraction(0.06f)
@@ -2095,11 +2114,14 @@ fun CitadelPlayerScreen(
                 }.also { sidecarSubtitleViewRef = it }
             },
             update = { view ->
+                view.setApplyEmbeddedStyles(false)
+                view.setApplyEmbeddedFontSizes(false)
                 view.setStyle(buildCaptionStyle(appearance))
                 view.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSp(appearance.subtitleSize))
                 view.setBottomPaddingFraction(0.06f)
                 view.visibility = if (activeExternalSub != null) View.VISIBLE else View.GONE
                 if (activeExternalSub == null) view.setCues(emptyList())
+                view.invalidate()
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -2848,13 +2870,13 @@ fun CitadelPlayerScreen(
             }
         }
 
-        // Audio / Subtitle Picker Drawer (Respects preferred languages + original language)
+        // Audio / Subtitle Picker Drawer (Single playback button -> 2 clean tabs: Audio & Subtitles)
         if (showTracksDrawer) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .width(360.dp)
+                    .width(390.dp)
                     .background(Color(0xF5101016))
                     .border(1.dp, CitadelColors.Border)
                     .focusGroup()
@@ -2867,170 +2889,56 @@ fun CitadelPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Audio & Subtitles", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        TvPillButton("Done", accentColor, modifier = Modifier.focusRequester(tracksDrawerFocusRequester)) {
+                        TvPillButton("Done", accentColor, compact = true) {
                             showTracksDrawer = false
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().focusGroup(),
+                    ) {
+                        val subTotalCount = (filteredSubs.count { !it.isOff } + filteredExternalSubs.size)
+                        TvPillButton(
+                            label = "Audio (${filteredAudio.size})",
+                            accentColor = accentColor,
+                            selected = tracksDrawerTab == "audio",
+                            compact = true,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            tracksDrawerTab = "audio"
+                        }
+                        TvPillButton(
+                            label = "Subtitles ($subTotalCount)",
+                            accentColor = accentColor,
+                            selected = tracksDrawerTab == "subtitles",
+                            compact = true,
+                            modifier = Modifier.weight(1f).focusRequester(tracksDrawerFocusRequester),
+                        ) {
+                            tracksDrawerTab = "subtitles"
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("AUDIO TRACKS", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                if (hiddenAudioCount > 0 || showAllAudio) {
-                                    TvPillButton(
-                                        label = if (showAllAudio) "Preferred Only" else "Show All (+$hiddenAudioCount)",
-                                        accentColor = accentColor,
-                                    ) { showAllAudio = !showAllAudio }
-                                }
-                            }
-                        }
-                        items(filteredAudio, key = { it.id }) { ch ->
-                            TvPillButton(ch.label, accentColor, selected = ch.selected, modifier = Modifier.fillMaxWidth()) {
-                                val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
-                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                                    .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
-                                    .build()
-                                showTracksDrawer = false
-                            }
-                        }
-                        item {
-                            Spacer(Modifier.height(8.dp))
-                            val syncLabel = when {
-                                audioSyncOffsetMs == 0L -> "In Sync (0 ms)"
-                                audioSyncOffsetMs > 0L -> "+${audioSyncOffsetMs} ms (Audio Delayed)"
-                                else -> "${audioSyncOffsetMs} ms (Audio Earlier)"
-                            }
-                            Text("AUDIO SYNC", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                syncLabel,
-                                color = if (audioSyncOffsetMs == 0L) Color(0xFF6EE7B7) else Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                "Audio early? Tap + · Audio late? Tap -",
-                                color = CitadelColors.TextMuted,
-                                fontSize = 10.sp,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            LazyRow(
-                                contentPadding = PaddingValues(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                item {
-                                    TvPillButton("-100ms", accentColor, compact = true) {
-                                        audioSyncOffsetMs = (audioSyncOffsetMs - 100L).coerceIn(-1500L, 1500L)
-                                        audioSyncOffsetRef.set(audioSyncOffsetMs)
-                                    }
-                                }
-                                item {
-                                    TvPillButton("-25ms", accentColor, compact = true) {
-                                        audioSyncOffsetMs = (audioSyncOffsetMs - 25L).coerceIn(-1500L, 1500L)
-                                        audioSyncOffsetRef.set(audioSyncOffsetMs)
-                                    }
-                                }
-                                item {
-                                    TvPillButton("Reset", accentColor, selected = audioSyncOffsetMs == 0L, compact = true) {
-                                        audioSyncOffsetMs = 0L
-                                        audioSyncOffsetRef.set(0L)
-                                    }
-                                }
-                                item {
-                                    TvPillButton("+25ms", accentColor, compact = true) {
-                                        audioSyncOffsetMs = (audioSyncOffsetMs + 25L).coerceIn(-1500L, 1500L)
-                                        audioSyncOffsetRef.set(audioSyncOffsetMs)
-                                    }
-                                }
-                                item {
-                                    TvPillButton("+100ms", accentColor, compact = true) {
-                                        audioSyncOffsetMs = (audioSyncOffsetMs + 100L).coerceIn(-1500L, 1500L)
-                                        audioSyncOffsetRef.set(audioSyncOffsetMs)
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            Spacer(Modifier.height(10.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("SUBTITLES", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                if (hiddenSubCount > 0 || showAllSubs) {
-                                    TvPillButton(
-                                        label = if (showAllSubs) "Preferred Only" else "Show All (+$hiddenSubCount)",
-                                        accentColor = accentColor,
-                                    ) { showAllSubs = !showAllSubs }
-                                }
-                            }
-                        }
-                        items(filteredSubs, key = { it.id }) { ch ->
-                            val isSelected = activeExternalSub == null && ch.selected
-                            TvPillButton(ch.label, accentColor, selected = isSelected, modifier = Modifier.fillMaxWidth()) {
-                                sidecarLoadJob?.cancel()
-                                audioSyncEngine.reset(clearEnabled = true)
-                                activeExternalSub = null
-                                sidecarCues = emptyList()
-                                sidecarOffsetMs = 0L
-                                sidecarAutoSynced = false
-                                sidecarSyncMethod = null
-                                userManuallyPickedSub = true
-                                val builder = player.trackSelectionParameters.buildUpon()
-                                if (ch.isOff) {
-                                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                } else {
-                                    val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
-                                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                        .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
-                                }
-                                player.trackSelectionParameters = builder.build()
-                                showTracksDrawer = false
-                            }
-                        }
-                        if (filteredExternalSubs.isNotEmpty() || sidecarLoading || request.externalSubsLoading) {
+                        if (tracksDrawerTab == "audio") {
                             item {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    if (sidecarLoading || request.externalSubsLoading) {
-                                        "EXTERNAL SUBTITLES · Loading..."
-                                    } else {
-                                        "EXTERNAL SUBTITLES (${filteredExternalSubs.size})"
-                                    },
-                                    color = CitadelColors.TextMuted,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            itemsIndexed(filteredExternalSubs.take(40), key = { idx, ext -> "ext-sidecar-$idx-${ext.id}" }) { _, ext ->
-                                val isSelected = activeExternalSub?.id == ext.id
-                                TvPillButton(
-                                    label = ext.label.ifBlank { ext.lang.uppercase() },
-                                    accentColor = accentColor,
-                                    selected = isSelected,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    selectExternalSubtitle(ext, manual = true)
-                                    showTracksDrawer = false
+                                val syncLabel = when {
+                                    audioSyncOffsetMs == 0L -> "In Sync (0 ms)"
+                                    audioSyncOffsetMs > 0L -> "+${audioSyncOffsetMs} ms (Audio Delayed)"
+                                    else -> "${audioSyncOffsetMs} ms (Audio Earlier)"
                                 }
-                            }
-                        }
-                        if (activeExternalSub != null) {
-                            item {
-                                val syncSummary = buildString {
-                                    append(formatSubtitleOffset(sidecarOffsetMs))
-                                    val statusLabel = sidecarSyncMethod
-                                    if (!statusLabel.isNullOrBlank()) {
-                                        append(" · ")
-                                        append(statusLabel)
-                                    }
-                                    if (sidecarSpeedScale != 1.0) append(" · FPS Corrected")
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Text("SUBTITLE SYNC", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("AUDIO SYNC", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "Offset: $syncSummary",
-                                    color = if (sidecarAutoSynced) Color(0xFF6EE7B7) else Color.White,
+                                    syncLabel,
+                                    color = if (audioSyncOffsetMs == 0L) Color(0xFF6EE7B7) else Color.White,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "Audio early? Tap + · Audio late? Tap -",
+                                    color = CitadelColors.TextMuted,
+                                    fontSize = 10.sp,
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 LazyRow(
@@ -3038,100 +2946,340 @@ fun CitadelPlayerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     item {
+                                        TvPillButton("-100ms", accentColor, compact = true) {
+                                            audioSyncOffsetMs = (audioSyncOffsetMs - 100L).coerceIn(-1500L, 1500L)
+                                            audioSyncOffsetRef.set(audioSyncOffsetMs)
+                                        }
+                                    }
+                                    item {
+                                        TvPillButton("-25ms", accentColor, compact = true) {
+                                            audioSyncOffsetMs = (audioSyncOffsetMs - 25L).coerceIn(-1500L, 1500L)
+                                            audioSyncOffsetRef.set(audioSyncOffsetMs)
+                                        }
+                                    }
+                                    item {
+                                        TvPillButton("Reset", accentColor, selected = audioSyncOffsetMs == 0L, compact = true) {
+                                            audioSyncOffsetMs = 0L
+                                            audioSyncOffsetRef.set(0L)
+                                        }
+                                    }
+                                    item {
+                                        TvPillButton("+25ms", accentColor, compact = true) {
+                                            audioSyncOffsetMs = (audioSyncOffsetMs + 25L).coerceIn(-1500L, 1500L)
+                                            audioSyncOffsetRef.set(audioSyncOffsetMs)
+                                        }
+                                    }
+                                    item {
+                                        TvPillButton("+100ms", accentColor, compact = true) {
+                                            audioSyncOffsetMs = (audioSyncOffsetMs + 100L).coerceIn(-1500L, 1500L)
+                                            audioSyncOffsetRef.set(audioSyncOffsetMs)
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Spacer(Modifier.height(6.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("AUDIO TRACKS", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    if (hiddenAudioCount > 0 || showAllAudio) {
                                         TvPillButton(
-                                            label = if (sidecarAutoSynced) "Re-Sync" else "Auto-Sync",
-                                            accentColor = Color(0xFF10B981),
-                                            selected = !sidecarAutoSynced && sidecarSyncMethod != null,
+                                            label = if (showAllAudio) "Preferred Only" else "Show All (+$hiddenAudioCount)",
+                                            accentColor = accentColor,
+                                            compact = true,
+                                        ) { showAllAudio = !showAllAudio }
+                                    }
+                                }
+                            }
+                            items(filteredAudio, key = { it.id }) { ch ->
+                                TvPillButton(ch.label, accentColor, selected = ch.selected, modifier = Modifier.fillMaxWidth()) {
+                                    val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
+                                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                        .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
+                                        .build()
+                                    showTracksDrawer = false
+                                }
+                            }
+                        } else {
+                            // SUBTITLES TAB: Sync + Accessible Style/Size/Text/Opacity right at the top, then tracks!
+                            if (activeExternalSub != null) {
+                                item {
+                                    val syncSummary = buildString {
+                                        append(formatSubtitleOffset(sidecarOffsetMs))
+                                        val statusLabel = sidecarSyncMethod
+                                        if (!statusLabel.isNullOrBlank()) {
+                                            append(" · ")
+                                            append(statusLabel)
+                                        }
+                                        if (sidecarSpeedScale != 1.0) append(" · FPS Corrected")
+                                    }
+                                    Text("SUBTITLE SYNC", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        "Offset: $syncSummary",
+                                        color = if (sidecarAutoSynced) Color(0xFF6EE7B7) else Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    LazyRow(
+                                        contentPadding = PaddingValues(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        item {
+                                            TvPillButton(
+                                                label = if (sidecarAutoSynced) "Re-Sync" else "Auto-Sync",
+                                                accentColor = Color(0xFF10B981),
+                                                selected = !sidecarAutoSynced && sidecarSyncMethod != null,
+                                                compact = true,
+                                            ) {
+                                                sidecarAutoSynced = false
+                                                sidecarSyncMethod = "Listening to dialogue..."
+                                                sidecarAutoSync.reset()
+                                                audioSyncEngine.reset()
+                                                sidecarSyncTrigger++
+                                                skipToast = "Listening for dialogue to auto-sync..."
+                                            }
+                                        }
+                                        item { TvPillButton("-5s", accentColor, compact = true) { sidecarOffsetMs -= 5_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                        item { TvPillButton("-1s", accentColor, compact = true) { sidecarOffsetMs -= 1_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                        item { TvPillButton("-0.25s", accentColor, compact = true) { sidecarOffsetMs -= 250L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                        item { TvPillButton("Reset", accentColor, selected = sidecarOffsetMs == 0L, compact = true) { sidecarOffsetMs = 0L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                        item { TvPillButton("+0.25s", accentColor, compact = true) { sidecarOffsetMs += 250L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                        item { TvPillButton("+1s", accentColor, compact = true) { sidecarOffsetMs += 1_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                        item { TvPillButton("+5s", accentColor, compact = true) { sidecarOffsetMs += 5_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                            }
+                            item {
+                                val drawerBgPct = if (appearance.subtitleBgStyle == "none") 0 else appearance.subtitleBgOpacityPct.coerceIn(0, 100)
+                                var opacityBarFocused by remember { mutableStateOf(false) }
+                                fun setDrawerBgOpacity(nextPct: Int) {
+                                    val clamped = nextPct.coerceIn(0, 100)
+                                    onUpdateAppearance {
+                                        it.copy(
+                                            subtitleBgOpacityPct = clamped,
+                                            subtitleBgStyle = when {
+                                                clamped == 0 -> "none"
+                                                it.subtitleBgStyle == "none" -> "semi"
+                                                else -> it.subtitleBgStyle
+                                            },
+                                        )
+                                    }
+                                }
+                                val textColors = listOf(
+                                    "#ffffff" to "White",
+                                    "#fde047" to "Yellow",
+                                    "#fbbf24" to "Amber",
+                                    "#67e8f9" to "Cyan",
+                                    "#86efac" to "Mint",
+                                    "#f9a8d4" to "Rose",
+                                    "#d4d4d8" to "Silver",
+                                )
+                                val bgPresets = listOf(
+                                    "#000000" to "Black",
+                                    "#18181b" to "Charcoal",
+                                    "#334155" to "Slate",
+                                    "#0f172a" to "Navy",
+                                    "#1e1b4b" to "Indigo",
+                                    "#052e16" to "Forest",
+                                    "#450a0a" to "Burgundy",
+                                    "#292524" to "Espresso",
+                                    "#ffffff" to "White",
+                                )
+                                Text("SUBTITLE TEXT & SIZE", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                LazyRow(
+                                    contentPadding = PaddingValues(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(
+                                        listOf("xs" to "XS", "sm" to "S", "md" to "M", "lg" to "L", "xl" to "XL", "xxl" to "XXL"),
+                                        key = { "drw-sz-${it.first}" },
+                                    ) { (id, label) ->
+                                        TvPillButton(
+                                            label = label,
+                                            accentColor = accentColor,
+                                            selected = appearance.subtitleSize.equals(id, true),
                                             compact = true,
                                         ) {
-                                            sidecarAutoSynced = false
-                                            sidecarSyncMethod = "Listening to dialogue..."
-                                            sidecarAutoSync.reset()
-                                            audioSyncEngine.reset()
-                                            sidecarSyncTrigger++
-                                            skipToast = "Listening for dialogue to auto-sync..."
+                                            onUpdateAppearance { it.copy(subtitleSize = id) }
                                         }
                                     }
-                                    item { TvPillButton("-5s", accentColor, compact = true) { sidecarOffsetMs -= 5_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
-                                    item { TvPillButton("-1s", accentColor, compact = true) { sidecarOffsetMs -= 1_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
-                                    item { TvPillButton("-0.25s", accentColor, compact = true) { sidecarOffsetMs -= 250L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
-                                    item { TvPillButton("Reset", accentColor, selected = sidecarOffsetMs == 0L, compact = true) { sidecarOffsetMs = 0L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
-                                    item { TvPillButton("+0.25s", accentColor, compact = true) { sidecarOffsetMs += 250L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
-                                    item { TvPillButton("+1s", accentColor, compact = true) { sidecarOffsetMs += 1_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
-                                    item { TvPillButton("+5s", accentColor, compact = true) { sidecarOffsetMs += 5_000L; sidecarAutoSynced = false; sidecarSyncMethod = "Manual" } }
                                 }
-                            }
-                        }
-                        item {
-                            val drawerBgPct = if (appearance.subtitleBgStyle == "none") 0 else appearance.subtitleBgOpacityPct.coerceIn(0, 100)
-                            fun setDrawerBgOpacity(nextPct: Int) {
-                                val clamped = nextPct.coerceIn(0, 100)
-                                onUpdateAppearance {
-                                    it.copy(
-                                        subtitleBgOpacityPct = clamped,
-                                        subtitleBgStyle = when {
-                                            clamped == 0 -> "none"
-                                            it.subtitleBgStyle == "none" -> "semi"
-                                            else -> it.subtitleBgStyle
-                                        },
+                                Spacer(Modifier.height(4.dp))
+                                LazyRow(
+                                    contentPadding = PaddingValues(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(textColors, key = { "drw-fg-${it.first}" }) { (hex, label) ->
+                                        val c = runCatching { Color(AndroidColor.parseColor(hex)) }.getOrDefault(accentColor)
+                                        TvPillButton(
+                                            label = label,
+                                            accentColor = c,
+                                            selected = appearance.subtitleTextColor.equals(hex, true),
+                                            compact = true,
+                                        ) {
+                                            onUpdateAppearance { it.copy(subtitleTextColor = hex) }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("BACKGROUND OPACITY", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "$drawerBgPct%",
+                                        color = if (opacityBarFocused) accentColor else Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
                                     )
                                 }
-                            }
-                            val bgPresets = listOf(
-                                "#000000" to "Black",
-                                "#18181b" to "Charcoal",
-                                "#334155" to "Slate",
-                                "#0f172a" to "Navy",
-                                "#1e1b4b" to "Indigo",
-                                "#052e16" to "Forest",
-                                "#450a0a" to "Burgundy",
-                                "#292524" to "Espresso",
-                                "#ffffff" to "White",
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Text("SUBTITLE BACKGROUND", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(6.dp))
-                            Text("Opacity: $drawerBgPct%", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { (drawerBgPct / 100f).coerceIn(0f, 1f) },
-                                color = accentColor,
-                                trackColor = Color.White.copy(alpha = 0.16f),
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            LazyRow(
-                                contentPadding = PaddingValues(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                item { TvPillButton("-10%", accentColor, compact = true) { setDrawerBgOpacity(drawerBgPct - 10) } }
-                                item { TvPillButton("+10%", accentColor, compact = true) { setDrawerBgOpacity(drawerBgPct + 10) } }
-                                items(listOf(0, 50, 100), key = { "drw-op-$it" }) { pct ->
-                                    TvPillButton("$pct%", accentColor, selected = drawerBgPct == pct, compact = true) {
-                                        setDrawerBgOpacity(pct)
+                                Spacer(Modifier.height(4.dp))
+                                // Interactive D-pad slider: focus and press Left / Right for 5% steps
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (opacityBarFocused) Color(0x28FFFFFF) else Color(0x14FFFFFF))
+                                        .border(
+                                            width = if (opacityBarFocused) 1.5.dp else 1.dp,
+                                            color = if (opacityBarFocused) accentColor else Color.White.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .onFocusChanged { opacityBarFocused = it.isFocused }
+                                        .onPreviewKeyEvent { evt ->
+                                            if (evt.type == KeyEventType.KeyDown && opacityBarFocused) {
+                                                when (evt.nativeKeyEvent.keyCode) {
+                                                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                        setDrawerBgOpacity(drawerBgPct - 5)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                        setDrawerBgOpacity(drawerBgPct + 5)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
+                                            }
+                                            false
+                                        }
+                                        .focusable()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        LinearProgressIndicator(
+                                            progress = { (drawerBgPct / 100f).coerceIn(0f, 1f) },
+                                            color = accentColor,
+                                            trackColor = Color.White.copy(alpha = 0.18f),
+                                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                        )
+                                        Text(
+                                            if (opacityBarFocused) "Press Left / Right to adjust opacity" else "Focus slider & press Left / Right",
+                                            color = if (opacityBarFocused) Color.White else CitadelColors.TextMuted,
+                                            fontSize = 9.5.sp,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                LazyRow(
+                                    contentPadding = PaddingValues(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    item { TvPillButton("-10%", accentColor, compact = true) { setDrawerBgOpacity(drawerBgPct - 10) } }
+                                    item { TvPillButton("+10%", accentColor, compact = true) { setDrawerBgOpacity(drawerBgPct + 10) } }
+                                    items(listOf(0, 50, 100), key = { "drw-op-$it" }) { pct ->
+                                        TvPillButton("$pct%", accentColor, selected = drawerBgPct == pct, compact = true) {
+                                            setDrawerBgOpacity(pct)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                LazyRow(
+                                    contentPadding = PaddingValues(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(bgPresets, key = { "drw-bg-${it.first}" }) { (hex, label) ->
+                                        val c = runCatching { Color(AndroidColor.parseColor(hex)) }.getOrDefault(accentColor)
+                                        TvPillButton(
+                                            label,
+                                            if (hex.equals("#000000", true)) accentColor else c,
+                                            selected = appearance.subtitleBgColor.equals(hex, true),
+                                            compact = true,
+                                        ) {
+                                            onUpdateAppearance {
+                                                it.copy(
+                                                    subtitleBgColor = hex,
+                                                    subtitleBgOpacityPct = if (it.subtitleBgStyle == "none" || it.subtitleBgOpacityPct <= 0) 62 else it.subtitleBgOpacityPct,
+                                                    subtitleBgStyle = if (it.subtitleBgStyle == "none") "semi" else it.subtitleBgStyle,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
-                            LazyRow(
-                                contentPadding = PaddingValues(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                items(bgPresets, key = { "drw-bg-${it.first}" }) { (hex, label) ->
-                                    val c = runCatching { Color(AndroidColor.parseColor(hex)) }.getOrDefault(accentColor)
+                            item {
+                                Spacer(Modifier.height(10.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("EMBEDDED SUBTITLES", color = CitadelColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    if (hiddenSubCount > 0 || showAllSubs) {
+                                        TvPillButton(
+                                            label = if (showAllSubs) "Preferred Only" else "Show All (+$hiddenSubCount)",
+                                            accentColor = accentColor,
+                                            compact = true,
+                                        ) { showAllSubs = !showAllSubs }
+                                    }
+                                }
+                            }
+                            items(filteredSubs, key = { it.id }) { ch ->
+                                val isSelected = activeExternalSub == null && ch.selected
+                                TvPillButton(ch.label, accentColor, selected = isSelected, modifier = Modifier.fillMaxWidth()) {
+                                    sidecarLoadJob?.cancel()
+                                    audioSyncEngine.reset(clearEnabled = true)
+                                    activeExternalSub = null
+                                    sidecarCues = emptyList()
+                                    sidecarOffsetMs = 0L
+                                    sidecarAutoSynced = false
+                                    sidecarSyncMethod = null
+                                    userManuallyPickedSub = true
+                                    val builder = player.trackSelectionParameters.buildUpon()
+                                    if (ch.isOff) {
+                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                    } else {
+                                        val grp = player.currentTracks.groups.getOrNull(ch.groupIndex)?.mediaTrackGroup ?: return@TvPillButton
+                                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                            .setOverrideForType(TrackSelectionOverride(grp, ch.trackIndex))
+                                    }
+                                    player.trackSelectionParameters = builder.build()
+                                    showTracksDrawer = false
+                                }
+                            }
+                            if (filteredExternalSubs.isNotEmpty() || sidecarLoading || request.externalSubsLoading) {
+                                item {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        if (sidecarLoading || request.externalSubsLoading) {
+                                            "EXTERNAL SUBTITLES · Loading..."
+                                        } else {
+                                            "EXTERNAL SUBTITLES (${filteredExternalSubs.size})"
+                                        },
+                                        color = CitadelColors.TextMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                itemsIndexed(filteredExternalSubs.take(40), key = { idx, ext -> "ext-sidecar-$idx-${ext.id}" }) { _, ext ->
+                                    val isSelected = activeExternalSub?.id == ext.id
                                     TvPillButton(
-                                        label,
-                                        if (hex.equals("#000000", true)) accentColor else c,
-                                        selected = appearance.subtitleBgColor.equals(hex, true),
-                                        compact = true,
+                                        label = ext.label.ifBlank { ext.lang.uppercase() },
+                                        accentColor = accentColor,
+                                        selected = isSelected,
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        onUpdateAppearance {
-                                            it.copy(
-                                                subtitleBgColor = hex,
-                                                subtitleBgOpacityPct = if (it.subtitleBgStyle == "none") 62 else it.subtitleBgOpacityPct,
-                                                subtitleBgStyle = if (it.subtitleBgStyle == "none") "semi" else it.subtitleBgStyle,
-                                            )
-                                        }
+                                        selectExternalSubtitle(ext, manual = true)
+                                        showTracksDrawer = false
                                     }
                                 }
                             }

@@ -4626,7 +4626,9 @@ export const SettingsPage: React.FC = () => {
                         ? 'text-lg'
                         : subtitleStyle.fontSize === 'xl'
                           ? 'text-xl'
-                          : 'text-sm'
+                          : subtitleStyle.fontSize === 'xxl'
+                            ? 'text-2xl'
+                            : 'text-sm'
                 }`}
               >
                 “The signal came from beneath the fjord.”
@@ -4782,7 +4784,7 @@ export const SettingsPage: React.FC = () => {
               <div className="flex items-center justify-between px-5 py-3.5">
                 <span className="font-semibold text-white">Text Size</span>
                 <div className="flex gap-1.5">
-                  {(['xs', 'sm', 'md', 'lg', 'xl'] as const).map((sz) => (
+                  {(['xs', 'sm', 'md', 'lg', 'xl', 'xxl'] as const).map((sz) => (
                     <button
                       key={sz}
                       data-focusable="true"

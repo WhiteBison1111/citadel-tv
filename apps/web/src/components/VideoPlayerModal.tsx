@@ -3874,7 +3874,9 @@ export const VideoPlayerModal: React.FC = () => {
           ? '1.35rem'
           : subtitleStyle.fontSize === 'xl'
             ? '1.65rem'
-            : '1.12rem';
+            : subtitleStyle.fontSize === 'xxl'
+              ? '1.95rem'
+              : '1.12rem';
   const cueFontFamily =
     subtitleStyle.fontFamily === 'rounded'
       ? 'ui-rounded, "SF Pro Rounded", system-ui, sans-serif'
@@ -4956,7 +4958,7 @@ export const VideoPlayerModal: React.FC = () => {
                 Subtitle Size
               </div>
               <div className="flex gap-1.5">
-                {(['xs', 'sm', 'md', 'lg', 'xl'] as const).map((sz) => (
+                {(['xs', 'sm', 'md', 'lg', 'xl', 'xxl'] as const).map((sz) => (
                   <button
                     key={sz}
                     onClick={() => setSubtitleStyle({ ...subtitleStyle, fontSize: sz })}

@@ -1,7 +1,9 @@
 package com.normandytv.app.ui.screens
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,8 +49,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -515,43 +521,48 @@ fun SettingsScreen(
 
                 "subtitles" -> {
                     item {
+                        val effectiveBgPct = if (state.appearance.subtitleBgStyle == "none") {
+                            0
+                        } else {
+                            state.appearance.subtitleBgOpacityPct.coerceIn(0, 100)
+                        }
                         val previewFg = runCatching { Color(android.graphics.Color.parseColor(state.appearance.subtitleTextColor)) }.getOrDefault(Color.White)
-                        val previewBg = if (state.appearance.subtitleBgStyle == "none") {
+                        val previewBg = if (effectiveBgPct <= 0) {
                             Color.Transparent
                         } else {
                             val base = runCatching { Color(android.graphics.Color.parseColor(state.appearance.subtitleBgColor)) }.getOrDefault(Color.Black)
-                            val alpha = when (state.appearance.subtitleBgStyle) {
-                                "solid" -> 0.94f
-                                "pill" -> 0.78f
-                                else -> 0.62f
-                            }
-                            base.copy(alpha = alpha)
+                            base.copy(alpha = (effectiveBgPct / 100f).coerceIn(0f, 1f))
                         }
                         val previewSp = when (state.appearance.subtitleSize) {
                             "xs" -> 12.sp
                             "sm" -> 14.sp
                             "lg" -> 20.sp
                             "xl" -> 24.sp
+                            "xxl" -> 28.sp
                             else -> 17.sp
                         }
-                        SettingsCard("Live Subtitle Preview") {
-                            androidx.compose.foundation.layout.Box(
+                        SettingsCard("Live Subtitle Preview (Opacity: $effectiveBgPct%)") {
+                            Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(74.dp)
+                                    .height(78.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF0A0A10)),
+                                    .background(Color(0xFF0A0A10))
+                                    .border(1.dp, CitadelColors.Border, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp),
                             ) {
                                 Text(
                                     text = "“The signal came from beneath the fjord.”",
                                     color = previewFg,
                                     fontSize = previewSp,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .clip(if (state.appearance.subtitleBgStyle == "pill") CircleShape else RoundedCornerShape(8.dp))
                                         .background(previewBg)
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
                                 )
                             }
                         }
@@ -629,8 +640,14 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsCard("Text Size") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("xs" to "XS", "sm" to "S", "md" to "M", "lg" to "L", "xl" to "XL").forEach { (id, label) ->
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(
+                                    listOf("xs" to "XS", "sm" to "S", "md" to "M", "lg" to "L", "xl" to "XL", "xxl" to "XXL"),
+                                    key = { "sub-sz-${it.first}" },
+                                ) { (id, label) ->
                                     TvPillButton(label, accentColor, selected = state.appearance.subtitleSize == id) {
                                         onUpdateAppearance { it.copy(subtitleSize = id) }
                                     }
@@ -688,29 +705,7 @@ fun SettingsScreen(
                         } else {
                             state.appearance.subtitleBgOpacityPct.coerceIn(0, 100)
                         }
-                        val previewBgBase = runCatching {
-                            android.graphics.Color.parseColor(state.appearance.subtitleBgColor)
-                        }.getOrDefault(android.graphics.Color.BLACK)
-                        val previewBgColor = if (effectiveBgPct <= 0) {
-                            Color.Transparent
-                        } else {
-                            Color(previewBgBase).copy(alpha = (effectiveBgPct / 100f).coerceIn(0f, 1f))
-                        }
-                        val previewFgColor = runCatching {
-                            Color(android.graphics.Color.parseColor(state.appearance.subtitleTextColor))
-                        }.getOrDefault(Color.White)
-                        val previewShape = if (state.appearance.subtitleBgStyle == "pill") {
-                            RoundedCornerShape(50)
-                        } else {
-                            RoundedCornerShape(10.dp)
-                        }
-                        val previewFontSize = when (state.appearance.subtitleSize) {
-                            "xs" -> 12.sp
-                            "sm" -> 14.sp
-                            "lg" -> 20.sp
-                            "xl" -> 22.sp
-                            else -> 16.sp
-                        }
+                        var opacitySliderFocused by remember { mutableStateOf(false) }
                         val bgColorPresets = listOf(
                             "#000000" to "Black",
                             "#18181b" to "Charcoal",
@@ -722,35 +717,21 @@ fun SettingsScreen(
                             "#292524" to "Espresso",
                             "#ffffff" to "White",
                         )
+                        fun setOpacity(nextPct: Int) {
+                            val clamped = nextPct.coerceIn(0, 100)
+                            onUpdateAppearance {
+                                it.copy(
+                                    subtitleBgOpacityPct = clamped,
+                                    subtitleBgStyle = when {
+                                        clamped == 0 -> "none"
+                                        it.subtitleBgStyle == "none" -> "semi"
+                                        else -> it.subtitleBgStyle
+                                    },
+                                )
+                            }
+                        }
 
                         SettingsCard("Background Style, Color, Opacity & Edge") {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(74.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF14141B))
-                                    .border(1.dp, CitadelColors.Border, RoundedCornerShape(14.dp))
-                                    .padding(horizontal = 12.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(previewShape)
-                                        .background(previewBgColor)
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        "“The signal came from beneath the fjord.”",
-                                        color = previewFgColor,
-                                        fontSize = previewFontSize,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
                                     Triple("none", "None", 0),
@@ -764,36 +745,64 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
-                            Text(
-                                "Background Opacity: $effectiveBgPct%",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Background Opacity: $effectiveBgPct%",
+                                    color = if (opacitySliderFocused) accentColor else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (opacitySliderFocused) "Use Left / Right on remote" else "Focus slider & press Left / Right",
+                                    color = CitadelColors.TextMuted,
+                                    fontSize = 10.5.sp,
+                                )
+                            }
                             Spacer(Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                progress = { (effectiveBgPct / 100f).coerceIn(0f, 1f) },
-                                color = accentColor,
-                                trackColor = Color.White.copy(alpha = 0.16f),
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(CircleShape),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            fun setOpacity(nextPct: Int) {
-                                val clamped = nextPct.coerceIn(0, 100)
-                                onUpdateAppearance {
-                                    it.copy(
-                                        subtitleBgOpacityPct = clamped,
-                                        subtitleBgStyle = when {
-                                            clamped == 0 -> "none"
-                                            it.subtitleBgStyle == "none" -> "semi"
-                                            else -> it.subtitleBgStyle
-                                        },
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (opacitySliderFocused) Color(0x28FFFFFF) else Color(0x14FFFFFF))
+                                    .border(
+                                        width = if (opacitySliderFocused) 1.5.dp else 1.dp,
+                                        color = if (opacitySliderFocused) accentColor else Color.White.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(10.dp),
                                     )
-                                }
+                                    .onFocusChanged { opacitySliderFocused = it.isFocused }
+                                    .onPreviewKeyEvent { evt ->
+                                        if (evt.type == KeyEventType.KeyDown && opacitySliderFocused) {
+                                            when (evt.nativeKeyEvent.keyCode) {
+                                                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                    setOpacity(effectiveBgPct - 5)
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                    setOpacity(effectiveBgPct + 5)
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                            }
+                                        }
+                                        false
+                                    }
+                                    .focusable()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                            ) {
+                                LinearProgressIndicator(
+                                    progress = { (effectiveBgPct / 100f).coerceIn(0f, 1f) },
+                                    color = accentColor,
+                                    trackColor = Color.White.copy(alpha = 0.18f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(7.dp)
+                                        .clip(CircleShape),
+                                )
                             }
+                            Spacer(Modifier.height(8.dp))
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -831,7 +840,13 @@ fun SettingsScreen(
                                         selected = state.appearance.subtitleBgColor.equals(hex, true),
                                         compact = true,
                                     ) {
-                                        onUpdateAppearance { it.copy(subtitleBgColor = hex) }
+                                        onUpdateAppearance {
+                                            it.copy(
+                                                subtitleBgColor = hex,
+                                                subtitleBgOpacityPct = if (it.subtitleBgStyle == "none" || it.subtitleBgOpacityPct <= 0) 62 else it.subtitleBgOpacityPct,
+                                                subtitleBgStyle = if (it.subtitleBgStyle == "none") "semi" else it.subtitleBgStyle,
+                                            )
+                                        }
                                     }
                                 }
                             }

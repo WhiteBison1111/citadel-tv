@@ -552,6 +552,7 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
         val curApp = store.getAppearance(activeId)
         val appearanceObj = settingsRow?.appearance
         val playbackObj = settingsRow?.playback
+        val subStyleObj = catalogs?.get("subtitleStyle") as? JsonObject
         val remoteTsMs = settingsRow?.updatedAt?.let {
             runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
         } ?: 0L
@@ -560,7 +561,13 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
             // Local TV appearance/sizing/theme is newer (or just recovered from legacy prefs) — preserve it & push UP!
             runCatching { syncAppearance(curApp, activeId) }
             curApp
-        } else if (appearanceObj != null || playbackObj != null) {
+        } else if (appearanceObj != null || playbackObj != null || subStyleObj != null) {
+            val remoteBgStyle = subStyleObj?.get("backgroundOpacity")?.jsonPrimitive?.contentOrNull
+                ?: appearanceObj?.get("subtitleBgStyle")?.jsonPrimitive?.contentOrNull
+                ?: curApp.subtitleBgStyle
+            val remoteBgPct = subStyleObj?.get("backgroundOpacityPct")?.jsonPrimitive?.intOrNull
+                ?: appearanceObj?.get("subtitleBgOpacityPct")?.jsonPrimitive?.intOrNull
+                ?: curApp.subtitleBgOpacityPct
             curApp.copy(
                 accentTheme = appearanceObj?.get("accentTheme")?.jsonPrimitive?.contentOrNull ?: curApp.accentTheme,
                 cardScale = appearanceObj?.get("cardScale")?.jsonPrimitive?.contentOrNull ?: curApp.cardScale,
@@ -582,8 +589,25 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 audioBoostDb = playbackObj?.get("audioBoostDb")?.jsonPrimitive?.intOrNull ?: curApp.audioBoostDb,
                 animeSubtitleSource = appearanceObj?.get("animeSubtitleSource")?.jsonPrimitive?.contentOrNull
                     ?: playbackObj?.get("animeSubtitleSource")?.jsonPrimitive?.contentOrNull
-                    ?: (catalogs?.get("subtitleStyle") as? JsonObject)?.get("animeSubtitleSource")?.jsonPrimitive?.contentOrNull
+                    ?: subStyleObj?.get("animeSubtitleSource")?.jsonPrimitive?.contentOrNull
                     ?: curApp.animeSubtitleSource,
+                subtitleSize = subStyleObj?.get("fontSize")?.jsonPrimitive?.contentOrNull
+                    ?: appearanceObj?.get("subtitleSize")?.jsonPrimitive?.contentOrNull
+                    ?: curApp.subtitleSize,
+                subtitleTextColor = subStyleObj?.get("textColor")?.jsonPrimitive?.contentOrNull
+                    ?: appearanceObj?.get("subtitleTextColor")?.jsonPrimitive?.contentOrNull
+                    ?: curApp.subtitleTextColor,
+                subtitleBgStyle = remoteBgStyle,
+                subtitleBgOpacityPct = remoteBgPct.coerceIn(0, 100),
+                subtitleBgColor = subStyleObj?.get("backgroundColor")?.jsonPrimitive?.contentOrNull
+                    ?: appearanceObj?.get("subtitleBgColor")?.jsonPrimitive?.contentOrNull
+                    ?: curApp.subtitleBgColor,
+                subtitleFont = subStyleObj?.get("fontFamily")?.jsonPrimitive?.contentOrNull
+                    ?: appearanceObj?.get("subtitleFont")?.jsonPrimitive?.contentOrNull
+                    ?: curApp.subtitleFont,
+                subtitleEdge = subStyleObj?.get("edgeStyle")?.jsonPrimitive?.contentOrNull
+                    ?: appearanceObj?.get("subtitleEdge")?.jsonPrimitive?.contentOrNull
+                    ?: curApp.subtitleEdge,
                 onlyShowPreferredAudio = playbackObj?.get("onlyShowPreferredAudioLanguages")?.jsonPrimitive?.booleanOrNull ?: curApp.onlyShowPreferredAudio,
                 includeOriginalAudio = playbackObj?.get("includeOriginalAudio")?.jsonPrimitive?.booleanOrNull ?: curApp.includeOriginalAudio,
             ).also {
@@ -831,11 +855,13 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
     suspend fun syncAppearance(appearance: AppearancePrefs, profileId: String = store.getActiveProfileId()) {
         if (profileId == "default") return
         runCatching {
-            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=appearance_json,playback_json")
+            val body = restGet("profile_settings?profile_id=eq.${enc(profileId)}&select=appearance_json,playback_json,catalogs_json")
             val arr = AppJson.decodeFromString<JsonArray>(body)
             val rowObj = arr.firstOrNull()?.jsonObject
             val existingApp = rowObj?.get("appearance_json") as? JsonObject
             val existingPlay = rowObj?.get("playback_json") as? JsonObject
+            val existingCatalogs = rowObj?.get("catalogs_json") as? JsonObject
+            val existingSubStyle = existingCatalogs?.get("subtitleStyle") as? JsonObject
             val mergedApp = buildJsonObject {
                 existingApp?.forEach { (k, v) -> put(k, v) }
                 put("accentTheme", appearance.accentTheme)
@@ -849,6 +875,13 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 put("blurUnwatchedEpisodes", appearance.blurUnwatchedEpisodes)
                 put("hideUnwatchedDescriptions", appearance.hideUnwatchedDescriptions)
                 put("animeSubtitleSource", appearance.animeSubtitleSource)
+                put("subtitleSize", appearance.subtitleSize)
+                put("subtitleTextColor", appearance.subtitleTextColor)
+                put("subtitleBgStyle", appearance.subtitleBgStyle)
+                put("subtitleBgOpacityPct", appearance.subtitleBgOpacityPct)
+                put("subtitleBgColor", appearance.subtitleBgColor)
+                put("subtitleFont", appearance.subtitleFont)
+                put("subtitleEdge", appearance.subtitleEdge)
             }
             val mergedPlay = buildJsonObject {
                 existingPlay?.forEach { (k, v) -> put(k, v) }
@@ -862,9 +895,25 @@ class SupabaseSyncClient(private val store: LocalPrefsStore) {
                 put("hideUnwatchedDescriptions", appearance.hideUnwatchedDescriptions)
                 put("animeSubtitleSource", appearance.animeSubtitleSource)
             }
+            val mergedSubStyle = buildJsonObject {
+                existingSubStyle?.forEach { (k, v) -> put(k, v) }
+                put("fontSize", appearance.subtitleSize)
+                put("textColor", appearance.subtitleTextColor)
+                put("backgroundOpacity", appearance.subtitleBgStyle)
+                put("backgroundOpacityPct", appearance.subtitleBgOpacityPct)
+                put("backgroundColor", appearance.subtitleBgColor)
+                put("fontFamily", appearance.subtitleFont)
+                put("edgeStyle", appearance.subtitleEdge)
+                put("animeSubtitleSource", appearance.animeSubtitleSource)
+            }
+            val mergedCatalogs = buildJsonObject {
+                existingCatalogs?.forEach { (k, v) -> put(k, v) }
+                put("subtitleStyle", mergedSubStyle)
+            }
             val payload = buildJsonObject {
                 put("appearance_json", mergedApp)
                 put("playback_json", mergedPlay)
+                put("catalogs_json", mergedCatalogs)
                 put("updated_at", Instant.now().toString())
             }.toString()
             authedWrite { cfg ->
