@@ -5,11 +5,13 @@ export interface AccentThemePreset {
   label: string;
   color: string;
   color2?: string;
-  group: 'classic' | 'vibrant' | 'pastel' | 'seasonal';
+  color3?: string;
+  group: 'classic' | 'vibrant' | 'pastel' | 'multicolor' | 'seasonal';
   seasonal?: SeasonalTheme;
 }
 
 export const ACCENT_THEME_PRESETS: AccentThemePreset[] = [
+  // Classic solids
   { id: 'white', label: 'Pure White', color: '#ffffff', group: 'classic' },
   { id: 'gold', label: 'Cinema Gold', color: '#fcd34d', group: 'classic' },
   { id: 'amber', label: 'Sunset Amber', color: '#fb923c', group: 'classic' },
@@ -22,9 +24,29 @@ export const ACCENT_THEME_PRESETS: AccentThemePreset[] = [
   { id: 'cyan', label: 'Electric Cyan', color: '#22d3ee', group: 'classic' },
   { id: 'teal', label: 'Ocean Teal', color: '#2dd4bf', group: 'classic' },
   { id: 'emerald', label: 'Live Emerald', color: '#6ee7b7', group: 'classic' },
+  { id: 'champagne', label: 'Champagne', color: '#f5e1b8', group: 'classic' },
+  { id: 'silver', label: 'Sterling Silver', color: '#cbd5e1', group: 'classic' },
+  { id: 'slate', label: 'Blue Slate', color: '#94a3b8', group: 'classic' },
+
+  // Vibrant solids
   { id: 'coral', label: 'Coral Reef', color: '#ff8a80', group: 'vibrant' },
-  { id: 'peach', label: 'Warm Peach', color: '#fdba74', group: 'pastel' },
   { id: 'lime', label: 'Lime Zest', color: '#bef264', group: 'vibrant' },
+  { id: 'copper', label: 'Burnished Copper', color: '#d97706', group: 'vibrant' },
+  { id: 'electric-blue', label: 'Electric Blue', color: '#3b82f6', group: 'vibrant' },
+  { id: 'cobalt', label: 'Deep Cobalt', color: '#6366f1', group: 'vibrant' },
+  { id: 'hot-pink', label: 'Hot Pink', color: '#ec4899', group: 'vibrant' },
+  { id: 'neon-green', label: 'Neon Matrix', color: '#22c55e', group: 'vibrant' },
+  { id: 'turquoise', label: 'Turquoise', color: '#14b8a6', group: 'vibrant' },
+  { id: 'orchid', label: 'Electric Orchid', color: '#c084fc', group: 'vibrant' },
+  { id: 'scarlet', label: 'Scarlet Blaze', color: '#f43f5e', group: 'vibrant' },
+  { id: 'sunflower', label: 'Sunflower', color: '#eab308', group: 'vibrant' },
+  { id: 'bronze', label: 'Warm Bronze', color: '#b45309', group: 'vibrant' },
+  { id: 'ice-blue', label: 'Glacier Ice', color: '#38bdf8', group: 'vibrant' },
+  { id: 'berry', label: 'Wild Berry', color: '#d946ef', group: 'vibrant' },
+  { id: 'jade', label: 'Imperial Jade', color: '#10b981', group: 'vibrant' },
+
+  // Pastel & Cozy solids
+  { id: 'peach', label: 'Warm Peach', color: '#fdba74', group: 'pastel' },
   { id: 'mint', label: 'Fresh Mint', color: '#86efac', group: 'pastel' },
   { id: 'mint-cream', label: 'Mint Cream', color: '#a7f3d0', group: 'pastel' },
   { id: 'olive', label: 'Olive Grove', color: '#a3b18a', group: 'pastel' },
@@ -34,13 +56,25 @@ export const ACCENT_THEME_PRESETS: AccentThemePreset[] = [
   { id: 'lilac', label: 'Lilac Haze', color: '#d8b4fe', group: 'pastel' },
   { id: 'blush', label: 'Rose Blush', color: '#fbcfe8', group: 'pastel' },
   { id: 'sakura', label: 'Sakura Pink', color: '#f9a8d4', group: 'pastel' },
-  { id: 'champagne', label: 'Champagne', color: '#f5e1b8', group: 'classic' },
-  { id: 'copper', label: 'Burnished Copper', color: '#d97706', group: 'vibrant' },
-  { id: 'silver', label: 'Sterling Silver', color: '#cbd5e1', group: 'classic' },
-  { id: 'slate', label: 'Blue Slate', color: '#94a3b8', group: 'classic' },
-  { id: 'tangerine', label: 'Tangerine Pop', color: '#fb7185', color2: '#fb923c', group: 'vibrant' },
-  { id: 'aurora', label: 'Aurora Borealis', color: '#34d399', color2: '#818cf8', group: 'vibrant' },
-  { id: 'sunset', label: 'Miami Sunset', color: '#f472b6', color2: '#fbbf24', group: 'vibrant' },
+
+  // Multi-Color Gradients (2-color & 3-color blends)
+  { id: 'aurora', label: 'Aurora Borealis', color: '#34d399', color2: '#818cf8', group: 'multicolor' },
+  { id: 'sunset', label: 'Miami Sunset', color: '#f472b6', color2: '#fbbf24', group: 'multicolor' },
+  { id: 'tangerine', label: 'Tangerine Pop', color: '#fb7185', color2: '#fb923c', group: 'multicolor' },
+  { id: 'prism', label: 'Prism Rainbow', color: '#ff6b6b', color2: '#fcd34d', color3: '#38bdf8', group: 'multicolor' },
+  { id: 'cyberpunk', label: 'Cyberpunk', color: '#ec4899', color2: '#a855f7', color3: '#22d3ee', group: 'multicolor' },
+  { id: 'northern-lights', label: 'Northern Lights', color: '#34d399', color2: '#22d3ee', color3: '#818cf8', group: 'multicolor' },
+  { id: 'solar-flare', label: 'Solar Flare', color: '#ef4444', color2: '#f97316', color3: '#fde047', group: 'multicolor' },
+  { id: 'synthwave', label: 'Synthwave', color: '#e879f9', color2: '#fb7185', color3: '#fbbf24', group: 'multicolor' },
+  { id: 'oceanic', label: 'Deep Ocean', color: '#3b82f6', color2: '#22d3ee', color3: '#2dd4bf', group: 'multicolor' },
+  { id: 'cotton-candy', label: 'Cotton Candy', color: '#f472b6', color2: '#c4b5fd', color3: '#7dd3fc', group: 'multicolor' },
+  { id: 'tropical', label: 'Tropical Punch', color: '#2dd4bf', color2: '#bef264', color3: '#fb7185', group: 'multicolor' },
+  { id: 'royal-gold', label: 'Royal Gold', color: '#6366f1', color2: '#a78bfa', color3: '#fcd34d', group: 'multicolor' },
+  { id: 'nebula', label: 'Cosmic Nebula', color: '#818cf8', color2: '#e879f9', color3: '#fb7185', group: 'multicolor' },
+  { id: 'emerald-gold', label: 'Gilded Forest', color: '#10b981', color2: '#84cc16', color3: '#fcd34d', group: 'multicolor' },
+  { id: 'berry-blast', label: 'Berry Blast', color: '#f43f5e', color2: '#d946ef', color3: '#818cf8', group: 'multicolor' },
+
+  // Seasonal palettes
   { id: 'winter-frost', label: 'Winter Frost', color: '#bae6fd', color2: '#c7d2fe', group: 'seasonal', seasonal: 'winter' },
   { id: 'holiday', label: 'Holiday Red & Holly', color: '#f87171', color2: '#4ade80', group: 'seasonal', seasonal: 'christmas' },
   { id: 'candy-cane', label: 'Candy Cane', color: '#fda4af', color2: '#f9fafb', group: 'seasonal', seasonal: 'christmas' },

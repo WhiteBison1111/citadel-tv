@@ -54,6 +54,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.normandytv.app.data.MediaItem
 import com.normandytv.app.player.CitadelPlayerScreen
+import com.normandytv.app.player.SportsMultiViewScreen
 import com.normandytv.app.ui.AppTab
 import com.normandytv.app.ui.AppViewModel
 import com.normandytv.app.ui.components.NavRail
@@ -240,6 +241,16 @@ class MainActivity : ComponentActivity() {
                                 onClose = { vm.handleBack() },
                             )
                         }
+                    } else if (state.multiViewOpen && state.multiViewSlots.isNotEmpty()) {
+                        SportsMultiViewScreen(
+                            slots = state.multiViewSlots,
+                            accentColor = accent,
+                            onOpenFullscreen = { slot -> vm.openMultiViewSlotFullscreen(slot) },
+                            onRemoveSlot = { id -> vm.removeMultiViewSlot(id) },
+                            onAddGame = { vm.closeMultiView() },
+                            onClearAll = { vm.clearMultiView() },
+                            onClose = { vm.closeMultiView() },
+                        )
                     } else if (state.selectedTitle != null) {
                         // Full-screen Title Detail without NavRail so clicking any movie/show focuses Play cleanly.
                         TitleDetailScreen(
@@ -264,6 +275,8 @@ class MainActivity : ComponentActivity() {
                             accentColor = accent,
                             onBack = { vm.closeSportsMatch() },
                             onPlayStream = { stream, approvedList -> vm.playSportsStream(match, stream, approvedList) },
+                            onToggleMultiView = { stream -> vm.toggleMultiViewStream(match, stream) },
+                            onOpenMultiView = { vm.openMultiView() },
                         )
                     } else {
                         // True side-by-side Row so Left/Right D-pad jumps cleanly between NavRail and the page at ANY scroll depth.
@@ -312,6 +325,9 @@ class MainActivity : ComponentActivity() {
                                             onDismissForYouShelf = { vm.dismissForYouShelf(it) },
                                             onRestoreForYouShelves = { vm.restoreDismissedForYouShelves() },
                                             onToggleKidsMode = { vm.toggleKidsMode() },
+                                            onChangeCardScale = { scale ->
+                                                vm.updateAppearance { it.copy(cardScale = scale) }
+                                            },
                                         )
                                         AppTab.SEARCH -> SearchScreen(
                                             state = state,
@@ -348,6 +364,8 @@ class MainActivity : ComponentActivity() {
                                                 vm.openSportsMatch(ev)
                                             },
                                             onPlayAddonItem = { vm.playSportsAddonItem(it) },
+                                            onOpenMultiView = { vm.openMultiView() },
+                                            onToggleMultiViewAddonItem = { vm.toggleMultiViewAddonItem(it) },
                                         )
                                         AppTab.WETUBE -> WeTubeScreen(
                                             state = state,

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Movie
@@ -32,11 +33,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +47,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -71,26 +75,118 @@ object CitadelColors {
     val Sky = Color(0xFF38BDF8)
 }
 
-fun accentColorFor(key: String): Color = when (key.lowercase()) {
-    "gold" -> Color(0xFFFCD34D)
-    "blue", "sky" -> Color(0xFF7DD3FC)
-    "emerald" -> Color(0xFF6EE7B7)
-    "crimson" -> Color(0xFFFB7185)
-    "amber" -> Color(0xFFFB923C)
-    "ruby" -> Color(0xFFEF4444)
-    "violet" -> Color(0xFFA78BFA)
-    "magenta" -> Color(0xFFE879F9)
-    "indigo" -> Color(0xFF818CF8)
-    "cyan" -> Color(0xFF22D3EE)
-    "teal" -> Color(0xFF2DD4BF)
-    "coral" -> Color(0xFFFF8A80)
-    else -> Color.White
+data class AccentPalette(
+    val id: String,
+    val label: String,
+    val primary: Color,
+    val secondary: Color? = null,
+    val tertiary: Color? = null,
+    val group: String = "classic",
+) {
+    val isGradient: Boolean get() = secondary != null
+    val swatchColors: List<Color> get() = listOfNotNull(primary, secondary, tertiary)
+    fun brush(alpha: Float = 1f): Brush {
+        val stops = swatchColors.map { it.copy(alpha = alpha) }
+        return if (stops.size >= 2) Brush.linearGradient(stops) else Brush.linearGradient(listOf(primary.copy(alpha = alpha), primary.copy(alpha = alpha)))
+    }
 }
+
+val ALL_ACCENT_PALETTES: List<AccentPalette> = listOf(
+    // Classic solids
+    AccentPalette("white", "Pure White", Color(0xFFFFFFFF), group = "classic"),
+    AccentPalette("gold", "Cinema Gold", Color(0xFFFCD34D), group = "classic"),
+    AccentPalette("amber", "Sunset Amber", Color(0xFFFB923C), group = "classic"),
+    AccentPalette("crimson", "Velvet Rose", Color(0xFFFB7185), group = "classic"),
+    AccentPalette("ruby", "Cinema Red", Color(0xFFEF4444), group = "classic"),
+    AccentPalette("violet", "Royal Violet", Color(0xFFA78BFA), group = "classic"),
+    AccentPalette("magenta", "Neon Magenta", Color(0xFFE879F9), group = "classic"),
+    AccentPalette("indigo", "Midnight Indigo", Color(0xFF818CF8), group = "classic"),
+    AccentPalette("blue", "Arctic Blue", Color(0xFF7DD3FC), group = "classic"),
+    AccentPalette("cyan", "Electric Cyan", Color(0xFF22D3EE), group = "classic"),
+    AccentPalette("teal", "Ocean Teal", Color(0xFF2DD4BF), group = "classic"),
+    AccentPalette("emerald", "Live Emerald", Color(0xFF6EE7B7), group = "classic"),
+    AccentPalette("champagne", "Champagne", Color(0xFFF5E1B8), group = "classic"),
+    AccentPalette("silver", "Sterling Silver", Color(0xFFCBD5E1), group = "classic"),
+    AccentPalette("slate", "Blue Slate", Color(0xFF94A3B8), group = "classic"),
+
+    // Vibrant solids
+    AccentPalette("coral", "Coral Reef", Color(0xFFFF8A80), group = "vibrant"),
+    AccentPalette("lime", "Lime Zest", Color(0xFFBEF264), group = "vibrant"),
+    AccentPalette("copper", "Burnished Copper", Color(0xFFD97706), group = "vibrant"),
+    AccentPalette("electric-blue", "Electric Blue", Color(0xFF3B82F6), group = "vibrant"),
+    AccentPalette("cobalt", "Deep Cobalt", Color(0xFF6366F1), group = "vibrant"),
+    AccentPalette("hot-pink", "Hot Pink", Color(0xFFEC4899), group = "vibrant"),
+    AccentPalette("neon-green", "Neon Matrix", Color(0xFF22C55E), group = "vibrant"),
+    AccentPalette("turquoise", "Turquoise", Color(0xFF14B8A6), group = "vibrant"),
+    AccentPalette("orchid", "Electric Orchid", Color(0xFFC084FC), group = "vibrant"),
+    AccentPalette("scarlet", "Scarlet Blaze", Color(0xFFF43F5E), group = "vibrant"),
+    AccentPalette("sunflower", "Sunflower", Color(0xFFEAB308), group = "vibrant"),
+    AccentPalette("bronze", "Warm Bronze", Color(0xFFB45309), group = "vibrant"),
+    AccentPalette("ice-blue", "Glacier Ice", Color(0xFF38BDF8), group = "vibrant"),
+    AccentPalette("berry", "Wild Berry", Color(0xFFD946EF), group = "vibrant"),
+    AccentPalette("jade", "Imperial Jade", Color(0xFF10B981), group = "vibrant"),
+
+    // Pastel & Cozy solids
+    AccentPalette("peach", "Warm Peach", Color(0xFFFDBA74), group = "pastel"),
+    AccentPalette("mint", "Fresh Mint", Color(0xFF86EFAC), group = "pastel"),
+    AccentPalette("mint-cream", "Mint Cream", Color(0xFFA7F3D0), group = "pastel"),
+    AccentPalette("olive", "Olive Grove", Color(0xFFA3B18A), group = "pastel"),
+    AccentPalette("sand", "Desert Sand", Color(0xFFE7C9A9), group = "pastel"),
+    AccentPalette("sky", "Clear Sky", Color(0xFF93C5FD), group = "pastel"),
+    AccentPalette("periwinkle", "Periwinkle", Color(0xFFC4B5FD), group = "pastel"),
+    AccentPalette("lilac", "Lilac Haze", Color(0xFFD8B4FE), group = "pastel"),
+    AccentPalette("blush", "Rose Blush", Color(0xFFFBCFE8), group = "pastel"),
+    AccentPalette("sakura", "Sakura Pink", Color(0xFFF9A8D4), group = "pastel"),
+
+    // Multi-Color Gradients (2-color & 3-color blends)
+    AccentPalette("aurora", "Aurora Borealis", Color(0xFF34D399), Color(0xFF818CF8), group = "multicolor"),
+    AccentPalette("sunset", "Miami Sunset", Color(0xFFF472B6), Color(0xFFFBBF24), group = "multicolor"),
+    AccentPalette("tangerine", "Tangerine Pop", Color(0xFFFB7185), Color(0xFFFB923C), group = "multicolor"),
+    AccentPalette("prism", "Prism Rainbow", Color(0xFFFF6B6B), Color(0xFFFCD34D), Color(0xFF38BDF8), group = "multicolor"),
+    AccentPalette("cyberpunk", "Cyberpunk", Color(0xFFEC4899), Color(0xFFA855F7), Color(0xFF22D3EE), group = "multicolor"),
+    AccentPalette("northern-lights", "Northern Lights", Color(0xFF34D399), Color(0xFF22D3EE), Color(0xFF818CF8), group = "multicolor"),
+    AccentPalette("solar-flare", "Solar Flare", Color(0xFFEF4444), Color(0xFFF97316), Color(0xFFFDE047), group = "multicolor"),
+    AccentPalette("synthwave", "Synthwave", Color(0xFFE879F9), Color(0xFFFB7185), Color(0xFFFBBF24), group = "multicolor"),
+    AccentPalette("oceanic", "Deep Ocean", Color(0xFF3B82F6), Color(0xFF22D3EE), Color(0xFF2DD4BF), group = "multicolor"),
+    AccentPalette("cotton-candy", "Cotton Candy", Color(0xFFF472B6), Color(0xFFC4B5FD), Color(0xFF7DD3FC), group = "multicolor"),
+    AccentPalette("tropical", "Tropical Punch", Color(0xFF2DD4BF), Color(0xFFBEF264), Color(0xFFFB7185), group = "multicolor"),
+    AccentPalette("royal-gold", "Royal Gold", Color(0xFF6366F1), Color(0xFFA78BFA), Color(0xFFFCD34D), group = "multicolor"),
+    AccentPalette("nebula", "Cosmic Nebula", Color(0xFF818CF8), Color(0xFFE879F9), Color(0xFFFB7185), group = "multicolor"),
+    AccentPalette("emerald-gold", "Gilded Forest", Color(0xFF10B981), Color(0xFF84CC16), Color(0xFFFCD34D), group = "multicolor"),
+    AccentPalette("berry-blast", "Berry Blast", Color(0xFFF43F5E), Color(0xFFD946EF), Color(0xFF818CF8), group = "multicolor"),
+
+    // Seasonal palettes
+    AccentPalette("winter-frost", "Winter Frost", Color(0xFFBAE6FD), Color(0xFFC7D2FE), group = "seasonal"),
+    AccentPalette("holiday", "Holiday Red & Holly", Color(0xFFF87171), Color(0xFF4ADE80), group = "seasonal"),
+    AccentPalette("candy-cane", "Candy Cane", Color(0xFFFDA4AF), Color(0xFFF9FAFB), group = "seasonal"),
+    AccentPalette("pumpkin", "Pumpkin Spice", Color(0xFFFB923C), Color(0xFFB45309), group = "seasonal"),
+    AccentPalette("autumn-leaf", "Autumn Leaf", Color(0xFFF59E0B), Color(0xFFDC2626), group = "seasonal"),
+    AccentPalette("spooky-orange", "Spooky Orange", Color(0xFFF97316), Color(0xFFA855F7), group = "seasonal"),
+    AccentPalette("valentine", "Valentine Rose", Color(0xFFFB7185), Color(0xFFF472B6), group = "seasonal"),
+    AccentPalette("new-year-gold", "New Year Gold", Color(0xFFFDE047), Color(0xFFFACC15), group = "seasonal"),
+    AccentPalette("firework", "Firework Fizz", Color(0xFF60A5FA), Color(0xFFF472B6), group = "seasonal"),
+)
+
+private val ACCENT_PALETTE_MAP: Map<String, AccentPalette> = ALL_ACCENT_PALETTES.associateBy { it.id }
+
+fun accentPaletteFor(key: String): AccentPalette =
+    ACCENT_PALETTE_MAP[key.trim().lowercase()] ?: ALL_ACCENT_PALETTES.first()
+
+fun accentColorFor(key: String): Color = accentPaletteFor(key).primary
+
+fun readableOnAccent(colors: List<Color>): Color {
+    if (colors.isEmpty()) return Color(0xFF09090B)
+    val avgLum = colors.map { it.luminance() }.average().toFloat()
+    return if (avgLum < 0.34f) Color.White else Color(0xFF09090B)
+}
+
+val LocalAccentPalette = staticCompositionLocalOf { ALL_ACCENT_PALETTES.first() }
 
 @Composable
 fun CitadelTvTheme(accentTheme: String = "white", content: @Composable () -> Unit) {
-    val accent = accentColorFor(accentTheme)
-    val fg = if (accent == Color(0xFFEF4444) || accent == Color(0xFF818CF8)) Color.White else Color(0xFF09090B)
+    val palette = accentPaletteFor(accentTheme)
+    val accent = palette.primary
+    val fg = readableOnAccent(palette.swatchColors)
     val colors = darkColorScheme(
         primary = accent,
         onPrimary = fg,
@@ -99,7 +195,9 @@ fun CitadelTvTheme(accentTheme: String = "white", content: @Composable () -> Uni
         onBackground = CitadelColors.TextPrimary,
         onSurface = CitadelColors.TextPrimary,
     )
-    MaterialTheme(colorScheme = colors, content = content)
+    CompositionLocalProvider(LocalAccentPalette provides palette) {
+        MaterialTheme(colorScheme = colors, content = content)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -163,6 +261,18 @@ fun TvFocusableCard(
         Modifier
     }
 
+    val activePalette = LocalAccentPalette.current
+    val useGradientBorder = focused && activePalette.isGradient && accentColor == activePalette.primary
+    val borderModifier = if (useGradientBorder) {
+        Modifier.border(width = 2.5.dp, brush = activePalette.brush(), shape = shape)
+    } else {
+        Modifier.border(
+            width = if (focused) 2.5.dp else 1.dp,
+            color = if (focused) accentColor else CitadelColors.Border,
+            shape = shape,
+        )
+    }
+
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -171,11 +281,7 @@ fun TvFocusableCard(
             }
             .clip(shape)
             .background(CitadelColors.Surface)
-            .border(
-                width = if (focused) 2.5.dp else 1.dp,
-                color = if (focused) accentColor else CitadelColors.Border,
-                shape = shape,
-            )
+            .then(borderModifier)
             .onFocusChanged { focused = it.isFocused }
             .then(keyModifier)
             .combinedClickable(
@@ -200,32 +306,47 @@ fun TvPillButton(
     accentColor: Color,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    swatchColors: List<Color>? = null,
     selected: Boolean = false,
     compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val activePalette = LocalAccentPalette.current
+    val useActiveGradient = activePalette.isGradient && accentColor == activePalette.primary
     val scale by animateFloatAsState(
         targetValue = if (focused) (if (selected) 1.06f else if (compact) 1.03f else 1.04f) else 1f,
         animationSpec = tween(durationMillis = 110),
         label = "pillScale",
     )
-    val bg = when {
-        focused && selected -> accentColor
-        selected -> accentColor.copy(alpha = 0.9f)
-        focused -> Color.White.copy(alpha = 0.22f)
-        else -> Color(0xFF1A1A22)
+    val bgModifier = when {
+        selected && useActiveGradient -> Modifier.background(activePalette.brush(if (focused) 1f else 0.92f))
+        focused && selected -> Modifier.background(accentColor)
+        selected -> Modifier.background(accentColor.copy(alpha = 0.9f))
+        focused -> Modifier.background(Color.White.copy(alpha = 0.22f))
+        else -> Modifier.background(Color(0xFF1A1A22))
     }
     val fg = when {
-        selected -> if (accentColor == Color(0xFFEF4444) || accentColor == Color(0xFF818CF8)) Color.White else Color(0xFF09090B)
+        selected && useActiveGradient -> readableOnAccent(activePalette.swatchColors)
+        selected -> readableOnAccent(listOf(accentColor))
         else -> Color.White
     }
     val focusBorderColor = if (selected) {
-        if (accentColor == Color.White) CitadelColors.Sky else Color.White
+        if (accentColor == Color.White && !useActiveGradient) CitadelColors.Sky else Color.White
     } else {
         accentColor
     }
     val shape = RoundedCornerShape(50)
+    val borderWidth = if (focused) (if (selected) 2.5.dp else if (compact) 2.dp else 2.5.dp) else 1.dp
+    val borderModifier = if (focused && !selected && useActiveGradient) {
+        Modifier.border(width = borderWidth, brush = activePalette.brush(), shape = shape)
+    } else {
+        Modifier.border(
+            width = borderWidth,
+            color = if (focused) focusBorderColor else if (selected) Color.Transparent else CitadelColors.Border,
+            shape = shape,
+        )
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -236,12 +357,8 @@ fun TvPillButton(
                 scaleY = scale
             }
             .clip(shape)
-            .background(bg)
-            .border(
-                width = if (focused) (if (selected) 2.5.dp else if (compact) 2.dp else 2.5.dp) else 1.dp,
-                color = if (focused) focusBorderColor else if (selected) Color.Transparent else CitadelColors.Border,
-                shape = shape,
-            )
+            .then(bgModifier)
+            .then(borderModifier)
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .focusable()
@@ -255,7 +372,24 @@ fun TvPillButton(
                 vertical = if (compact) 6.dp else 9.dp,
             ),
     ) {
-        if (icon != null) {
+        if (!swatchColors.isNullOrEmpty()) {
+            val dotMod = if (swatchColors.size >= 2) {
+                Modifier.background(Brush.linearGradient(swatchColors), CircleShape)
+            } else {
+                Modifier.background(swatchColors.first(), CircleShape)
+            }
+            Box(
+                modifier = Modifier
+                    .size(if (compact) 10.dp else 12.dp)
+                    .then(dotMod)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) fg.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.4f),
+                        shape = CircleShape,
+                    ),
+            )
+            if (label.isNotBlank()) Spacer(Modifier.width(if (compact) 5.dp else 7.dp))
+        } else if (icon != null) {
             Icon(
                 icon,
                 contentDescription = label.ifBlank { null },

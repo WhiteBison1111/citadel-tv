@@ -133,6 +133,7 @@ fun HomeScreen(
     onDismissForYouShelf: (String) -> Unit,
     onRestoreForYouShelves: () -> Unit,
     onToggleKidsMode: () -> Unit = {},
+    onChangeCardScale: (String) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     shelfStates: MutableMap<String, LazyListState> = remember { mutableMapOf() },
     restoreFocusKey: String? = null,
@@ -297,6 +298,35 @@ fun HomeScreen(
                 }
             } else if (!state.workerConfigured) {
                 item(key = "top_spacer") { Spacer(Modifier.height(8.dp)) }
+            }
+
+            // Inline Catalog Resizing bar right below the Hero (XS / S / M / L / XL)
+            item(key = "catalog_scale_bar") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 28.dp)
+                        .focusGroup(),
+                ) {
+                    Text(
+                        "Catalog Size",
+                        color = CitadelColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    listOf("xs" to "XS", "sm" to "S", "md" to "M", "lg" to "L", "xl" to "XL").forEach { (id, label) ->
+                        TvPillButton(
+                            label = label,
+                            accentColor = accentColor,
+                            selected = state.appearance.cardScale.equals(id, ignoreCase = true),
+                            compact = true,
+                        ) {
+                            onChangeCardScale(id)
+                        }
+                    }
+                }
             }
 
             val showCw = state.activeGenre == "all" &&

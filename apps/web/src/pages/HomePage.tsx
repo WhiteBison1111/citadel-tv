@@ -2764,6 +2764,26 @@ export const HomePage: React.FC = () => {
               </button>
             )}
 
+            {/* Inline Catalog Resizing right below the Hero */}
+            <div className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900/80 p-1">
+              <span className="px-2 text-[11px] font-medium text-zinc-400">Size</span>
+              {(['xs', 'sm', 'md', 'lg', 'xl'] as CardScale[]).map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => setAppearance({ ...appearance, cardScale: sz })}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold uppercase transition ${
+                    cardScale === sz
+                      ? 'accent-bg'
+                      : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {sz}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               data-focusable="true"

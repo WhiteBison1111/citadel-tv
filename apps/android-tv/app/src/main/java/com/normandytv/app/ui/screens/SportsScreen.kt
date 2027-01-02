@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
@@ -188,6 +189,8 @@ fun SportsScreen(
     onToggleFavoriteSport: (String) -> Unit,
     onOpenMatch: (SportsEvent) -> Unit,
     onPlayAddonItem: (SportsAddonItem) -> Unit,
+    onOpenMultiView: () -> Unit = {},
+    onToggleMultiViewAddonItem: (SportsAddonItem) -> Unit = {},
 ) {
     var mode by remember { mutableStateOf("scores") } // scores | channels | replays
     var selectedAddonGroup by remember { mutableStateOf("All") }
@@ -246,6 +249,14 @@ fun SportsScreen(
                 TvPillButton("Replays", accentColor, selected = mode == "replays", onClick = { mode = "replays"; selectedAddonGroup = "All" })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val mvCount = state.multiViewSlots.size
+                TvPillButton(
+                    label = if (mvCount > 0) "Multi-View ($mvCount/4)" else "Multi-View",
+                    accentColor = if (mvCount > 0) CitadelColors.Emerald else accentColor,
+                    selected = mvCount > 0,
+                    icon = Icons.Rounded.GridView,
+                    onClick = onOpenMultiView,
+                )
                 if (mode == "scores") {
                     val isFav = state.sportsSport in state.favoriteSports
                     TvPillButton(
@@ -390,7 +401,12 @@ fun SportsScreen(
                     contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
                 ) {
                     items(list, key = { "${it.addonId}-${it.catalogId}-${it.id}-${it.title}" }) { item ->
-                        TvFocusableCard(accentColor = accentColor, onClick = { onPlayAddonItem(item) }) {
+                        val inMulti = !isReplayMode && state.multiViewSlots.any { it.id == "addon:${item.id}" }
+                        TvFocusableCard(
+                            accentColor = if (inMulti) CitadelColors.Emerald else accentColor,
+                            onClick = { onPlayAddonItem(item) },
+                            onLongClick = if (!isReplayMode) { { onToggleMultiViewAddonItem(item) } } else null,
+                        ) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val img = item.poster ?: item.logo
                                 if (!img.isNullOrBlank()) {
@@ -423,6 +439,8 @@ fun SportsMatchHubOverlay(
     accentColor: Color,
     onBack: () -> Unit,
     onPlayStream: (ResolvedStream, List<ResolvedStream>) -> Unit,
+    onToggleMultiView: (ResolvedStream) -> Unit = {},
+    onOpenMultiView: () -> Unit = {},
 ) {
     var hubTab by remember { mutableStateOf("streams") } // streams | stats | boxscore | plays
     var showInvalid by remember(state.appearance.autoHideInvalidSportsLinks) {
@@ -504,6 +522,17 @@ fun SportsMatchHubOverlay(
             )
             match.venue?.takeIf { it.isNotBlank() }?.let {
                 Text("· $it", color = CitadelColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.weight(1f))
+            if (state.multiViewSlots.isNotEmpty()) {
+                TvPillButton(
+                    label = "Open Multi-View (${state.multiViewSlots.size}/4)",
+                    icon = Icons.Rounded.GridView,
+                    accentColor = CitadelColors.Emerald,
+                    selected = true,
+                    compact = true,
+                    onClick = onOpenMultiView,
+                )
             }
         }
 
@@ -594,75 +623,95 @@ fun SportsMatchHubOverlay(
                             val isLowQ = isBelow720pSportsStream(s, health)
                             val isBad = health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout" || isLowQ
                             val resLabel = health?.detectedResolution ?: s.badges.resolution
-                            TvFocusableCard(
-                                accentColor = if (isBad) CitadelColors.Rose else accentColor,
-                                modifier = if (idx == 0) Modifier.focusRequester(firstStreamFocusRequester) else Modifier,
-                                onClick = { onPlayStream(s, workingStreams) },
+                            val slotId = "${match.id}:${s.url.orEmpty()}"
+                            val inMulti = !s.url.isNullOrBlank() && state.multiViewSlots.any { it.id == slotId }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                TvFocusableCard(
+                                    accentColor = if (isBad) CitadelColors.Rose else accentColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .then(if (idx == 0) Modifier.focusRequester(firstStreamFocusRequester) else Modifier),
+                                    onClick = { onPlayStream(s, workingStreams) },
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(s.cleanTitle.ifBlank { s.rawTitle }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        val meta = listOfNotNull(
-                                            s.addonName.takeIf { it.isNotBlank() },
-                                            resLabel,
-                                            s.subtitle?.takeIf { it.isNotBlank() },
-                                        ).joinToString(" · ")
-                                        if (meta.isNotBlank()) {
-                                            Text(meta, color = CitadelColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (!resLabel.isNullOrBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(Color(0x26FFFFFF))
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                                            ) {
-                                                Text(resLabel, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(s.cleanTitle.ifBlank { s.rawTitle }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val meta = listOfNotNull(
+                                                s.addonName.takeIf { it.isNotBlank() },
+                                                resLabel,
+                                                s.subtitle?.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · ")
+                                            if (meta.isNotBlank()) {
+                                                Text(meta, color = CitadelColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
-                                        when {
-                                            isLowQ -> Text("Below 720p", color = CitadelColors.Rose, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                            health?.status == "ok" -> Text(
-                                                if (health.latencyMs != null) "● ${health.latencyMs}ms" else "● LIVE",
-                                                color = CitadelColors.Emerald,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout" -> Text(
-                                                health.reason ?: "Invalid",
-                                                color = CitadelColors.Rose,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(if (isBad) Color(0x33F43F5E) else accentColor)
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.PlayArrow,
-                                                contentDescription = null,
-                                                tint = if (isBad) Color.White else Color.Black,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Text(
-                                                "Play",
-                                                color = if (isBad) Color.White else Color.Black,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (!resLabel.isNullOrBlank()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(Color(0x26FFFFFF))
+                                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                ) {
+                                                    Text(resLabel, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            when {
+                                                isLowQ -> Text("Below 720p", color = CitadelColors.Rose, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                health?.status == "ok" -> Text(
+                                                    if (health.latencyMs != null) "● ${health.latencyMs}ms" else "● LIVE",
+                                                    color = CitadelColors.Emerald,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                health?.status == "dead" || health?.status == "blocked" || health?.status == "timeout" -> Text(
+                                                    health.reason ?: "Invalid",
+                                                    color = CitadelColors.Rose,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(if (isBad) Color(0x33F43F5E) else accentColor)
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = if (isBad) Color.White else Color.Black,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(
+                                                    "Play",
+                                                    color = if (isBad) Color.White else Color.Black,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
                                         }
                                     }
+                                }
+                                if (!s.url.isNullOrBlank()) {
+                                    TvPillButton(
+                                        label = if (inMulti) "In Multi ✓" else "+ Multi",
+                                        icon = Icons.Rounded.GridView,
+                                        accentColor = if (inMulti) CitadelColors.Emerald else accentColor,
+                                        selected = inMulti,
+                                        compact = true,
+                                        onClick = { onToggleMultiView(s) },
+                                    )
                                 }
                             }
                         }

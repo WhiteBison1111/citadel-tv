@@ -1490,8 +1490,7 @@ export const SettingsPage: React.FC = () => {
                   <div>
                     <div className="text-xs font-semibold text-white">App-Wide Accent Theme</div>
                     <div className="mt-0.5 text-[11px] text-zinc-400">
-                      {ACCENT_THEME_PRESETS.length} accent palettes across classic, vibrant, pastel
-                      and seasonal moods. Every choice is independent and saved to your profile.
+                      {ACCENT_THEME_PRESETS.length} solid &amp; multi-color accent palettes across classic, vibrant, pastel, multi-color gradient, and seasonal moods.
                     </div>
                   </div>
                   <span className="rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -1502,9 +1501,10 @@ export const SettingsPage: React.FC = () => {
                 <div className="mt-3 space-y-3">
                   {(
                     [
-                      { id: 'classic', label: 'Classic' },
-                      { id: 'vibrant', label: 'Vibrant & Gradient' },
+                      { id: 'classic', label: 'Classic Solids' },
+                      { id: 'vibrant', label: 'Vibrant Solids' },
                       { id: 'pastel', label: 'Pastel & Cozy' },
+                      { id: 'multicolor', label: 'Multi-Color Gradients' },
                       { id: 'seasonal', label: 'Seasonal' },
                     ] as const
                   ).map((group) => {
@@ -1530,11 +1530,13 @@ export const SettingsPage: React.FC = () => {
                               }`}
                             >
                               <span
-                                className="h-3 w-3 rounded-full ring-1 ring-white/20"
+                                className="h-3.5 w-3.5 rounded-full ring-1 ring-white/25"
                                 style={{
-                                  background: sw.color2
-                                    ? `linear-gradient(135deg, ${sw.color}, ${sw.color2})`
-                                    : sw.color,
+                                  background: sw.color3
+                                    ? `linear-gradient(135deg, ${sw.color}, ${sw.color2 ?? sw.color}, ${sw.color3})`
+                                    : sw.color2
+                                      ? `linear-gradient(135deg, ${sw.color}, ${sw.color2})`
+                                      : sw.color,
                                 }}
                               />
                               <span>{sw.label}</span>

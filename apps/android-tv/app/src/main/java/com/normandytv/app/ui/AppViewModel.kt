@@ -32,6 +32,7 @@ import com.normandytv.app.data.SportLeagueSummary
 import com.normandytv.app.data.SportsAddonItem
 import com.normandytv.app.data.SportsEvent
 import com.normandytv.app.data.SportsMatchSummary
+import com.normandytv.app.data.SportsMultiViewSlot
 import com.normandytv.app.data.StreamConnectingState
 import com.normandytv.app.data.StreamHealthInfo
 import com.normandytv.app.data.SupabaseConfig
@@ -135,6 +136,8 @@ data class AppUiState(
     val selectedMatchStreams: List<ResolvedStream> = emptyList(),
     val selectedMatchHealth: Map<String, StreamHealthInfo> = emptyMap(),
     val selectedMatchLoading: Boolean = false,
+    val multiViewSlots: List<SportsMultiViewSlot> = emptyList(),
+    val multiViewOpen: Boolean = false,
     val wetubeVideos: List<WeTubeVideo> = emptyList(),
     val wetubeHistory: List<WeTubeVideo> = emptyList(),
     val wetubeCategory: String = "all",
@@ -316,6 +319,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     syncWatchHistorySilently(minIntervalMs = 0L)
                 }
             }
+            s.multiViewOpen -> _state.update { it.copy(multiViewOpen = false) }
             s.streamConnecting != null -> cancelStreamConnecting()
             s.selectedTitle != null -> _state.update { it.copy(selectedTitle = null, selectedDetails = null) }
             s.selectedMatch != null -> closeSportsMatch()
@@ -2271,6 +2275,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update {
             it.copy(
+                multiViewOpen = false,
                 activePlayback = PlaybackRequest(
                     mediaId = event.id,
                     mediaType = "sports",
@@ -2279,6 +2284,149 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     url = url,
                     isLive = true,
                     streams = rankedStreams ?: it.selectedMatchStreams.take(25),
+                ),
+            )
+        }
+    }
+
+    fun toggleMultiViewStream(event: SportsEvent, stream: ResolvedStream) {
+        val url = stream.url?.takeIf { it.isNotBlank() }
+        if (url == null) {
+            _state.update { it.copy(statusBanner = "Stream URL unavailable for Multi-View") }
+            return
+        }
+        val slotId = "${event.id}:$url"
+        val cur = _state.value.multiViewSlots
+        val exists = cur.any { it.id == slotId }
+        if (exists) {
+            val next = cur.filterNot { it.id == slotId }
+            _state.update {
+                it.copy(
+                    multiViewSlots = next,
+                    multiViewOpen = if (next.isEmpty()) false else it.multiViewOpen,
+                    statusBanner = "Removed from Multi-View (${next.size}/4)",
+                )
+            }
+            return
+        }
+        if (cur.size >= 4) {
+            _state.update { it.copy(statusBanner = "Multi-View is full (max 4 games)") }
+            return
+        }
+        val title = "${event.away.shortName.ifBlank { event.away.name }} @ ${event.home.shortName.ifBlank { event.home.name }}"
+        val subtitle = "${event.leagueLabel} · ${stream.addonName.ifBlank { stream.cleanTitle }}"
+        val next = cur + SportsMultiViewSlot(
+            id = slotId,
+            title = title,
+            subtitle = subtitle,
+            url = url,
+            match = event,
+            stream = stream,
+        )
+        _state.update {
+            it.copy(
+                multiViewSlots = next,
+                statusBanner = "Added to Multi-View (${next.size}/4)",
+            )
+        }
+    }
+
+    fun toggleMultiViewAddonItem(item: SportsAddonItem) {
+        val existingId = "addon:${item.id}"
+        val cur = _state.value.multiViewSlots
+        if (cur.any { it.id == existingId }) {
+            val next = cur.filterNot { it.id == existingId }
+            _state.update {
+                it.copy(
+                    multiViewSlots = next,
+                    multiViewOpen = if (next.isEmpty()) false else it.multiViewOpen,
+                    statusBanner = "Removed ${item.title} from Multi-View (${next.size}/4)",
+                )
+            }
+            return
+        }
+        if (cur.size >= 4) {
+            _state.update { it.copy(statusBanner = "Multi-View is full (max 4 games)") }
+            return
+        }
+        val direct = item.directUrl
+        if (!direct.isNullOrBlank()) {
+            val next = cur + SportsMultiViewSlot(
+                id = existingId,
+                title = item.title,
+                subtitle = item.addonName,
+                url = direct,
+            )
+            _state.update { it.copy(multiViewSlots = next, statusBanner = "Added ${item.title} to Multi-View (${next.size}/4)") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(statusBanner = "Adding ${item.title} to Multi-View...") }
+            val streams = runCatching { workerApi.resolveSportsAddonStream(item) }.getOrDefault(emptyList())
+            val first = streams.firstOrNull { !it.url.isNullOrBlank() }
+            if (first?.url.isNullOrBlank()) {
+                _state.update { it.copy(statusBanner = "No live stream available for ${item.title}") }
+                return@launch
+            }
+            _state.update { stateNow ->
+                if (stateNow.multiViewSlots.size >= 4 || stateNow.multiViewSlots.any { it.id == existingId }) {
+                    stateNow.copy(statusBanner = null)
+                } else {
+                    val next = stateNow.multiViewSlots + SportsMultiViewSlot(
+                        id = existingId,
+                        title = item.title,
+                        subtitle = first.addonName.ifBlank { item.addonName },
+                        url = first.url,
+                        stream = first,
+                    )
+                    stateNow.copy(
+                        multiViewSlots = next,
+                        statusBanner = "Added ${item.title} to Multi-View (${next.size}/4)",
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeMultiViewSlot(slotId: String) {
+        val next = _state.value.multiViewSlots.filterNot { it.id == slotId }
+        _state.update {
+            it.copy(
+                multiViewSlots = next,
+                multiViewOpen = if (next.isEmpty()) false else it.multiViewOpen,
+            )
+        }
+    }
+
+    fun openMultiView() {
+        if (_state.value.multiViewSlots.isEmpty()) {
+            _state.update {
+                it.copy(statusBanner = "Open a live game and select + Multi on up to 4 streams to launch Multi-View")
+            }
+            return
+        }
+        _state.update { it.copy(multiViewOpen = true, selectedMatch = null) }
+    }
+
+    fun closeMultiView() {
+        _state.update { it.copy(multiViewOpen = false) }
+    }
+
+    fun clearMultiView() {
+        _state.update { it.copy(multiViewSlots = emptyList(), multiViewOpen = false, statusBanner = "Multi-View cleared") }
+    }
+
+    fun openMultiViewSlotFullscreen(slot: SportsMultiViewSlot) {
+        _state.update {
+            it.copy(
+                multiViewOpen = false,
+                activePlayback = PlaybackRequest(
+                    mediaId = slot.match?.id ?: slot.id,
+                    mediaType = "sports",
+                    title = slot.title,
+                    subtitle = slot.subtitle,
+                    url = slot.url,
+                    isLive = true,
                 ),
             )
         }

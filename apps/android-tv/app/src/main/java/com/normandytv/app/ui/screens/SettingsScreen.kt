@@ -62,12 +62,16 @@ import androidx.compose.ui.unit.sp
 import com.normandytv.app.BuildConfig
 import com.normandytv.app.data.AppearancePrefs
 import com.normandytv.app.ui.AppUiState
+import com.normandytv.app.ui.theme.ALL_ACCENT_PALETTES
 import com.normandytv.app.ui.theme.CitadelColors
 import com.normandytv.app.ui.theme.TvPillButton
 
-private val ACCENT_OPTIONS = listOf(
-    "white", "gold", "blue", "emerald", "crimson", "amber",
-    "ruby", "violet", "magenta", "indigo", "cyan", "teal", "coral",
+private val ACCENT_GROUPS = listOf(
+    "classic" to "Classic Solids",
+    "vibrant" to "Vibrant Solids",
+    "pastel" to "Pastel & Cozy",
+    "multicolor" to "Multi-Color Gradients",
+    "seasonal" to "Seasonal",
 )
 private val SCALE_OPTIONS = listOf("xs", "sm", "md", "lg", "xl")
 private val HERO_CYCLE_OPTIONS = listOf(0 to "Off", 6 to "6s", 9 to "9s", 15 to "15s")
@@ -173,17 +177,35 @@ fun SettingsScreen(
             when (section) {
                 "browsing" -> {
                     item {
-                        SettingsCard("Accent Theme") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(ACCENT_OPTIONS) { a ->
-                                    TvPillButton(
-                                        a.replaceFirstChar { it.uppercase() },
-                                        accentColor,
-                                        selected = state.appearance.accentTheme == a,
-                                    ) { onUpdateAppearance { it.copy(accentTheme = a) } }
+                        SettingsCard("Accent Theme (Solids & Multi-Color Gradients)") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ACCENT_GROUPS.forEach { (groupId, groupLabel) ->
+                                    val groupPalettes = remember(groupId) {
+                                        ALL_ACCENT_PALETTES.filter { it.group == groupId }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            groupLabel.uppercase(),
+                                            color = CitadelColors.TextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.8.sp,
+                                        )
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            items(groupPalettes, key = { it.id }) { palette ->
+                                                TvPillButton(
+                                                    label = palette.label,
+                                                    accentColor = accentColor,
+                                                    swatchColors = palette.swatchColors,
+                                                    selected = state.appearance.accentTheme == palette.id,
+                                                    compact = true,
+                                                ) { onUpdateAppearance { it.copy(accentTheme = palette.id) } }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -515,6 +515,15 @@ data class SportsMatchSummary(
     val boxScore: List<TeamBoxScore> = emptyList(),
 )
 
+data class SportsMultiViewSlot(
+    val id: String,
+    val title: String,
+    val subtitle: String? = null,
+    val url: String,
+    val match: SportsEvent? = null,
+    val stream: ResolvedStream? = null,
+)
+
 @Serializable
 data class StreamHealthInfo(
     val url: String = "",

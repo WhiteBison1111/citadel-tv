@@ -165,7 +165,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
-private val SharedPlaybackOkHttpClient: OkHttpClient by lazy {
+internal val SharedPlaybackOkHttpClient: OkHttpClient by lazy {
     val dispatcher = Dispatcher().apply {
         maxRequests = 32
         maxRequestsPerHost = 16

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Film, History, Loader2, Maximize2, Play, Radio, RefreshCw, Search, Star, Trophy, Tv, Wifi } from 'lucide-react';
+import { Film, History, LayoutGrid, Loader2, Maximize2, Play, Radio, RefreshCw, Search, Star, Trophy, Tv, Wifi } from 'lucide-react';
 import {
   MAX_APPROVED_SPORTS_STREAMS,
   SPORT_CATEGORIES,
@@ -1062,7 +1062,33 @@ export const SportsHubPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-zinc-400">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => {
+              if (multiViewStreams.length > 0) {
+                setMultiViewOpen((open) => !open);
+              } else if (previewStream) {
+                toggleMultiViewStream(previewStream);
+              } else {
+                setViewMode('scoreboard');
+                setMultiViewOpen(true);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+              multiViewOpen && multiViewStreams.length > 0
+                ? 'accent-bg border-transparent shadow'
+                : multiViewStreams.length > 0
+                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'border-white/15 bg-white/5 text-zinc-200 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span>
+              Multi-View{multiViewStreams.length > 0 ? ` (${multiViewStreams.length}/4)` : ''}
+            </span>
+          </button>
           {scannedAddons.length > 0 && (
             <span className="rounded-full bg-white/5 px-3 py-1">
               Scanned {scannedAddons.length} addon(s) ·{' '}
@@ -1078,6 +1104,42 @@ export const SportsHubPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Full-Width Sports Multi-View Theater (accessible from any Sports tab) */}
+      {multiViewOpen && (
+        multiViewStreams.length > 0 ? (
+          <SportsMultiView
+            streams={multiViewStreams}
+            useCorsProxy={autoProxyWebStreams}
+            onRemove={removeMultiViewStream}
+            onOpenFullscreen={(st) => launchFullscreenStream(st)}
+            onClose={() => setMultiViewOpen(false)}
+            onAddMore={() => setViewMode('scoreboard')}
+          />
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-white/15 bg-zinc-950/85 px-5 py-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl accent-bg">
+                <LayoutGrid className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-white">Sports Multi-View (Up to 4 Live Games)</div>
+                <div className="text-[11px] text-zinc-400">
+                  Pick any game below and tap <strong className="text-zinc-200">+ Multi</strong> on a matched stream (or inside the match modal) to watch up to 4 live feeds side-by-side with click-to-switch audio.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => setMultiViewOpen(false)}
+              className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )
+      )}
 
       {viewMode !== 'scoreboard' ? (
         <div className="space-y-5">
@@ -2457,32 +2519,8 @@ export const SportsHubPage: React.FC = () => {
             </div>
           </section>
 
-          {/* Right Pane: Single 16:9 Preview Player + Multi-Window + Dual-Adapter Channel List */}
+          {/* Right Pane: Single 16:9 Preview Player + Dual-Adapter Channel List */}
           <section className="flex flex-col gap-4 lg:col-span-4">
-            {!multiViewOpen && multiViewStreams.length > 0 && (
-              <button
-                type="button"
-                data-focusable="true"
-                onClick={() => setMultiViewOpen(true)}
-                className="flex items-center justify-between rounded-2xl border border-white/10 bg-zinc-950/70 px-3.5 py-2.5 text-left text-xs font-semibold text-zinc-200 hover:border-white/30 hover:bg-white/10"
-              >
-                <span className="flex items-center gap-2">
-                  <span className="h-2 w-2 rounded-full bg-rose-400" />
-                  Reopen Multi-Window ({multiViewStreams.length})
-                </span>
-                <span className="text-[10px] text-zinc-400">Show</span>
-              </button>
-            )}
-            {multiViewOpen && multiViewStreams.length > 0 && (
-              <SportsMultiView
-                streams={multiViewStreams}
-                useCorsProxy={autoProxyWebStreams}
-                onRemove={removeMultiViewStream}
-                onOpenFullscreen={(st) => launchFullscreenStream(st)}
-                onClose={() => setMultiViewOpen(false)}
-                onAddMore={() => setViewMode('scoreboard')}
-              />
-            )}
             {/* Single Active Preview Player */}
             <div className="tv-panel overflow-hidden rounded-3xl p-3">
               <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black">
@@ -2519,14 +2557,37 @@ export const SportsHubPage: React.FC = () => {
                   </button>
                 )}
                 {previewStream && (
-                  <button
-                    data-focusable="true"
-                    onClick={() => launchFullscreenStream(previewStream)}
-                    className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full accent-bg px-3.5 py-1.5 text-xs font-bold shadow-pill"
-                  >
-                    <Play className="h-3 w-3 fill-current" />
-                    <span>Watch Fullscreen</span>
-                  </button>
+                  <div className="absolute bottom-3 right-3 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={
+                        !multiViewStreams.some((m) => m.id === previewStream.id) &&
+                        multiViewStreams.length >= 4
+                      }
+                      onClick={() => toggleMultiViewStream(previewStream)}
+                      className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold shadow-pill transition disabled:opacity-40 ${
+                        multiViewStreams.some((m) => m.id === previewStream.id)
+                          ? 'bg-emerald-500 text-black'
+                          : 'bg-black/80 text-white hover:bg-black'
+                      }`}
+                    >
+                      <LayoutGrid className="h-3 w-3" />
+                      <span>
+                        {multiViewStreams.some((m) => m.id === previewStream.id)
+                          ? 'In Multi ✓'
+                          : '+ Multi-View'}
+                      </span>
+                    </button>
+                    <button
+                      data-focusable="true"
+                      onClick={() => launchFullscreenStream(previewStream)}
+                      className="inline-flex items-center gap-1.5 rounded-full accent-bg px-3.5 py-1.5 text-xs font-bold shadow-pill"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      <span>Watch Fullscreen</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -2746,6 +2807,10 @@ export const SportsHubPage: React.FC = () => {
           onRecheckHealth={() => void probeCandidateBatch(matchedStreams, true)}
           initialTab={modalInitialTab}
           onWatchStream={(st) => launchFullscreenStream(st)}
+          onToggleMultiView={toggleMultiViewStream}
+          multiViewStreamIds={multiViewStreams.map((s) => s.id)}
+          multiViewCount={multiViewStreams.length}
+          onOpenMultiView={() => setMultiViewOpen(true)}
           onClose={() => setModalOpen(false)}
         />
       )}

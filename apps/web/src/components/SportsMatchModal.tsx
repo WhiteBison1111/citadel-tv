@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bell, ChevronDown, ChevronRight, Pin, Play, Search, Star, X } from 'lucide-react';
+import { Bell, ChevronDown, ChevronRight, LayoutGrid, Pin, Play, Search, Star, X } from 'lucide-react';
 import {
   sportLeagueKey,
   type MatchPlayItem,
@@ -37,6 +37,10 @@ interface SportsMatchModalProps {
   onRecheckHealth?: () => void;
   initialTab?: ModalTab;
   onWatchStream: (stream: MatchedSportStream) => void;
+  onToggleMultiView?: (stream: MatchedSportStream) => void;
+  multiViewStreamIds?: string[];
+  multiViewCount?: number;
+  onOpenMultiView?: () => void;
   onClose: () => void;
 }
 
@@ -84,6 +88,10 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
   onRecheckHealth,
   initialTab = 'stats',
   onWatchStream,
+  onToggleMultiView,
+  multiViewStreamIds = [],
+  multiViewCount = 0,
+  onOpenMultiView,
   onClose,
 }) => {
   const {
@@ -351,7 +359,7 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
             )}
           </div>
 
-          {/* Action Buttons (Explicitly NO Multi-View button) */}
+          {/* Action Buttons */}
           <div className="space-y-2.5">
             {topStream && (
               <button
@@ -361,6 +369,42 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
                 <span>Watch on {topStream.cleanTitle}</span>
+              </button>
+            )}
+
+            {topStream && onToggleMultiView && (
+              <button
+                type="button"
+                data-focusable="true"
+                disabled={!multiViewStreamIds.includes(topStream.id) && multiViewCount >= 4}
+                onClick={() => onToggleMultiView(topStream)}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition disabled:opacity-40 ${
+                  multiViewStreamIds.includes(topStream.id)
+                    ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>
+                  {multiViewStreamIds.includes(topStream.id)
+                    ? `In Multi-View (${multiViewCount}/4)`
+                    : `+ Add to Multi-View (${multiViewCount}/4)`}
+                </span>
+              </button>
+            )}
+
+            {multiViewCount > 0 && onOpenMultiView && (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => {
+                  onOpenMultiView();
+                  onClose();
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl accent-bg px-4 py-2.5 text-xs font-bold transition"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Open Multi-View ({multiViewCount}/4)</span>
               </button>
             )}
 
@@ -489,54 +533,77 @@ export const SportsMatchModal: React.FC<SportsMatchModalProps> = ({
                 ) : (
                   streams.map((st) => {
                     const health = streamHealth?.[st.url];
+                    const inMulti = multiViewStreamIds.includes(st.id);
                     return (
-                      <button
+                      <div
                         key={st.id}
-                        data-focusable="true"
-                        onClick={() => onWatchStream(st)}
-                        className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left transition ${
+                        className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-4 py-3 transition ${
                           health?.status === 'dead' || health?.status === 'timeout'
                             ? 'border-rose-500/25 bg-zinc-900/40 opacity-65 hover:opacity-100'
                             : 'border-white/10 bg-zinc-900/70 hover:border-white/40 hover:bg-white/5'
                         }`}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            {health?.status === 'ok' && (
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-                            )}
-                            {(health?.status === 'dead' || health?.status === 'timeout') && (
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
-                            )}
-                            {health?.status === 'blocked' && (
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
-                            )}
-                            <div className="truncate text-sm font-semibold text-white">
-                              {st.cleanTitle}
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => onWatchStream(st)}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              {health?.status === 'ok' && (
+                                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                              )}
+                              {(health?.status === 'dead' || health?.status === 'timeout') && (
+                                <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
+                              )}
+                              {health?.status === 'blocked' && (
+                                <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+                              )}
+                              <div className="truncate text-sm font-semibold text-white">
+                                {st.cleanTitle}
+                              </div>
+                            </div>
+                            <div className="mt-0.5 truncate text-xs text-zinc-400">
+                              {st.sourceName} · {st.subtitle}
+                              {health?.status === 'ok' && typeof health.latencyMs === 'number'
+                                ? ` · Verified ${health.latencyMs}ms`
+                                : health?.status === 'dead' || health?.status === 'timeout'
+                                  ? ` · ${health.reason || 'Invalid link'}`
+                                  : health?.status === 'blocked'
+                                    ? ` · ${health.reason || 'Blocked'}`
+                                    : ''}
                             </div>
                           </div>
-                          <div className="mt-0.5 truncate text-xs text-zinc-400">
-                            {st.sourceName} · {st.subtitle}
-                            {health?.status === 'ok' && typeof health.latencyMs === 'number'
-                              ? ` · Verified ${health.latencyMs}ms`
-                              : health?.status === 'dead' || health?.status === 'timeout'
-                                ? ` · ${health.reason || 'Invalid link'}`
-                                : health?.status === 'blocked'
-                                  ? ` · ${health.reason || 'Blocked'}`
-                                  : ''}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          {st.badges.resolution && (
-                            <span className="rounded bg-white/15 px-2 py-0.5 text-[11px] font-bold text-white">
-                              {st.badges.resolution}
+                          <div className="flex shrink-0 items-center gap-2">
+                            {st.badges.resolution && (
+                              <span className="rounded bg-white/15 px-2 py-0.5 text-[11px] font-bold text-white">
+                                {st.badges.resolution}
+                              </span>
+                            )}
+                            <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-black">
+                              Watch
                             </span>
-                          )}
-                          <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-black">
-                            Watch
-                          </span>
-                        </div>
-                      </button>
+                          </div>
+                        </button>
+                        {onToggleMultiView && (
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={!inMulti && multiViewCount >= 4}
+                            onClick={() => onToggleMultiView(st)}
+                            title={inMulti ? 'Remove from Multi-View' : 'Add to Multi-View (up to 4)'}
+                            className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-bold transition disabled:opacity-35 ${
+                              inMulti
+                                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                                : 'border-white/15 bg-white/5 text-zinc-200 hover:bg-white/15 hover:text-white'
+                            }`}
+                          >
+                            <LayoutGrid className="h-3 w-3" />
+                            <span>{inMulti ? 'In Multi ✓' : '+ Multi'}</span>
+                          </button>
+                        )}
+                      </div>
                     );
                   })
                 )}
